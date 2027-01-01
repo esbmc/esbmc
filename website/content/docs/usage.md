@@ -192,7 +192,7 @@ file.c, function main
 ** 0 of 30 properties failed, 30 passed
 
 VERIFICATION SUCCESSFUL
-Schedule reduction: peak_threads 3, schedules_explored 2144, pruned_by_mpor 1215, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 474226
+Schedule reduction: peak_threads 3, schedules_explored 2522, pruned_by_mpor 0, pruned_by_hash 0, pruned_by_sleep 0, pruned_by_cs_bound 502700
 ```
 
 The loops have a constant bound of 10 and are fully unwound, but the result
@@ -548,7 +548,7 @@ What a verdict means depends on how loops are bounded:
 
   ```
   ** 0 of 1 properties failed, 1 passed
-  WARNING: the unwinding bound cut a loop short while unwinding checks were disabled, so paths past the bound were assumed away rather than verified; this result holds only up to that bound
+  WARNING: the unwinding bound cut a loop or recursion short while unwinding checks were disabled, so paths past the bound were assumed away rather than verified; this result holds only up to that bound
 
   VERIFICATION SUCCESSFUL
   ```
@@ -1319,7 +1319,8 @@ esbmc file.c -DBUF_SIZE=8 --preprocess
 library function such as `strlen` has no body and returns an unconstrained
 value. Like any call to a function with no body, it writes no memory unless
 `--havoc-undefined-functions` is given, which makes it write a nondeterministic
-value to each non-const object its pointer arguments may point to (see
+value to each non-const object its pointer arguments may point to, to each
+non-const global with external linkage and to what a pointer global points to (see
 [Modeling with Non-determinism](/docs/theory/non-determinism)). ESBMC warns
 about each symbol left without a definition
 (`WARNING: no definition for external symbol __ESBMC_alloc ...`). This check
@@ -1613,6 +1614,9 @@ into the same object whose element ranges are disjoint are never flagged:
 past the first element is missed: if `f` writes `a[1]` and `b[0]`,
 `f(&x[0], &x[1])` also verifies successfully, although both writes reach
 `x[1]`. Null parameters designate no object and are exempt.
+
+`memcpy(dst, src, n)` is checked with a footprint of `n` bytes for both
+pointers, so `memcpy(buf + 2, buf, 6)` is reported.
 
 The check is **off by default**; without `--restrict-check` the program above
 verifies successfully. Its scope and known limitations:

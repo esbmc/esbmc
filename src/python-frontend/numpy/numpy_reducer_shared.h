@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -127,6 +128,16 @@ try_extract_numeric_constant(const nlohmann::json &node, numeric_value &out)
   return true;
 }
 
+// A bool literal counts as 0 or 1; nullopt for anything but an integer or bool.
+inline std::optional<long long>
+try_extract_integer_constant(const nlohmann::json &node)
+{
+  numeric_value value;
+  if (!try_extract_numeric_constant(node, value) || !value.is_int)
+    return std::nullopt;
+  return value.int_value;
+}
+
 // True for the JSON shape a Python `None` literal takes in this AST (a
 // Constant node whose value is JSON null) -- NOT a bare JSON null, which
 // never occurs at this position in a well-formed AST.
@@ -162,7 +173,7 @@ inline bool numpy_reducer_has_unsupported_keywords_besides(
   if (!call.contains("keywords"))
     return false;
   for (const auto &kw : call["keywords"])
-    if (allowed.count(kw.value("arg", "")) == 0)
+    if (!allowed.contains(kw.value("arg", "")))
       return true;
   return false;
 }

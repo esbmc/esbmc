@@ -186,7 +186,7 @@ static bool is_pure_clause_node(const std::string &node_type)
     "Div",   "FloorDiv",  "Mod",    "Pow",     "LShift", "RShift",
     "BitOr", "BitXor",    "BitAnd", "Eq",      "NotEq",  "Lt",
     "LtE",   "Gt",        "GtE",    "Is",      "IsNot"};
-  return pure.count(node_type) != 0;
+  return pure.contains(node_type);
 }
 
 /// Names the Python construct rather than the AST spelling where they differ.
@@ -426,7 +426,7 @@ exprt function_call_builder::build_old_snapshot() const
 
   exprt snapshot("dereference", target.type());
   snapshot.copy_to_operands(typed);
-  snapshot.location() = location;
+  snapshot.location() = std::move(location);
   return snapshot;
 }
 
@@ -596,14 +596,38 @@ void function_call_builder::check_clause_planted_nothing(
         call_.value("lineno", 0)));
 }
 
+// Whether @p node takes the text of a list display, which plants a call of the
+// __repr__ of its elements.
+static bool renders_list_display(const nlohmann::json &node)
+{
+  if (node.is_object())
+  {
+    const nlohmann::json none;
+    const bool text =
+      json_utils::is_named_call(node) &&
+      (node["func"]["id"] == "repr" || node["func"]["id"] == "str") &&
+      !node["args"].empty();
+    const nlohmann::json &shown =
+      text
+        ? node["args"][0]
+        : (node.value("_type", "") == "FormattedValue" ? node["value"] : none);
+    if (shown.is_object() && shown.value("_type", "") == "List")
+      return true;
+  }
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), renders_list_display);
+}
+
 // The call built after the len() fast paths converts the argument again, so
 // what converting it for them planted would run twice: a walrus in it, and the
-// operands read ahead of the walrus (#13228).
+// operands read ahead of the walrus (#13228), or the __repr__ of the elements
+// of a list whose text it takes (#13733).
 void function_call_builder::drop_len_argument_statements(size_t planted) const
 {
+  const nlohmann::json &arg = call_["args"][0];
   if (
     converter_.current_block &&
-    converter_.contains_named_expr(call_["args"][0]))
+    (renders_list_display(arg) || converter_.contains_named_expr(arg)))
     converter_.current_block->operands().resize(planted);
 }
 
@@ -1036,7 +1060,7 @@ std::string function_call_builder::subscript_receiver_class(
 
   // A push converted later, e.g. further down a loop body, must not change
   // the class this call was dispatched on.
-  converter_.defer_check([&converter = converter_, list_id, cls, message]() {
+  converter_.defer_check([&converter = converter_, list_id, cls, message] {
     if (recorded_element_classes(converter, list_id) != std::set{cls})
       throw std::runtime_error(message);
   });
@@ -1180,7 +1204,7 @@ bool function_call_builder::program_defines_method(
 std::string function_call_builder::call_receiver_class(
   const nlohmann::json &inner_call) const
 {
-  const auto inferred = [&]() {
+  const auto inferred = [&] {
     return converter_.get_type_handler().get_operand_type(inner_call);
   };
   const std::string from_self = self_method_result_class(inner_call);
@@ -1266,7 +1290,9 @@ symbol_id function_call_builder::build_function_id() const
 
   const std::string &func_type = func_json["_type"];
 
-  std::string func_name, obj_name, class_name;
+  std::string func_name;
+  std::string obj_name;
+  std::string class_name;
 
   symbol_id function_id(python_file, current_class_name, current_function_name);
 
@@ -1646,7 +1672,7 @@ symbol_id function_call_builder::build_function_id() const
       // would read the struct's bytes as a C string and yield a wrong size.
       const bool var_symbol_is_dict = converter_.holds_dict(var_symbol);
 
-      auto is_list_slice_assignment = [&]() -> bool {
+      auto is_list_slice_assignment = [&] -> bool {
         nlohmann::json var_value = json_utils::get_var_value(
           var_name,
           converter_.get_current_func_name(),
@@ -1690,20 +1716,20 @@ symbol_id function_call_builder::build_function_id() const
       };
 
       // Check if this is a tuple by looking up the variable's type
-      if (var_type == "tuple" || var_type.empty())
+      if (
+        (var_type == "tuple" || var_type.empty()) &&
+        (var_symbol &&
+         tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol))))
+
       {
-        if (
-          var_symbol &&
-          tuple_handler::is_tuple_type(migrate_symbol_type(*var_symbol)))
-        {
-          // Mark this as a tuple len() call
-          func_name = "__ESBMC_len_tuple";
-          function_id.clear();
-          function_id.set_prefix("esbmc:");
-          function_id.set_function(func_name);
-          return function_id;
-        }
+        // Mark this as a tuple len() call
+        func_name = "__ESBMC_len_tuple";
+        function_id.clear();
+        function_id.set_prefix("esbmc:");
+        function_id.set_function(func_name);
+        return function_id;
       }
+
       if (var_type == "dict" || var_symbol_is_dict)
       {
         // Mark this as a dict len() call
@@ -2267,7 +2293,7 @@ exprt function_call_builder::build_c_intrinsic_call(
   code_typet fn_type;
   fn_type.return_type() = empty_typet();
   if (is_unroll)
-    fn_type.arguments().push_back(code_typet::argumentt(int_type()));
+    fn_type.arguments().emplace_back(int_type());
 
   locationt location = converter_.get_location_from_decl(call_);
   const std::string symbol_name = "c:@F@" + func_name;
@@ -2281,7 +2307,7 @@ exprt function_call_builder::build_c_intrinsic_call(
     call.arguments().push_back(
       build_typecast(converter_.get_expr(call_["args"][0]), int_type()));
   call.type() = empty_typet();
-  call.location() = location;
+  call.location() = std::move(location);
   return call;
 }
 
@@ -2401,7 +2427,7 @@ exprt function_call_builder::build() const
     code_typet list_get_size_type;
     list_get_size_type.return_type() = size_type();
     code_typet::argumentt arg_type;
-    arg_type.type() = keys_type;
+    arg_type.type() = std::move(keys_type);
     list_get_size_type.arguments().push_back(arg_type);
 
     symbol_exprt list_get_size_func(
@@ -2483,7 +2509,7 @@ exprt function_call_builder::build() const
     // Create code_assert statement with cover property
     code_assertt cover_code(negated_condition);
     locationt loc = converter_.get_location_from_decl(call_);
-    cover_code.location() = loc;
+    cover_code.location() = std::move(loc);
 
     return cover_code;
   }
@@ -2521,7 +2547,7 @@ exprt function_call_builder::build() const
       code_function_callt atomic_call;
       atomic_call.function() = symbol_exprt("c:@F@" + func_name, atomic_type);
       atomic_call.type() = empty_typet();
-      atomic_call.location() = location;
+      atomic_call.location() = std::move(location);
       return atomic_call;
     }
   }
@@ -2554,7 +2580,7 @@ exprt function_call_builder::build() const
 
       code_typet fn_type;
       fn_type.return_type() = uint_type();
-      fn_type.arguments().push_back(code_typet::argumentt(param_type));
+      fn_type.arguments().emplace_back(param_type);
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2567,7 +2593,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = fn_type.return_type();
-      call.location() = location;
+      call.location() = std::move(location);
       call.arguments().push_back(arg);
       return call;
     }
@@ -2598,7 +2624,7 @@ exprt function_call_builder::build() const
       code_typet fn_type;
       fn_type.return_type() = empty_typet();
       if (takes_uint_arg)
-        fn_type.arguments().push_back(code_typet::argumentt(uint_type()));
+        fn_type.arguments().emplace_back(uint_type());
 
       const std::string symbol_id = "c:@F@" + func_name;
       if (symbol_table.find_symbol(symbol_id.c_str()) == nullptr)
@@ -2611,7 +2637,7 @@ exprt function_call_builder::build() const
       code_function_callt call;
       call.function() = symbol_exprt(symbol_id, fn_type);
       call.type() = empty_typet();
-      call.location() = location;
+      call.location() = std::move(location);
 
       if (takes_uint_arg)
       {
@@ -2641,7 +2667,7 @@ exprt function_call_builder::build() const
     {
       code_typet code_type;
       code_type.return_type() = long_long_int_type();
-      code_type.arguments().push_back(pointer_typet(empty_typet()));
+      code_type.arguments().emplace_back(pointer_typet(empty_typet()));
 
       const std::string &python_file = converter_.python_file();
       const std::string &func_name = function_id.get_function();

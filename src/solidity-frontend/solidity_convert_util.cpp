@@ -104,7 +104,7 @@ unsigned int solidity_convertert::get_line_number(
                       ? ast_node["src"].get<std::string>()
                       : get_src_from_json(ast_node);
 
-  std::string position = src.substr(0, src.find(":"));
+  std::string position = src.substr(0, src.find(':'));
   // size_t, not unsigned int: narrowing here would wrap an out-of-range offset
   // back into the buffer and silently bypass the clamp below.
   size_t byte_position = std::stoul(position) + 1;
@@ -133,7 +133,7 @@ size_t
 solidity_convertert::add_offset(const std::string &src, size_t start_position)
 {
   // extract the length from "start:length:index"
-  const std::string length = src.substr(src.find(":") + 1);
+  const std::string length = src.substr(src.find(':') + 1);
   // start_position is already one past the first byte
   return start_position + std::stoul(length) - 1;
 }
@@ -275,7 +275,7 @@ solidity_convertert::make_pointee_type(const nlohmann::json &sub_expr)
         // "typeString": "function () returns (uint8)"
         // use regex to capture the type and convert it to shorter form.
         std::smatch matches;
-        std::regex e("returns \\((\\w+)\\)");
+        std::regex e(R"(returns \((\w+)\))");
         std::string typeString = sub_expr["typeString"].get<std::string>();
         if (std::regex_search(typeString, matches, e))
         {
@@ -510,7 +510,7 @@ std::string
 solidity_convertert::get_data_location(const nlohmann::json &type_descrpt)
 {
   const std::string id = type_descrpt.value("typeIdentifier", "");
-  const auto pos = id.find("_", id.rfind('$') + 1);
+  const auto pos = id.find('_', id.rfind('$') + 1);
   return pos == std::string::npos ? "" : id.substr(pos + 1);
 }
 
@@ -554,7 +554,8 @@ void solidity_convertert::allocate_member_arrays(
     }
     else
     {
-      exprt size, size_of;
+      exprt size;
+      exprt size_of;
       get_size_expr(member, size);
       get_size_of_expr(comp.type().subtype(), size_of);
       side_effect_expr_function_callt alloc;
@@ -748,13 +749,14 @@ bool solidity_convertert::convert_array_argument(
                     arg_id.find("_storage") != std::string::npos))
   {
     // an external call and a move from storage to memory copy the array
-    exprt size, size_of;
+    exprt size;
+    exprt size_of;
     get_size_expr(arg, size);
     get_size_of_expr(t.subtype(), size_of);
     side_effect_expr_function_callt copy;
     get_arrcpy_function_call(location, copy);
     copy.arguments() = {arg, size, size_of};
-    arg = copy;
+    arg = std::move(copy);
   }
   c_implicit_typecast(arg, t, ns);
   return false;
@@ -1050,7 +1052,7 @@ void solidity_convertert::get_size_expr(const exprt &rhs, exprt &size_expr)
       rhs.location(),
       length_expr);
     length_expr.arguments().push_back(rhs);
-    size_expr = length_expr;
+    size_expr = std::move(length_expr);
 
     // not fall through
     return;
@@ -1077,7 +1079,7 @@ void solidity_convertert::store_update_dyn_array(
     length_expr);
   length_expr.arguments().push_back(dyn_arr);
   length_expr.arguments().push_back(size_expr);
-  store_call = length_expr;
+  store_call = std::move(length_expr);
 }
 
 // convert new array rhs
@@ -1091,7 +1093,8 @@ bool solidity_convertert::get_empty_array_ref(
   nlohmann::json callee_arg_json = expr["arguments"][0];
 
   // Get name, id;
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_aux_array_name(name, id);
 
   // Get Location
@@ -1121,7 +1124,7 @@ bool solidity_convertert::get_empty_array_ref(
 
   calc_call.arguments().push_back(size);
   calc_call.arguments().push_back(size_of_expr);
-  new_expr = calc_call;
+  new_expr = std::move(calc_call);
   set_sol_type(new_expr.type(), SolidityGrammar::SolType::ARRAY_CALLOC);
 
   return false;
@@ -1131,7 +1134,8 @@ exprt solidity_convertert::new_aux_symbol(
   const typet &type,
   const locationt &location)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_aux_var(name, id);
   symbolt sym;
   get_default_symbol(
@@ -1149,7 +1153,8 @@ exprt solidity_convertert::make_aux_var(
   if (val.is_symbol())
     return val;
 
-  std::string aux_name, aux_id;
+  std::string aux_name;
+  std::string aux_id;
   get_aux_var(aux_name, aux_id);
 
   typet t = val.type();

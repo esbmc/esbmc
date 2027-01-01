@@ -11,6 +11,7 @@
 #include <util/irep/std_types.h>
 #include <util/symtab/symbol_generator.h>
 #include <unordered_map>
+#include <unordered_set>
 
 // Forward dec, to avoid bringing in clang headers
 namespace clang
@@ -20,6 +21,7 @@ class ASTContext;
 class SourceManager;
 class FunctionDecl;
 class Decl;
+class DeclContext;
 class LabelDecl;
 class VarDecl;
 class ParmVarDecl;
@@ -36,6 +38,7 @@ class GCCAsmStmt;
 class CallExpr;
 class CastExpr;
 class CXXBaseSpecifier;
+class CXXRecordDecl;
 class NamedDecl;
 class PresumedLoc;
 class SourceLocation;
@@ -344,14 +347,23 @@ protected:
   /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
   /// `operand_is_pure` allows `expr` to be read twice for that check;
   /// a side-effecting `operand_is_prvalue` is a temporary of its static class.
+  /// `derived` is the class `expr` is, or points to, before the conversion.
   void convert_derived_to_base(
     exprt &expr,
     const typet &type,
+    const clang::CXXRecordDecl *derived,
     const clang::CXXBaseSpecifier *const *path_begin,
     const clang::CXXBaseSpecifier *const *path_end,
     bool checked,
     bool operand_is_pure,
     bool operand_is_prvalue);
+
+  /// Whether a class with (`has_virtual_bases`) or without virtual bases holds
+  /// its bases' members directly instead of in base-subobject components.
+  virtual bool flattens_virtual_bases(bool)
+  {
+    return false;
+  }
 
   virtual bool get_base_to_derived_member_pointer(
     const clang::CastExpr &cast,
@@ -522,6 +534,17 @@ protected:
     std::string &id) const;
 
   bool is_unlowered_libc_builtin(const std::string &name) const;
+
+  /// The structs and unions of C whose tag an earlier file defines with other
+  /// members. A tag has no linkage (C11 6.2.2p6), so both are valid.
+  std::unordered_set<const clang::RecordDecl *> later_tags;
+
+  void collect_later_tags(
+    const clang::DeclContext &context,
+    std::unordered_set<std::string> &seen);
+
+  /// What tells RECORD from the struct of the earlier file, or nothing.
+  std::string later_tag_suffix(const clang::RecordDecl &record);
 };
 
 #endif /* CLANG_C_FRONTEND_CLANG_C_CONVERT_H_ */

@@ -15,7 +15,7 @@ public:
     contextt &_context,
     std::unique_ptr<clang::ASTUnit> &_AST,
     irep_idt _mode);
-  virtual ~clang_cpp_convertert() = default;
+  ~clang_cpp_convertert() override = default;
 
 protected:
   // this_map contains key-value pairs in the form of <method address,
@@ -23,6 +23,10 @@ protected:
   typedef std::unordered_map<std::size_t, std::pair<std::string, typet>>
     this_mapt;
   this_mapt this_map;
+
+  // The functions with a default member initializer that is being converted,
+  // the innermost last.
+  std::vector<const clang::FunctionDecl *> default_init_function;
 
   bool get_decl(const clang::Decl &decl, exprt &new_expr) override;
 
@@ -481,7 +485,7 @@ protected:
    * soon as any class has a polymorphic virtual base, as the stream models do.
    */
   bool uses_vbase_offsets();
-  bool flattens_virtual_bases(bool has_virtual_bases);
+  bool flattens_virtual_bases(bool has_virtual_bases) override;
   std::optional<bool> vbase_offsets;
 
   /*
@@ -852,6 +856,10 @@ protected:
    *  expr: ESBMC IR to represent Function call
    */
   void make_temporary(exprt &expr);
+
+  bool get_this(const clang::CXXThisExpr &this_expr, exprt &new_expr);
+  bool names_aggregate(const clang::CXXThisExpr &e) const;
+  bool initialize_members_in_order(const clang::Expr &init, exprt &literal);
 
   /* Lower a class-typed conditional operator to a single temporary_object whose
    * initializer branches, so both constructors target one object (guaranteed

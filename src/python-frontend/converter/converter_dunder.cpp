@@ -5,6 +5,7 @@
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/function_call/builder.h>
+#include <python-frontend/function_call/expr.h>
 #include <python-frontend/model_path.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
@@ -13,6 +14,7 @@
 #include <util/irep/migrate.h>
 
 #include <algorithm>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <set>
@@ -183,8 +185,8 @@ attribute_writes(const nlohmann::json &node, const std::string &attr)
       "__new__",
       "vars"};
     if (
-      (kind == "Name" && reflective.count(node.value("id", ""))) ||
-      (kind == "Attribute" && reflective.count(node.value("attr", ""))))
+      (kind == "Name" && reflective.contains(node.value("id", ""))) ||
+      (kind == "Attribute" && reflective.contains(node.value("attr", ""))))
       ++n;
   }
   if (node.is_structured())
@@ -374,7 +376,7 @@ static typet resolve_operand_type(
     if (sub.id() == "symbol")
       sub = ns.follow(sub);
     if (sub.is_struct())
-      t = sub;
+      t = std::move(sub);
   }
   return t;
 }
@@ -465,7 +467,7 @@ bool python_converter::is_user_class_struct_type(const typet &t)
 bool python_converter::is_heap_migrated_class_type(const typet &t)
 {
   return is_user_class_struct_type(t) &&
-         class_name_of(t).rfind("__ESBMC", 0) != 0;
+         !class_name_of(t).starts_with("__ESBMC");
 }
 
 bool python_converter::is_user_class_pointer(const typet &t)
@@ -496,7 +498,7 @@ bool python_converter::refuse_skipped_dunder(
     dunders.begin(), dunders.end(), [&](const std::string &dunder) {
       const std::optional<std::string> owner =
         family_method_owner(name, dunder);
-      return owner ? *owner != std::string()
+      return owner ? !(*owner).empty()
                    : imported_family_may_define(name, dunder);
     });
   if (defined == dunders.end())
@@ -723,7 +725,7 @@ exprt python_converter::refuse_mixed_constructor_arg(
 {
   static const std::set<std::string> unary = {"USub", "UAdd", "Invert"};
   if (
-    (rhs.is_nil() ? !unary.count(op) : type_utils::is_relational_op(op)) ||
+    (rhs.is_nil() ? !unary.contains(op) : type_utils::is_relational_op(op)) ||
     (op == "Mod" && type_utils::is_string_type(lhs.type())) ||
     !(holds_mixed_constructor_arg(lhs) || holds_mixed_constructor_arg(rhs)))
     return nil_exprt();
@@ -763,7 +765,7 @@ std::string python_converter::new_instance_class(const exprt &operand) const
 {
   if (
     !operand.is_symbol() ||
-    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    !operand.identifier().as_string().contains("$ctor_self$"))
     return "";
   const std::string class_name = class_name_of(ns.follow(operand.type()));
   return class_mro(class_name) ? class_name : "";
@@ -1163,6 +1165,39 @@ exprt python_converter::dispatch_unary_dunder_operator(
   return op == "bool" ? dunder_result_truth(call, loc) : call;
 }
 
+/// The first of @p names that class @p cls of the main module has, when every
+/// instance typed @p cls runs it: the class has no subclass and the method is
+/// the program's own. Null otherwise.
+symbolt *python_converter::own_text_method(
+  const std::string &cls,
+  std::initializer_list<const char *> names)
+{
+  if (
+    json_utils::find_class((*ast_json)["body"], cls).empty() ||
+    json_utils::has_subclass(cls, *ast_json))
+    return nullptr;
+  symbolt *method = nullptr;
+  for (const char *name : names)
+    if (!method)
+      method = find_dunder_method(cls, name);
+  // A model's __str__ (an exception's message, an enum member's name) is not
+  // always what CPython prints.
+  if (
+    !method ||
+    model_path::in_models(
+      model_path::normalised(method->location.get_file().as_string())))
+    return nullptr;
+  // The __repr__ generated for a dataclass, at the line of its class, calls
+  // repr(), which has no model.
+  const std::string line = method->location.get_line().as_string();
+  for (const nlohmann::json &stmt : (*ast_json)["body"])
+    if (
+      stmt["_type"] == "ClassDef" &&
+      std::to_string(stmt["lineno"].get<int>()) == line)
+      return nullptr;
+  return method;
+}
+
 /// The call of the __str__, or else the __repr__, that str() of @p value runs,
 /// when @p value is an instance of a class of the main module that has no
 /// subclass, so that its type names its runtime class, and that method is
@@ -1176,35 +1211,98 @@ exprt python_converter::str_dunder_call(
     !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
     python_file() != main_python_filename())
     return nil_exprt();
-  const std::string cls = class_name_of(t);
-  if (
-    json_utils::find_class((*ast_json)["body"], cls).empty() ||
-    json_utils::has_subclass(cls, *ast_json))
-    return nil_exprt();
-  symbolt *method = find_dunder_method(cls, "__str__");
+  const symbolt *method =
+    own_text_method(class_name_of(t), {"__str__", "__repr__"});
   if (!method)
-    method = find_dunder_method(cls, "__repr__");
-  // A model's __str__ (an exception's message, an enum member's name) is not
-  // always what CPython prints.
-  if (
-    !method ||
-    model_path::in_models(
-      model_path::normalised(method->location.get_file().as_string())))
     return nil_exprt();
-  // The __repr__ generated for a dataclass, at the line of its class, calls
-  // repr(), which has no model.
-  const std::string line = method->location.get_line().as_string();
-  for (const nlohmann::json &stmt : (*ast_json)["body"])
-    if (
-      stmt["_type"] == "ClassDef" &&
-      std::to_string(stmt["lineno"].get<int>()) == line)
-      return nil_exprt();
   exprt call = build_call_expr(
     *method,
     to_code_type(method->get_type()).return_type(),
     {dunder_ref_arg(value)});
   call.location() = loc;
   return call;
+}
+
+/// The __repr__ of the instance that @p node, an element of a list display,
+/// evaluates to, when the source fixes its class: a constructor call, or a name
+/// bound once, to one. Null otherwise.
+const symbolt *python_converter::exact_repr_method(const nlohmann::json &node)
+{
+  if (node["_type"] == "Name")
+  {
+    // The annotation pass writes each such assignment with an annotation.
+    const nlohmann::json *binding =
+      sole_binding(node["id"].get<std::string>(), "AnnAssign");
+    return binding && (*binding)["target"]["_type"] == "Name" &&
+               json_utils::is_named_call((*binding)["value"])
+             ? exact_repr_method((*binding)["value"])
+             : nullptr;
+  }
+  if (!json_utils::is_named_call(node))
+    return nullptr;
+  const std::string cls = node["func"]["id"].get<std::string>();
+  if (
+    !sole_binding(cls, "ClassDef") || !is_plain_user_class(cls) ||
+    find_dunder_method(cls, "__new__") || rebinds_repr_attribute(*ast_json))
+    return nullptr;
+  const symbolt *method = own_text_method(cls, {"__repr__"});
+  return method && to_code_type(method->get_type()).arguments().size() == 1
+           ? method
+           : nullptr;
+}
+
+/// Runs the __repr__ of each instance in @p list, converted from the list
+/// display @p node, as the text of a list does (#13733). The ids stored in a
+/// list do not tell classes apart, so unless the source fixes the class of
+/// every element, none is run.
+void python_converter::run_element_reprs(
+  const exprt &list,
+  const nlohmann::json &node)
+{
+  if (
+    node.value("_type", "") != "List" || !list.is_symbol() ||
+    !type_handler::is_list_type(list.type()) || !can_emit_operand_statement() ||
+    python_file() != main_python_filename())
+    return;
+
+  std::vector<std::pair<size_t, const symbolt *>> methods;
+  for (size_t i = 0; i < node["elts"].size(); ++i)
+  {
+    const nlohmann::json &element = node["elts"][i];
+    if (element["_type"] == "Constant")
+      continue;
+    const symbolt *method = exact_repr_method(element);
+    if (!method)
+      return;
+    methods.emplace_back(i, method);
+  }
+
+  const locationt loc = get_location_from_decl(node);
+  const typet item_type =
+    gen_pointer_type(type_handler_.get_list_element_type());
+  for (const auto &[i, method] : methods)
+  {
+    exprt at_call = build_call_expr(
+      *symbol_table_.find_symbol("c:@F@__ESBMC_list_at"),
+      item_type,
+      {list.type().is_pointer() ? list : build_address_of(list),
+       from_integer(i, size_type())});
+    at_call.location() = loc;
+    const exprt item =
+      string_handler_.bind_string_to_tmp(at_call, "$repr_item$", loc);
+    const typet self_type =
+      to_code_type(method->get_type()).arguments()[0].type();
+    exprt call = build_call_expr(
+      *method,
+      to_code_type(method->get_type()).return_type(),
+      {build_dereference(
+        build_typecast(
+          build_deref_member(item, "value", gen_pointer_type(empty_typet())),
+          gen_pointer_type(self_type)),
+        self_type)});
+    call.location() = loc;
+    add_instruction(convert_expression_to_code(call));
+  }
 }
 
 /// The method Python reads an instance's truth from: its class's __bool__,

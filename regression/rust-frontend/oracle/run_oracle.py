@@ -41,6 +41,10 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
+A run that ends with an exit status of its own (`process::exit`, an `ExitCode` or an
+`Err` from `main`) has not failed. Kani reports `process::exit` as a failed check, so in
+its copy the call ends the path. `process::abort` names no line, natively or to Kani.
+
 A loop invariant is evaluated natively on entry to the loop only, and becomes
 Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
 `esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
@@ -85,6 +89,12 @@ KANI_LOOPS = "#![feature(stmt_expr_attributes, proc_macro_hygiene)] "
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
+SIGABRT = -6
+ABORT = "abort"
+OVERFLOWED = "has overflowed its stack"
+CHOOSES_STATUS = re.compile(r"\bprocess::exit\b|\bExitCode\b")
+KANI_ABORT = "Function abort() was invoked"
+KANI_EXIT = "fn kani_exit(_: i32) -> ! { kani::assume(false); unreachable!() } "
 CLEANUP_ABORT = "panic in a destructor during cleanup"
 NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
@@ -107,6 +117,85 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    # core's skip search: its longest run of letters is 402, and of numeric characters 34.
+    "char_case_alphabetic_fail": 403,
+    "char_case_alphabetic_pass": 403,
+    "char_class_const_fail": 403,
+    "char_class_fn_pointer_fail": 403,
+    "char_class_fn_pointer_pass": 403,
+    "char_class_const_pass": 403,
+    "char_is_alphabetic_fail": 403,
+    "char_is_alphabetic_pass": 403,
+    "char_is_alphanumeric_fail": 403,
+    "char_is_alphanumeric_pass": 403,
+    "char_is_numeric_fail": 35,
+    "char_is_numeric_pass": 35,
+    "char_is_whitespace_fail": 403,
+    "char_is_whitespace_pass": 403,
+    "str_class_pattern_fail": 403,
+    "str_class_pattern_pass": 403,
+    "str_class_split_fail": 403,
+    "str_class_split_pass": 403,
+    "process_exit_loop_fail": 8,
+    "process_exit_loop_pass": 8,
+    "arc_default_slice_pass": 2,
+    "unsafe_arc_default_weak_from_raw_pass": 2,
+    "box_new_fn_value_collect_fail": 4,
+    "box_new_fn_value_collect_pass": 4,
+    "format_debug_lazy_cell_fail": 34,
+    "format_debug_lazy_cell_pass": 34,
+    "format_debug_lazy_lock_fail": 34,
+    "format_debug_lazy_lock_pass": 34,
+    "format_debug_literal_fail": 34,
+    "format_debug_literal_lines_fail": 34,
+    "format_debug_literal_lines_pass": 34,
+    "format_debug_literal_options_pass": 34,
+    "format_debug_literal_pass": 44,
+    "format_debug_once_cell_fail": 34,
+    "format_debug_once_cell_pass": 34,
+    "format_debug_once_lock_fail": 34,
+    "format_debug_once_lock_pass": 34,
+    "format_debug_ref_cell_fail": 34,
+    "format_debug_ref_cell_nested_pass": 60,
+    "format_debug_ref_cell_pass": 34,
+    "format_debug_ref_cell_pretty_fail": 60,
+    "format_debug_ref_cell_pretty_pass": 60,
+    "format_debug_ref_cell_symbolic_fail": 34,
+    "format_debug_ref_cell_symbolic_pass": 34,
+    "io_read_to_string_fail": 4,
+    "io_read_to_string_pass": 6,
+    "io_read_until_fail": 6,
+    "io_read_until_pass": 6,
+    "io_user_reader_fail": 4,
+    "io_user_reader_pass": 6,
+    "io_user_writer_fail": 4,
+    "io_user_writer_pass": 4,
+    "io_vec_deque_pass": 4,
+    "io_write_slice_pass": 5,
+    "vecdeque_append_box_pass": 6,
+    "vecdeque_box_grow_fail": 6,
+    "vecdeque_box_grow_pass": 6,
+    "vecdeque_drain_box_fail": 6,
+    "vecdeque_drain_box_pass": 6,
+    "vecdeque_drop_order_fail": 6,
+    "vecdeque_drop_order_pass": 6,
+    "vecdeque_insert_box_fail": 6,
+    "vecdeque_insert_box_pass": 6,
+    "vecdeque_into_iter_box_pass": 6,
+    "vecdeque_leak_pass": 6,
+    "vecdeque_overlap_fail": 9,
+    "vecdeque_overlap_pass": 9,
+    "vecdeque_padding_fail": 9,
+    "vecdeque_padding_pass": 9,
+    "vecdeque_rc_fail": 6,
+    "vecdeque_rc_pass": 6,
+    "vecdeque_rotate_box_pass": 6,
+    "vecdeque_shrink_box_pass": 6,
+    "vecdeque_string_fail": 6,
+    "vecdeque_string_pass": 6,
+    "vecdeque_tuple_fail": 6,
+    "vecdeque_tuple_pass": 6,
+    "vecdeque_uninit_fail": 6,
     "arc_make_mut_weak_fail": 3,
     "arc_make_mut_weak_pass": 3,
     "arc_weak_count_fail": 3,
@@ -255,6 +344,19 @@ KANI_UNWIND = {
     "slice_join_dangling_fail": 5,
     "box_error_from_send_sync_pass": 3,
     "box_error_from_send_sync_fail": 3,
+    "slice_rotate_box_fail": 4,
+    "slice_rotate_box_pass": 4,
+    "slice_rotate_drop_pass": 4,
+    "slice_rotate_padding_pass": 9,
+    "slice_rotate_range_fail": 5,
+    "slice_rotate_length_pass": 5,
+    "slice_rotate_length_fail": 5,
+    "slice_rotate_unsafe_box_pass": 4,
+    "slice_rotate_subslice_pass": 6,
+    "slice_rotate_symbolic_fail": 5,
+    "slice_rotate_symbolic_pass": 5,
+    "slice_rotate_tuple_pass": 5,
+    "slice_rotate_vec_string_pass": 4,
     "slice_sort_runs_fail": 4098,
     "slice_sort_pass": 4,
     "slice_sort_fail": 4,
@@ -429,6 +531,25 @@ KANI_UNWIND = {
     "tuple_clone_value_pass": 4,
     "vec_macro_tuple_pass": 4,
     "vec_macro_tuple_fail": 4,
+    "to_string_128_fail": 42,
+    "to_string_128_pass": 42,
+    "to_string_bool_fail": 7,
+    "to_string_bool_pass": 7,
+    "to_string_capacity_fail": 22,
+    "to_string_capacity_pass": 22,
+    "to_string_char_fail": 6,
+    "to_string_char_pass": 6,
+    "to_string_generic_fail": 8,
+    "to_string_generic_pass": 8,
+    "to_string_integer_fail": 8,
+    "to_string_integer_pass": 8,
+    "to_string_limits_fail": 22,
+    "to_string_limits_pass": 22,
+    "to_string_map_fail": 8,
+    "to_string_map_fn_pass": 8,
+    "to_string_map_pass": 8,
+    "to_string_wide_fail": 8,
+    "to_string_wide_pass": 8,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -598,7 +719,7 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+def run(binary, inputs, seed=None, timeout=20, backtrace="0", chooses_status=False):
     env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
@@ -612,7 +733,13 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
                           timeout=timeout)
     if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
         raise RuntimeError(f"oracle harness error: {proc.stderr}")
-    return proc.returncode, proc.stderr
+    # A `main` that returns `Err` exits with status 1, which is no panic.
+    returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
+                    and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
+    # Neither is a status that a program chose which can choose one.
+    chosen = chooses_status and proc.returncode > 0 and not any(
+        mark in proc.stderr for mark in ("panicked at", "esbmc-oracle: need ", "LeakSanitizer"))
+    return 0 if returned_err or chosen else proc.returncode, proc.stderr
 
 
 class Fixture:
@@ -636,6 +763,7 @@ class Fixture:
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.random_hasher = RANDOM_HASHER in text
+        self.chooses_status = CHOOSES_STATUS.search(text) is not None
         self.cex = None
 
     @staticmethod
@@ -701,15 +829,18 @@ class Fixture:
         out.write_text(text + defs)
         return out
 
+    def edition(self):
+        """The Rust edition ESBMC compiles the fixture for."""
+        if "--rust-edition" in self.flags:
+            return self.flags[self.flags.index("--rust-edition") + 1]
+        return "2021"
+
     def compile(self, workdir):
         binary = Path(workdir) / self.name
         sanitizer = ["-Zsanitizer=leak"] if self.leaks else []
         rlib = self.args.leak_rlib if self.leaks else self.args.rlib
-        edition = "2021"
-        if "--rust-edition" in self.flags:
-            edition = self.flags[self.flags.index("--rust-edition") + 1]
         proc = subprocess.run([
-            self.args.rustc, *RUSTFLAGS, f"--edition={edition}", *sanitizer, "--extern",
+            self.args.rustc, *RUSTFLAGS, f"--edition={self.edition()}", *sanitizer, "--extern",
             f"esbmc={rlib}", "-o",
             str(binary),
             str(self.source_path(workdir))
@@ -760,14 +891,17 @@ class Fixture:
         self.cex = values, int(prop["line"]), prop["msg"].strip()
         return self.cex
 
+    def run(self, binary, inputs, seed=None, backtrace="0"):
+        return run(binary, inputs, seed, backtrace=backtrace, chooses_status=self.chooses_status)
+
     def check_failed(self, binary):
         values, line, msg = self.counterexample()
         for _ in range(max(1, self.args.random) if self.random_hasher else 1):
-            status, stderr = run(binary, values)
+            status, stderr = self.run(binary, values)
             if status != 0:
                 break
         panic = PANIC.search(stderr)
-        segfault = False
+        segfault = aborted = False
         if msg == FORGOTTEN:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
@@ -776,6 +910,8 @@ class Fixture:
         # a failed unsafe-precondition check aborts without unwinding.
         elif status == SIGSEGV and msg.startswith("dereference failure"):
             segfault = True
+        elif status == SIGABRT and msg == ABORT and not panic and OVERFLOWED not in stderr:
+            aborted = True
         elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
                            and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
@@ -796,6 +932,8 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        if aborted:
+            return True, f"inputs {values} abort natively (SIGABRT)"
         if (self.random_hasher and panic["file"].endswith(f"/{self.source}")
                 and int(panic["line"]) >= line):
             return True, (f"inputs {values} may panic at line {panic['line']} with "
@@ -804,7 +942,7 @@ class Fixture:
         # ESBMC reports the crate's line that called it, the backtrace's
         # innermost frame in the fixture.
         if panic["file"].startswith("/rustc/"):
-            _, trace = run(binary, values, backtrace="1")
+            _, trace = self.run(binary, values, backtrace="1")
             frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
             if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
                 return True, f"inputs {values} panic in a call at line {line}: {msg}"
@@ -823,7 +961,7 @@ class Fixture:
         failures = []
         pending = {}
         with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
-            pending[pool.submit(run, binary, [])] = []
+            pending[pool.submit(self.run, binary, [])] = []
             while pending:
                 done, _ = concurrent.futures.wait(pending,
                                                   return_when=concurrent.futures.FIRST_COMPLETED)
@@ -838,7 +976,7 @@ class Fixture:
                             pool.shutdown(cancel_futures=True)
                             return None
                         for v in values:
-                            pending[pool.submit(run, binary, prefix + [v])] = prefix + [v]
+                            pending[pool.submit(self.run, binary, prefix + [v])] = prefix + [v]
                         continue
                     runs += 1
                     if status == 0:
@@ -864,7 +1002,7 @@ class Fixture:
             kind += f", wide boundary + {self.args.random} random"
             with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
                 seeds = {
-                    pool.submit(run, binary, [], seed): seed
+                    pool.submit(self.run, binary, [], seed): seed
                     for seed in range(self.args.random)
                 }
                 for future in concurrent.futures.as_completed(seeds):
@@ -909,10 +1047,18 @@ class Fixture:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         if "dbg!" in text:
             text = KANI_DBG + text
+        # Kani names the crate after the file.
+        text = re.sub(r"^#!\[crate_name = .*\]$", "", text, flags=re.M)
+        # With its own `mod std`, a fixture calls std's function by `::std`.
+        name = "::std::process::exit" if "mod std " in text else "std::process::exit"
+        if name in text:
+            text = KANI_EXIT + text.replace(name, "crate::kani_exit")
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
+        env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}
         proc = subprocess.run([self.args.kani, harness.name, "--harness", "main", *flags],
                               cwd=workdir,
+                              env=env,
                               capture_output=True,
                               text=True,
                               check=False,
@@ -932,6 +1078,8 @@ class Fixture:
         if msg in KANI_INVARIANT:
             ok = failed["msg"].startswith(KANI_INVARIANT[msg])
             return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
+        if msg == ABORT and failed["msg"] == KANI_ABORT:
+            return True, "Kani fails at the abort"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")

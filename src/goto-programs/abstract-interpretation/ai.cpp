@@ -14,6 +14,7 @@
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/base/prefix.h>
+#include <util/config/config.h>
 #include <string_view>
 
 void ai_baset::output(const goto_functionst &goto_functions, std::ostream &out)
@@ -93,14 +94,14 @@ std::set<irep_idt> address_taken_functions(const goto_functionst &functions)
   std::unordered_set<irep_idt, irep_id_hash> taken;
   const auto reachable = reachable_functions(functions);
   forall_goto_functions (f, functions)
-    if (reachable.count(f->first))
+    if (reachable.contains(f->first))
       forall_goto_program_instructions (it, f->second.body)
       {
         get_address_taken(it->code, taken);
         get_address_taken(it->guard, taken);
       }
   std::erase_if(taken, [&functions](const irep_idt &id) {
-    return !functions.function_map.count(id);
+    return !functions.function_map.contains(id);
   });
   return {taken.begin(), taken.end()};
 }
@@ -161,7 +162,7 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   if (id == "c:@F@sscanf" || id == "c:@F@fscanf")
     return 2;
   if (
-    read_only.count(id) ||
+    read_only.contains(id) ||
     !(has_prefix(id, "c:@F@__ESBMC") || has_prefix(id, "c:@F@__builtin")))
     return std::nullopt;
   return 0;
@@ -181,6 +182,12 @@ bool contains_printf(const goto_programt::instructiont &instruction)
 {
   return contains_printf(instruction.code) ||
          contains_printf(instruction.guard);
+}
+
+/// Whether symex lets a call to a function with no body write memory (#12005).
+static bool bodyless_call_writes()
+{
+  return config.options.get_bool_option("havoc-undefined-functions");
 }
 
 /// Adds to @p w what assigning to @p target writes, nothing if it is nil.
@@ -249,8 +256,11 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
         // A body-less callee may write what its pointer arguments reach.
         const auto f = goto_functions.function_map.find(name);
         if (f == goto_functions.function_map.end() || !f->second.body_available)
+        {
+          w.anything |= bodyless_call_writes();
           for (const expr2tc &arg : call.operands)
             w.through_pointer |= !is_nil_expr(arg) && is_pointer_type(arg);
+        }
         break;
       }
       case GOTO:
@@ -289,7 +299,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     for (const expr2tc &decl : function_locals[f_it->first])
       ids.push_back(to_code_decl2t(decl).value);
     std::erase_if(ids, [&](const irep_idt &id) {
-      return taken->count(id) || shared.count(id);
+      return taken->contains(id) || shared.contains(id);
     });
   }
 
@@ -354,12 +364,12 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
       calls == callees.end() ? none : calls->second;
     for (const irep_idt &g : called)
     {
-      if (!number.count(g))
+      if (!number.contains(g))
       {
         visit(g);
         number[f].lowlink = std::min(number[f].lowlink, number[g].lowlink);
       }
-      else if (on_stack.count(g))
+      else if (on_stack.contains(g))
         number[f].lowlink = std::min(number[f].lowlink, number[g].index);
     }
     if (number[f].lowlink != index)
@@ -371,14 +381,14 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
       on_stack.erase(stack.back());
       stack.pop_back();
     } while (component.back() != f);
-    if (component.size() == 1 && !called.count(f))
+    if (component.size() == 1 && !called.contains(f))
       return;
     for (const irep_idt &g : component)
       call_cycle[g] = cycles;
     ++cycles;
   };
   forall_goto_functions (f_it, goto_functions)
-    if (!number.count(f_it->first))
+    if (!number.contains(f_it->first))
       visit(f_it->first);
 
   forall_goto_functions (f_it, goto_functions)
@@ -535,7 +545,10 @@ bool ai_baset::do_function_call(
   {
     // if we don't have a body, we just do an edge call -> return
     std::unique_ptr<statet> tmp_state(make_temporary_state(get_state(l_call)));
-    tmp_state->transform(l_call, l_return, *this, ns);
+    if (bodyless_call_writes())
+      tmp_state->make_entry();
+    else
+      tmp_state->transform(l_call, l_return, *this, ns);
 
     return merge(*tmp_state, l_call, l_return);
   }

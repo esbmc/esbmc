@@ -886,8 +886,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("element_0", "element_0", long_long_int_type()));
+    t.components().emplace_back("element_0", "element_0", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -941,8 +940,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("keys", "keys", long_long_int_type()));
+    t.components().emplace_back("keys", "keys", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1013,8 +1011,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("value", "value", long_long_int_type()));
+    t.components().emplace_back("value", "value", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1078,7 +1075,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("v", "v", int_type()));
+    t.components().emplace_back("v", "v", int_type());
     t.tag(tag);
     return t;
   };
@@ -1169,7 +1166,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("id", "id", int_type()));
+    t.components().emplace_back("id", "id", int_type());
     t.tag(tag);
     return t;
   };
@@ -1457,7 +1454,7 @@ TEST_CASE(
          long_long_int_type(),
          signedbv_typet(64),
          size_type()})
-    scalars.arguments().push_back(code_typet::argumentt(t));
+    scalars.arguments().emplace_back(t);
   const type2tc char_ptr = pointer_type2tc(char_type2());
   same(
     function_type2(
@@ -1493,7 +1490,8 @@ TEST_CASE(
     "element_1", array_typet(char_type(), from_integer(3, size_type())));
   pair.components().emplace_back("type_id", size_type());
 
-  symbolt pair_sym, ref_sym;
+  symbolt pair_sym;
+  symbolt ref_sym;
   pair_sym.id = pair_sym.name = "p";
   pair_sym.set_type(pair);
   ref_sym.id = ref_sym.name = "r";
@@ -1511,7 +1509,8 @@ TEST_CASE(
   for (const auto &c : pair.components())
   {
     const irep_idt &name = c.get_name();
-    expr2tc member, deref_member;
+    expr2tc member;
+    expr2tc deref_member;
     migrate_expr(python_expr::build_member(base, name, c.type()), member);
     migrate_expr(
       python_expr::build_deref_member(ref, name, c.type()), deref_member);
@@ -1525,6 +1524,39 @@ TEST_CASE(
     REQUIRE(is_dereference2t(to_member2t(deref_member2).source_value));
     REQUIRE(deref_member2 == deref_member);
   }
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "get_tuple_element2 gives what get_tuple_element migrates to",
+  "[python-frontend][irep2][tuple]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  nlohmann::json ast = nlohmann::json::object();
+  contextt context;
+  global_scope gs;
+  python_converter converter(context, &ast, gs);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &converter.name_space();
+
+  tuple_handler &tuples = converter.get_tuple_handler();
+  const std::vector<typet> types = {
+    long_long_int_type(), double_type(), pointer_typet(char_type())};
+  const struct_typet type = tuples.create_tuple_struct_type(types);
+  struct_exprt literal(type);
+  for (const typet &t : types)
+    literal.copy_to_operands(symbol_exprt("e", t));
+
+  for (const exprt &tuple : {exprt(symbol_exprt("t", type)), exprt(literal)})
+    for (size_t i = 0; i < types.size(); i++)
+    {
+      const expr2tc built = tuples.get_tuple_element2(tuple, type, i);
+      REQUIRE(is_symbol2t(built) == (tuple.id() == "struct"));
+      REQUIRE(built == migrate_expr(tuples.get_tuple_element(tuple, type, i)));
+    }
 
   migrate_namespace_lookup = saved;
 }
@@ -1592,4 +1624,93 @@ TEST_CASE(
     }
 
   migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "the IREP2 call and dereference builders give what the legacy ones migrate "
+  "to",
+  "[python-frontend][irep2][call]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const pointer_typet void_ptr{empty_typet()};
+  code_typet fn_type;
+  fn_type.return_type() = bool_type();
+  fn_type.arguments().emplace_back(void_ptr);
+  fn_type.arguments().emplace_back(size_type());
+
+  symbolt fn;
+  symbolt ptr;
+  fn.id = fn.name = "f";
+  fn.set_type(fn_type);
+  ptr.id = ptr.name = "p";
+  ptr.set_type(pointer_typet(void_ptr));
+  context.add(fn);
+  context.add(ptr);
+  const symbolt &callee = *context.find_symbol("f");
+  const exprt ref = python_expr::build_symbol(*context.find_symbol("p"));
+  const auto migrated = [](const exprt &e) {
+    expr2tc result;
+    migrate_expr(e, result);
+    return result;
+  };
+  // full_eq also compares the attributes that operator== ignores.
+  const auto same = [](const expr2tc &a, const expr2tc &b) {
+    return a == b && full_eq(migrate_expr_back(a), migrate_expr_back(b));
+  };
+
+  const expr2tc deref =
+    python_expr::build_dereference2(ref, pointer_type2tc(get_empty_type()));
+  REQUIRE(is_dereference2t(deref));
+  REQUIRE(same(deref, migrated(python_expr::build_dereference(ref, void_ptr))));
+
+  const std::vector<exprt> args = {
+    migrate_expr_back(deref), from_integer(3, size_type())};
+  const expr2tc by_symbol =
+    python_expr::build_call_expr2(callee, get_bool_type(), args);
+  REQUIRE(to_sideeffect2t(by_symbol).arguments.size() == 2);
+  REQUIRE(same(
+    by_symbol,
+    migrated(python_expr::build_call_expr(callee, bool_type(), args))));
+
+  const exprt callee_expr = python_expr::build_symbol(callee);
+  const expr2tc by_expr =
+    python_expr::build_call2(callee_expr, get_bool_type(), args);
+  REQUIRE(by_expr == by_symbol);
+  REQUIRE(same(
+    by_expr,
+    migrated(python_expr::build_call(callee_expr, bool_type(), args))));
+
+  migrate_namespace_lookup = saved;
+}
+
+TEST_CASE(
+  "build_struct gives the migrated form of a legacy struct",
+  "[python-frontend][irep2][struct]")
+{
+  cmdlinet cmdline;
+  REQUIRE_FALSE(config.set(cmdline));
+
+  struct_typet pair;
+  pair.tag("tag-tuple_pair");
+  pair.components().emplace_back("element_0", "element_0", double_type());
+  pair.components().emplace_back("element_1", "element_1", size_type());
+  const std::vector<exprt> members = {
+    from_double(1.5, double_type()), from_integer(3, size_type())};
+
+  exprt legacy("struct", pair);
+  legacy.copy_to_operands(members[0], members[1]);
+  expr2tc migrated;
+  migrate_expr(legacy, migrated);
+
+  const exprt built = python_expr::build_struct(pair, members);
+  REQUIRE(built.id() == "struct");
+  REQUIRE(built.operands().size() == 2);
+  REQUIRE(full_eq(built, migrate_expr_back(migrated)));
 }

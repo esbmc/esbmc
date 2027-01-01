@@ -89,17 +89,26 @@ static void collect_write_targets(
   }
 
   if (is_index2t(e))
-    return collect_write_targets(
-      to_index2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_index2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_member2t(e))
-    return collect_write_targets(
-      to_member2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_member2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_write_targets(
-      to_typecast2t(e).from, ns, out, indirect_write);
+  {
+    collect_write_targets(to_typecast2t(e).from, ns, out, indirect_write);
+    return;
+  }
 
   if (is_symbol2t(e))
-    return add_if_global(to_symbol2t(e).thename, ns, out);
+  {
+    add_if_global(to_symbol2t(e).thename, ns, out);
+    return;
+  }
 
   e->foreach_operand([&](const expr2tc &sub) {
     collect_write_targets(sub, ns, out, indirect_write);
@@ -118,12 +127,20 @@ static void collect_object_root(
   if (is_nil_expr(e) || is_dereference2t(e))
     return;
   if (is_index2t(e))
-    return collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_member2t(e))
-    return collect_object_root(
-      to_member2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_member2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+  {
+    collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+    return;
+  }
   if (!is_symbol2t(e))
     return;
   const symbolt *s = ns.lookup(to_symbol2t(e).thename);
@@ -235,8 +252,7 @@ instructions_after_spawn(
   std::vector<goto_programt::const_targett> work;
 
   for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
-    if (
-      it->is_function_call() && spawners.count(called_function_name(*it)) != 0)
+    if (it->is_function_call() && spawners.contains(called_function_name(*it)))
       work.push_back(it);
 
   while (!work.empty())
@@ -293,7 +309,7 @@ void reachability_treet::scan_program_writes()
       if (is_nil_expr(ins.code))
         continue;
 
-      if (filter_entry && concurrent.count(&ins) == 0)
+      if (filter_entry && !concurrent.contains(&ins))
         continue;
 
       if (ins.is_assign())
@@ -429,7 +445,7 @@ void reachability_treet::scheduler_framet::mark_explored(unsigned int tid)
 
 bool reachability_treet::scheduler_framet::is_sleeping(unsigned int tid) const
 {
-  return sleeping.count(tid) != 0;
+  return sleeping.contains(tid);
 }
 
 void reachability_treet::mark_search_truncated()
@@ -556,7 +572,8 @@ reachability_treet::decide_ileave_direction(execution_statet &ex_state)
     return check_thread_viable(tid, true) && dfs_explore_thread(tid);
   };
 
-  signed int tid = 0, user_tid = 0;
+  signed int tid = 0;
+  signed int user_tid = 0;
 
   get_cur_scheduler_frame().ensure_thread_count(ex_state.threads_state.size());
   tid = get_cur_state().active_thread + 1;
@@ -628,10 +645,10 @@ void reachability_treet::switch_to_next_execution_state()
 
 void reachability_treet::drain_to_unexplored()
 {
-  while (exploration_frames.size() > 0 && !step_next_state())
+  while (!exploration_frames.empty() && !step_next_state())
     erase_current_frame();
 
-  if (exploration_frames.size() > 0)
+  if (!exploration_frames.empty())
     cur_frame_it++;
 }
 
@@ -644,21 +661,26 @@ bool reachability_treet::reset_to_unexplored_state()
   erase_current_frame();
   drain_to_unexplored();
 
-  if (exploration_frames.size() && !smt_during_symex)
-  {
-    // The assertions up to here were all checked in the trace we just
-    // backtracked from, so don't check them again.
-    symex_target_equationt *eq =
-      static_cast<symex_target_equationt *>(cur_frame_it->state->target.get());
-    unsigned int num_asserts = eq->clear_assertions();
+  if (exploration_frames.empty())
+    return false;
 
-    // Take them off the claim counts too, so that traces without unchecked
-    // assertions can be discarded.
-    cur_frame_it->state->total_claims -= num_asserts;
-    cur_frame_it->state->remaining_claims -= num_asserts;
+  // The trace we just backtracked from held all the assertions up to here, and
+  // bmct::run records what it left undecided, so don't check them again.
+  static_cast<symex_target_equationt *>(cur_frame_it->state->target.get())
+    ->clear_assertions();
+
+  // Take them off the claim counts too, so that traces without unchecked
+  // assertions can be discarded. With --smt-during-symex the earlier frames
+  // share the equation, so they lost their assertions as well.
+  const auto first =
+    smt_during_symex ? exploration_frames.begin() : cur_frame_it;
+  for (auto it = first; it != exploration_frames.end(); ++it)
+  {
+    it->state->total_claims -= it->state->remaining_claims;
+    it->state->remaining_claims = 0;
   }
 
-  return exploration_frames.size();
+  return true;
 }
 
 void reachability_treet::print_ileave_trace() const
@@ -678,7 +700,11 @@ bool reachability_treet::check_thread_viable(unsigned int tid, bool quiet) const
 {
   const execution_statet &ex = get_cur_state();
 
-  if (get_cur_scheduler_frame().is_explored(tid))
+  // A transition that MPOR blocked is kept only for the parked paths, so
+  // another schedule explores every switch away from it.
+  if (
+    get_cur_scheduler_frame().is_explored(tid) ||
+    (ex.is_transition_blocked_by_mpor() && tid != ex.active_thread))
   {
     if (!quiet)
       log_status("Thread unschedulable as it's already been explored");
@@ -767,7 +793,7 @@ void reachability_treet::erase_current_frame()
 // put to sleep remain independent of the one it would take. The transition just
 // taken is only known once taken, so this runs after the step rather than at
 // create_next_state.
-void reachability_treet::wake_dependent_sleepers()
+void reachability_treet::update_sleep_set()
 {
   if (!sleep_sets)
     return;
@@ -778,6 +804,11 @@ void reachability_treet::wake_dependent_sleepers()
     it = es.check_mpor_dependency(es.active_thread, it->second)
            ? f.sleeping.erase(it)
            : std::next(it);
+
+  // A switch drops the parked paths, and no footprint covers their accesses, so
+  // the thread must not go to sleep as if this subtree were exhausted (#14417).
+  if (es.switch_would_drop_paths())
+    mark_search_truncated();
 }
 
 goto_symext::symex_resultt reachability_treet::get_next_formula()
@@ -804,21 +835,25 @@ goto_symext::symex_resultt reachability_treet::get_next_formula()
       update_hash_collision_set();
     }
 
-    wake_dependent_sleepers();
+    update_sleep_set();
 
     if (por)
     {
       get_cur_state().calculate_mpor_constraints();
       if (get_cur_state().is_transition_blocked_by_mpor())
       {
-        ++reduction_stats.pruned_by_mpor;
-        // This transition is pruned by MPOR. If we already recorded its state
-        // hash above, drop it again so the seen set reflects the state explored
-        // before this transition rather than the pruned state.
+        // If we already recorded the state hash above, drop it again so the
+        // seen set reflects the state explored before this transition.
         if (state_hashing)
           remove_hash_collision_entry();
         mark_search_truncated();
-        break;
+        // MPOR judged only the current path. The parked ones may survive on
+        // this schedule alone, so stay on the thread for them (#14333).
+        if (!get_cur_state().switch_would_drop_paths())
+        {
+          ++reduction_stats.pruned_by_mpor;
+          break;
+        }
       }
     }
     next_thread_id = decide_ileave_direction(get_cur_state());
@@ -878,6 +913,22 @@ void reachability_treet::report_reduction_stats() const
 bool reachability_treet::setup_next_formula()
 {
   return reset_to_unexplored_state();
+}
+
+bool reachability_treet::has_unexplored_schedule()
+{
+  // The current frame ends the schedule just explored, so only an earlier one
+  // can still branch. dfs_explore_thread would count a sleeping thread as
+  // pruned a second time.
+  const auto last = cur_frame_it;
+  bool found = false;
+  for (cur_frame_it = exploration_frames.begin(); cur_frame_it != last;
+       ++cur_frame_it)
+    for (unsigned tid = 0; tid < get_cur_state().threads_state.size(); ++tid)
+      found |= check_thread_viable(tid, true) &&
+               !get_cur_scheduler_frame().is_sleeping(tid);
+  cur_frame_it = last;
+  return found;
 }
 
 goto_symext::symex_resultt reachability_treet::generate_partial_order_formula()

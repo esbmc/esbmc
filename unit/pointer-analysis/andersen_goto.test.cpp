@@ -20,8 +20,7 @@ namespace
 {
 bool ends_with(const std::string &s, const std::string &tail)
 {
-  return s.size() >= tail.size() &&
-         s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+  return s.size() >= tail.size() && s.ends_with(tail);
 }
 
 /// Locates the local \p name of function \p func, or a file-scope global when
@@ -45,9 +44,8 @@ expr2tc find_symbol(
     {
       const std::string id = to_symbol2t(e).get_symbol_name();
       if (
-        global
-          ? ends_with(id, "@" + name) && id.find("@F@") == std::string::npos
-          : ends_with(id, "@" + func + "@" + name))
+        global ? ends_with(id, "@" + name) && !id.contains("@F@")
+               : ends_with(id, "@" + func + "@" + name))
         found = e;
       return;
     }
@@ -323,6 +321,53 @@ TEST_CASE(
     std::set<std::string>{andersent::nondet_object_name});
   REQUIRE(
     targets_of(andersen, functions, "main", "p") == std::set<std::string>{"a"});
+}
+
+TEST_CASE("andersen frontend models memory intrinsics", "[andersen][goto]")
+{
+  const std::string src = R"(
+    #include <string.h>
+    int a, b;
+    int main(void)
+    {
+      int *src = &a;
+      int *dst = &b;
+      int *moved;
+      int *cleared = &b;
+      int *compared = &a;
+      int c;
+      int *in_buf[2];
+      int **ret = memcpy(&dst, &src, sizeof src);
+      memmove(&moved, &src, sizeof src);
+      memset(&cleared, 0, sizeof cleared);
+      c = memcmp(&compared, &compared, sizeof compared);
+      void *found = memchr(in_buf, 0, sizeof in_buf);
+      int *measured = &b;
+      unsigned long size = __ESBMC_get_object_size(&measured);
+      return c;
+    }
+  )";
+
+  goto_functionst functions = compile(src);
+  andersent andersen;
+  andersen(functions);
+
+  using names = std::set<std::string>;
+  // A copy may write only part of the object, so the old target stays.
+  REQUIRE(targets_of(andersen, functions, "main", "dst").count("a") == 1);
+  REQUIRE(targets_of(andersen, functions, "main", "dst").count("b") == 1);
+  REQUIRE(targets_of(andersen, functions, "main", "dst").count("*") == 0);
+  REQUIRE(targets_of(andersen, functions, "main", "moved").count("a") == 1);
+  REQUIRE(targets_of(andersen, functions, "main", "moved").count("*") == 0);
+  REQUIRE(targets_of(andersen, functions, "main", "ret").count("dst") == 1);
+  REQUIRE(targets_of(andersen, functions, "main", "cleared") == names{"b"});
+  // A comparison writes nothing, and its source is not written by a copy.
+  REQUIRE(targets_of(andersen, functions, "main", "compared") == names{"a"});
+  REQUIRE(targets_of(andersen, functions, "main", "src") == names{"a"});
+  REQUIRE(targets_of(andersen, functions, "main", "measured") == names{"b"});
+  REQUIRE(targets_of(andersen, functions, "main", "size").empty());
+  REQUIRE(
+    targets_of(andersen, functions, "main", "found").count("in_buf") == 1);
 }
 
 TEST_CASE("andersen frontend widens an intrinsic to TOP", "[andersen][goto]")

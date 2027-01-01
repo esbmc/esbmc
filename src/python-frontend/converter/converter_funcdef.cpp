@@ -4,7 +4,6 @@
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python_annotation/python_annotation.h>
 #include <python-frontend/python_converter.h>
-#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/lambda/python_lambda.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/python-list/python_list.h>
@@ -100,7 +99,7 @@ void collect_bindings(
     for (const auto &target : field(node, "targets"))
       collect_bound_target(target, bound);
   }
-  else if (target_kinds.count(kind))
+  else if (target_kinds.contains(kind))
     collect_bound_target(field(node, "target"), bound);
   else if (kind == "ExceptHandler")
     collect_bound_target(field(node, "name"), bound);
@@ -129,10 +128,12 @@ void collect_nested_scope(
   const nlohmann::json &node,
   std::set<std::string> &loads)
 {
-  std::set<std::string> inner_loads, inner_bound, inner_rebound;
+  std::set<std::string> inner_loads;
+  std::set<std::string> inner_bound;
+  std::set<std::string> inner_rebound;
   collect_scope_names(node, inner_loads, inner_bound, inner_rebound, true);
   for (const std::string &name : inner_loads)
-    if (inner_bound.count(name) == 0)
+    if (!inner_bound.contains(name))
       loads.insert(name);
 }
 
@@ -154,7 +155,7 @@ void collect_scope_names(
 
   const std::string kind = node.value("_type", "");
 
-  if (!is_scope_root && scope_kinds.count(kind))
+  if (!is_scope_root && scope_kinds.contains(kind))
   {
     insert_name(field(node, "name"), bound);
     collect_nested_scope(node, loads);
@@ -173,7 +174,9 @@ void collect_scope_names(
 /// Names @p function_node reads from an enclosing scope.
 std::set<std::string> free_variables(const nlohmann::json &function_node)
 {
-  std::set<std::string> loads, bound, rebound;
+  std::set<std::string> loads;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_scope_names(function_node, loads, bound, rebound, true);
 
   std::set<std::string> free;
@@ -181,7 +184,7 @@ std::set<std::string> free_variables(const nlohmann::json &function_node)
   {
     // A `global`/`nonlocal` name writes through to the outer binding; a
     // capture cell would fork it, so those keep the existing scope walk.
-    if (bound.count(name) == 0 && rebound.count(name) == 0)
+    if (!bound.contains(name) && !rebound.contains(name))
       free.insert(name);
   }
   return free;
@@ -207,12 +210,13 @@ void count_bindings(
     return;
 
   const std::string kind = node.value("_type", "");
-  std::set<std::string> bound, rebound;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_bindings(kind, node, bound, rebound);
   for (const std::string &name : nested ? rebound : bound)
     ++writes[name];
 
-  const bool enters_scope = scope_kinds.count(kind) != 0;
+  const bool enters_scope = scope_kinds.contains(kind);
   for (const auto &child : node.items())
     count_bindings(child.value(), writes, nested || enters_scope);
 }
@@ -238,7 +242,7 @@ bool only_called_in_frame(
   const bool calls_name = !nested && kind == "Call" && func.is_object() &&
                           func.value("_type", "") == "Name" &&
                           func.value("id", "") == name;
-  const bool enters_scope = nested || scope_kinds.count(kind) != 0;
+  const bool enters_scope = nested || scope_kinds.contains(kind);
   for (const auto &child : node.items())
     if (
       !(calls_name && child.key() == "func") &&
@@ -283,7 +287,7 @@ bool returned_by(const nlohmann::json &node, const nlohmann::json &lambda)
            value.value("lineno", -1) == lambda.value("lineno", -2) &&
            value.value("col_offset", -1) == lambda.value("col_offset", -2);
   }
-  if (scope_kinds.count(kind))
+  if (scope_kinds.contains(kind))
     return false;
 
   for (const auto &child : node.items())
@@ -302,9 +306,7 @@ code_blockt python_converter::create_capture_cells(
   // to capture from. A top-level function would cut back to the module scope
   // (its globals need no cell), and a method's id carries an @C@ component the
   // cut would mis-split.
-  if (
-    current_func_name_.find("@F@") == std::string::npos ||
-    !current_class_name_.empty())
+  if (!current_func_name_.contains("@F@") || !current_class_name_.empty())
     return code_blockt();
   // Called only within its frame, it reads the live enclosing local, which a
   // cell would poison once two calls of the frame bind different values.
@@ -433,7 +435,7 @@ code_blockt python_converter::bind_capture_cells(
 static bool sizes_target_by_first_argument(const nlohmann::json &value)
 {
   return value.contains("args") && value["args"].is_array() &&
-         value["args"].size() > 0 && value["args"][0].contains("value") &&
+         !value["args"].empty() && value["args"][0].contains("value") &&
          value["args"][0]["value"].is_string() &&
          value["func"].value("_type", "") != "Attribute";
 }
@@ -630,7 +632,7 @@ static bool is_bitwise_binop(const nlohmann::json &value)
   static const std::set<std::string> bitwise{
     "BitOr", "BitAnd", "BitXor", "LShift", "RShift"};
   return value["_type"] == "BinOp" &&
-         bitwise.count(value["op"].value("_type", "")) != 0;
+         bitwise.contains(value["op"].value("_type", ""));
 }
 
 /// An arithmetic return is taken for a double, a bit operation or a sign on an
@@ -841,7 +843,7 @@ bool return_value_is_list(
   if (t == "List" || t == "ListComp")
     return true;
   if (t == "Name")
-    return list_names.count(val.value("id", std::string())) > 0;
+    return list_names.contains(val.value("id", std::string()));
   if (
     t == "Subscript" && val.contains("slice") && val["slice"].is_object() &&
     val["slice"].value("_type", std::string()) == "Slice" &&
@@ -949,7 +951,7 @@ std::optional<size_t> try_get_constant_bytes_length(const nlohmann::json &val)
 // Updates `result`/`ambiguous` from a single statement, if it is a `Return`
 // with a value. A value of unknown length makes the size ambiguous: sizing the
 // return type from the other returns would truncate it.
-static void record_bytes_return_length(
+void record_bytes_return_length(
   const nlohmann::json &stmt,
   std::optional<size_t> &result,
   bool &ambiguous)
@@ -968,7 +970,7 @@ static void record_bytes_return_length(
 
 // Every nested statement block reachable from `stmt`, stopping at a nested
 // `def`, whose own returns belong to it.
-static void for_each_nested_block(
+void for_each_nested_block(
   const nlohmann::json &stmt,
   const std::function<void(const nlohmann::json &)> &visit)
 {
@@ -1095,11 +1097,11 @@ static bool param_is_mutated_in_body(
     // Recurse into nested blocks (if/while/for bodies, else branches)
     for (const char *key : {"body", "orelse", "handlers", "finalbody"})
     {
-      if (stmt.contains(key) && stmt[key].is_array())
-      {
-        if (param_is_mutated_in_body(param_name, stmt[key]))
-          return true;
-      }
+      if (
+        (stmt.contains(key) && stmt[key].is_array()) &&
+        (param_is_mutated_in_body(param_name, stmt[key])))
+
+        return true;
     }
   }
   return false;
@@ -1389,7 +1391,7 @@ static bool is_numpy_literal_constructor(const nlohmann::json &node)
   if (
     func.value("_type", "") != "Attribute" ||
     func["value"].value("id", "") != "np" ||
-    constructors.count(func.value("attr", "")) == 0)
+    !constructors.contains(func.value("attr", "")))
     return false;
   for (const auto &arg : node.value("args", nlohmann::json::array()))
     if (!is_literal_node(arg))
@@ -1638,7 +1640,7 @@ static bool is_integer_valued(const nlohmann::json &value)
     "nondet_int", "int", "len"};
   return value.value("_type", "") == "Call" &&
          value["func"].value("_type", "") == "Name" &&
-         integer_calls.count(value["func"].value("id", "")) != 0;
+         integer_calls.contains(value["func"].value("id", ""));
 }
 
 // True when this single node binds `name` to a visibly integer value: an
@@ -2469,7 +2471,7 @@ bool python_converter::infer_list_elem_type_from_call_sites(
   }
 
   if (found)
-    out = resolved;
+    out = std::move(resolved);
   return found;
 }
 
@@ -2984,7 +2986,7 @@ static bool is_numpy_static_shape_attribute_of(
 
   static const std::set<std::string> shape_attrs = {
     "shape", "ndim", "size", "T"};
-  return shape_attrs.count(node.value("attr", "")) != 0;
+  return shape_attrs.contains(node.value("attr", ""));
 }
 
 // `numpy.transpose(param_name)`/`numpy.sort(param_name)`/
@@ -3004,7 +3006,7 @@ static bool is_numpy_static_shape_call_on(
 
   static const std::set<std::string> shape_ops = {
     "transpose", "sort", "argsort"};
-  if (shape_ops.count(func.value("attr", "")) == 0)
+  if (!shape_ops.contains(func.value("attr", "")))
     return false;
 
   if (
@@ -3400,7 +3402,7 @@ count_scope_stores(const nlohmann::json &node, const std::string &name)
   if (!node.is_object() && !node.is_array())
     return 0;
   const std::string kind = node.is_object() ? node.value("_type", "") : "";
-  if (scope_kinds.count(kind) != 0)
+  if (scope_kinds.contains(kind))
     return node.value("name", "") == name ? 1 : 0;
   if (kind == "Name")
   {
@@ -3522,7 +3524,7 @@ static void collect_assigned_values(
 {
   if (!node.is_object() && !node.is_array())
     return;
-  if (node.is_object() && scope_kinds.count(node.value("_type", "")) != 0)
+  if (node.is_object() && scope_kinds.contains(node.value("_type", "")))
     return;
   if (
     node.is_object() && assignment_target_name(node) == name &&
@@ -3595,9 +3597,11 @@ static std::optional<std::size_t> forwarded_param_index(
     return std::nullopt;
 
   const std::string name = arg.value("id", "");
-  std::set<std::string> loads, bound, rebound;
+  std::set<std::string> loads;
+  std::set<std::string> bound;
+  std::set<std::string> rebound;
   collect_scope_names((*def)["body"], loads, bound, rebound);
-  if (bound.count(name) != 0 || rebound.count(name) != 0)
+  if (bound.contains(name) || rebound.contains(name))
     return std::nullopt;
 
   const nlohmann::json &params = (*def)["args"]["args"];
@@ -3923,7 +3927,7 @@ static bool forwards_param_being_inferred(
   const std::optional<std::size_t> forwarded =
     forwarded_param_index(arg, module_body, enclosing_function);
   return forwarded &&
-         visiting.count(view_param_key(enclosing_function, *forwarded)) != 0;
+         visiting.contains(view_param_key(enclosing_function, *forwarded));
 }
 
 // Element kind ("int" or "float") of the array a numpy constructor with
@@ -3944,7 +3948,7 @@ filled_array_dtype(const std::string &ctor, const nlohmann::json &call)
     return "";
   for (const auto &kw : call.value("keywords", nlohmann::json::array()))
   {
-    if (allowed->second.count(kw.value("arg", "")) == 0)
+    if (!allowed->second.contains(kw.value("arg", "")))
       return "";
     // `dtype=np.int64` and the like are not read here.
     if (kw.value("arg", "") == "dtype")
@@ -4024,7 +4028,7 @@ python_converter::numpy_filled_array_shape(const nlohmann::json &value) const
     return std::nullopt;
   const std::string ctor = value["func"].value("attr", "");
   if (
-    filled.count(ctor) == 0 ||
+    !filled.contains(ctor) ||
     ((ctor == "zeros" || ctor == "ones") && value["args"].size() != 1))
     return std::nullopt;
   const std::optional<std::vector<std::size_t>> shape =
@@ -4643,7 +4647,8 @@ static std::optional<std::set<std::string>> imported_function_names(
   const std::string &name)
 {
   std::set<std::string> names;
-  bool imports_module = false, reads_name_attribute = false;
+  bool imports_module = false;
+  bool reads_name_attribute = false;
   std::vector<const nlohmann::json *> pending = {&module};
   while (!pending.empty())
   {
@@ -4652,7 +4657,7 @@ static std::optional<std::set<std::string>> imported_function_names(
     const std::string kind = node.is_object() ? node.value("_type", "") : "";
     if (
       kind == "ImportFrom" && node["module"].is_string() &&
-      spellings.count(node["module"].get<std::string>()))
+      spellings.contains(node["module"].get<std::string>()))
       for (const auto &alias : node["names"])
       {
         if (alias["name"] == "*")
@@ -4664,7 +4669,7 @@ static std::optional<std::set<std::string>> imported_function_names(
       }
     if (kind == "Import")
       for (const auto &alias : node["names"])
-        imports_module |= spellings.count(alias["name"].get<std::string>()) > 0;
+        imports_module |= spellings.contains(alias["name"].get<std::string>());
     reads_name_attribute |=
       kind == "Attribute" && node.value("attr", "") == name;
     if (node.is_structured())
@@ -4690,7 +4695,7 @@ bool python_converter::imported_results_only_called(const std::string &name)
     return false;
   std::vector<const nlohmann::json *> importers = {entry_ast_};
   for (const auto &[module, ast] : module_ast_pool_)
-    if (!spellings.count(module))
+    if (!spellings.contains(module))
       importers.push_back(&ast);
   std::size_t calls = count_calls(*ast_json, name).second;
   for (const nlohmann::json *importer : importers)
@@ -4768,7 +4773,7 @@ static bool binds(const nlohmann::json &node, const std::string &name)
   const auto names = [&](const char *key) {
     return node.contains(key) && node[key].is_string() && node[key] == name;
   };
-  if (named_binders.count(kind))
+  if (named_binders.contains(kind))
     return names("name");
   if (kind == "Name")
     return names("id") && node["ctx"].value("_type", "") != "Load";
@@ -5243,9 +5248,7 @@ static std::vector<std::string> constructor_callees(
 {
   std::vector<std::string> callees = {callee};
   const std::string suffix = ".__init__";
-  if (
-    callee.size() <= suffix.size() ||
-    callee.compare(callee.size() - suffix.size(), suffix.size(), suffix) != 0)
+  if (callee.size() <= suffix.size() || !callee.ends_with(suffix))
     return callees;
   std::set<std::string> reached = {
     callee.substr(0, callee.size() - suffix.size())};
@@ -5256,11 +5259,11 @@ static std::vector<std::string> constructor_callees(
     {
       const std::string name = stmt.value("name", "");
       if (
-        stmt.value("_type", "") != "ClassDef" || reached.count(name) ||
+        stmt.value("_type", "") != "ClassDef" || reached.contains(name) ||
         find_method_def(module_body, name, "__init__") != nullptr)
         continue;
       for (const auto &base : stmt["bases"])
-        if (base.value("_type", "") == "Name" && reached.count(base["id"]))
+        if (base.value("_type", "") == "Name" && reached.contains(base["id"]))
         {
           reached.insert(name);
           callees.push_back(name + suffix);
@@ -5376,8 +5379,7 @@ static const nlohmann::json *site_argument(
     return arg;
   const std::string suffix = ".__init__";
   const bool constructor =
-    callee.size() > suffix.size() &&
-    callee.compare(callee.size() - suffix.size(), suffix.size(), suffix) == 0;
+    callee.size() > suffix.size() && callee.ends_with(suffix);
   return constructor ? super_init_argument(
                          site,
                          module_body,
@@ -5435,9 +5437,7 @@ bool python_converter::entry_module_passes_tagged(
   const std::string &callee,
   size_t param_index) const
 {
-  if (
-    entry_ast_ == nullptr || entry_ast_ == ast_json ||
-    callee.find('.') != std::string::npos)
+  if (entry_ast_ == nullptr || entry_ast_ == ast_json || callee.contains('.'))
     return false;
   const nlohmann::json &body = (*entry_ast_)["body"];
   if (!imports_by_own_name(body, callee, current_python_file, imported_modules))
@@ -5540,7 +5540,7 @@ bool python_converter::try_infer_dynamic_param_type(
   const std::string &param_name,
   size_t param_index) const
 {
-  if (callee.find("@F@") != std::string::npos)
+  if (callee.contains("@F@"))
     return infer_nested_dynamic_param(callee, param_name, param_index);
   std::set<std::string> visiting;
   return infer_dynamic_param_forwarded(
@@ -5724,8 +5724,8 @@ bool python_converter::is_bound_numpy_view_param(
   std::size_t param_index)
 {
   const std::string key = func_name + "#" + std::to_string(param_index);
-  if (numpy_view_params_decided_.count(key) != 0)
-    return numpy_view_params_.count(key) != 0;
+  if (numpy_view_params_decided_.contains(key))
+    return numpy_view_params_.contains(key);
   const auto &layout = inferred_numpy_view_param(func_name, param_index);
   return numpy_view_params_assumed_.emplace(key, layout.has_value())
     .first->second;
@@ -5832,7 +5832,7 @@ static bool
 is_local_of(const std::string &symbol_id, const std::string &function_id)
 {
   const std::string prefix = function_id + "@";
-  return symbol_id.rfind(prefix, 0) == 0 &&
+  return symbol_id.starts_with(prefix) &&
          symbol_id.find('@', prefix.size()) == std::string::npos;
 }
 
@@ -5857,7 +5857,7 @@ static void hoist_nested_declarations(
     const bool declares =
       !outermost && operand.id() == "code" && operand.statement() == "decl" &&
       operand.operands().size() == 1 && operand.op0().is_symbol() &&
-      ids.count(operand.op0().identifier().as_string()) != 0;
+      ids.contains(operand.op0().identifier().as_string());
     if (declares)
       out.push_back(operand);
     else
@@ -6068,6 +6068,18 @@ names_class_receiver(const std::string &arg_name, const std::string &class_name)
   return (arg_name == "self" || arg_name == "cls") && !class_name.empty();
 }
 
+/// The type of the annotated parameter \p element. An Optional[dict] is a dict,
+/// so that each operation on a dict takes it: None is one with no lists
+/// (dict_argument).
+typet python_converter::parameter_type(const nlohmann::json &element)
+{
+  const typet type = get_type_from_annotation(element["annotation"], element);
+  if (!is_optional_dict(type))
+    return type;
+  return type.is_pointer() ? nullable_dict_pointee(type)
+                           : dict_handler_->get_dict_struct_type();
+}
+
 size_t python_converter::register_function_argument(
   const nlohmann::json &element,
   code_typet &type,
@@ -6101,7 +6113,7 @@ size_t python_converter::register_function_argument(
       // first so the copy of its instance attributes below finds its symbol.
       code_blockt class_block;
       process_forward_reference(element["annotation"], class_block);
-      arg_type = get_type_from_annotation(element["annotation"], element);
+      arg_type = parameter_type(element);
     }
   }
 
@@ -6142,7 +6154,7 @@ size_t python_converter::register_function_argument(
         inferred_array_type,
         visiting))
     {
-      arg_type = inferred_array_type;
+      arg_type = std::move(inferred_array_type);
       numpy_array_param = true;
     }
   }
@@ -6486,7 +6498,7 @@ void python_converter::validate_return_paths(
   code_assertt missing_return_assert;
   // V.3: build the always-fail assert condition in IREP2.
   missing_return_assert.assertion() = migrate_expr_back(gen_false_expr());
-  missing_return_assert.location() = loc;
+  missing_return_assert.location() = std::move(loc);
   missing_return_assert.location().comment(
     "Missing return statement detected in function '" + current_func_name_ +
     "'");
@@ -7179,7 +7191,7 @@ static bool is_dynamic_lookup(const nlohmann::json &node)
     "globals", "locals", "vars", "eval", "exec"};
   const std::string type = node.value("_type", "");
   if (type == "Name")
-    return lookups.count(node.value("id", "")) != 0;
+    return lookups.contains(node.value("id", ""));
   if (type != "Call" || node["func"].value("id", "") != "getattr")
     return false;
   const nlohmann::json &args = node["args"];
@@ -7232,8 +7244,7 @@ bool python_converter::function_may_be_called(
   const std::string name = function_node["name"].get<std::string>();
   if (
     options_name_functions() ||
-    (name.size() > 4 && name.rfind("__", 0) == 0 &&
-     name.compare(name.size() - 2, 2, "__") == 0) ||
+    (name.size() > 4 && name.starts_with("__") && name.ends_with("__")) ||
     !function_node.value("decorator_list", nlohmann::json::array()).empty())
     return true;
   std::vector<const nlohmann::json *> programs = {entry_ast_, ast_json};
@@ -7280,8 +7291,8 @@ static void collect_nested_local_decls(
     const exprt &var = stmt.op0();
     if (
       !nested || !var.is_symbol() ||
-      (id2string(var.identifier()).find('$') != std::string::npos &&
-       !kept.count(id2string(var.identifier()))))
+      (id2string(var.identifier()).contains('$') &&
+       !kept.contains(id2string(var.identifier()))))
       continue;
     if (seen.insert(var.identifier()).second)
     {
@@ -7378,7 +7389,7 @@ exprt python_converter::get_function_body_or_unsupported(
     // carry on with an unconstrained result.
     const exprt never = not_exprt(true_exprt());
     code_assertt reached(never);
-    reached.location() = location;
+    reached.location() = std::move(location);
     code_blockt body;
     body.copy_to_operands(reached, code_assumet(never));
     return body;
@@ -7453,7 +7464,7 @@ static bool returns_sum_of_tagged_params(
       if (
         node.value("_type", std::string()) == "Name" &&
         node.value("id", std::string()) == arg.get_base_name().as_string())
-        return 2 * types.is_tagged_scalar_type(arg.type()) +
+        return (2 * types.is_tagged_scalar_type(arg.type())) +
                types.is_string_type(arg.type());
     return 0;
   };
@@ -7630,7 +7641,7 @@ void python_converter::get_function_definition(
   symbol_id id = create_symbol_id();
 
   std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
 
   // Process function arguments
   process_function_arguments(function_node, type, id, location);
@@ -7717,7 +7728,7 @@ void python_converter::get_function_definition(
     if (!inferred_type.is_empty())
     {
       type.return_type() = inferred_type;
-      current_element_type = inferred_type;
+      current_element_type = std::move(inferred_type);
       python_expr::set_function_type(*added_symbol, type);
     }
   }
@@ -7746,7 +7757,7 @@ void python_converter::get_function_definition(
   auto nondet_stub_suffix = [](const std::string &name) -> std::string {
     for (const std::string_view prefix : {"__VERIFIER_nondet_", "nondet_"})
     {
-      if (name.rfind(prefix, 0) == 0)
+      if (name.starts_with(prefix))
       {
         const std::string suffix = name.substr(prefix.size());
         if (
@@ -7781,10 +7792,10 @@ void python_converter::get_function_definition(
     exprt nondet_value("sideeffect", natural_type);
     nondet_value.statement("nondet");
     code_returnt return_stmt;
-    return_stmt.return_value() = nondet_value;
+    return_stmt.return_value() = std::move(nondet_value);
     code_blockt block;
     block.copy_to_operands(return_stmt);
-    function_body = block;
+    function_body = std::move(block);
   }
   else
   {
@@ -7798,7 +7809,7 @@ void python_converter::get_function_definition(
   }
 
   // Restore saved function return type (for nested function defs)
-  current_func_return_type_ = saved_func_return_type;
+  current_func_return_type_ = std::move(saved_func_return_type);
   current_func_dict_value_type_ = saved_func_dict_value_type;
   current_func_annotated_int_ = saved_func_annotated_int;
   current_func_single_return_ = saved_func_single_return;
@@ -7809,7 +7820,7 @@ void python_converter::get_function_definition(
     typet inferred_type = infer_return_type_from_body(function_node["body"]);
     if (!inferred_type.is_empty())
     {
-      type.return_type() = inferred_type;
+      type.return_type() = std::move(inferred_type);
       // Left legacy: no test in the suite reaches this arm, and its guard
       // re-runs the same infer_return_type_from_body the arm 90 lines above
       // already ran, so it is a C-Dead candidate rather than a conversion
@@ -7831,7 +7842,7 @@ void python_converter::get_function_definition(
     // type instead would narrow a heterogeneous function to the wrong branch
     // and collapse the call-site cross-type `==` fold to constant False
     // (GitHub #5157).
-    auto top_level_return_type = [&]() -> std::optional<typet> {
+    auto top_level_return_type = [&] -> std::optional<typet> {
       for (const auto &instr : function_body.operands())
       {
         if (!instr.is_code() || to_code(instr).get_statement() != "return")

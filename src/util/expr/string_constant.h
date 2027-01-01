@@ -16,13 +16,13 @@ public:
     const typet &type,
     const irep_idt &kind);
 
-  friend inline const string_constantt &to_string_constant(const exprt &expr)
+  friend const string_constantt &to_string_constant(const exprt &expr)
   {
     assert(expr.id() == "string-constant");
     return static_cast<const string_constantt &>(expr);
   }
 
-  friend inline string_constantt &to_string_constant(exprt &expr)
+  friend string_constantt &to_string_constant(exprt &expr)
   {
     assert(expr.id() == "string-constant");
     return static_cast<string_constantt &>(expr);

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: LOW_BIT\(larger\) \|\| \*SECOND\(&\[x, y\]\) < 200
+^VERIFICATION FAILED$

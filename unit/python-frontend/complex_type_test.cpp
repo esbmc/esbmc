@@ -128,8 +128,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("real", "real", double_type()));
+    t.components().emplace_back("real", "real", double_type());
     t.tag(tag);
     return t;
   };
@@ -203,7 +202,8 @@ TEST_CASE(
   const symbol_exprt narrow("z", get_complex64_struct_type());
   const symbol_exprt wide("w", get_complex_struct_type());
 
-  expr2tc narrow2, wide2;
+  expr2tc narrow2;
+  expr2tc wide2;
   migrate_expr(narrow, narrow2);
   migrate_expr(wide, wide2);
   const expr2tc narrow_part = complex_part(narrow2, "real");
@@ -212,6 +212,15 @@ TEST_CASE(
   REQUIRE(is_member2t(complex_part(wide2, "real")));
   REQUIRE(complex_member(narrow, "imag", double_type()).id() == "typecast");
   REQUIRE(complex_member(wide, "imag", double_type()).id() == "member");
+
+  // The IREP2 part is what each legacy form migrates to.
+  for (const symbol_exprt &value : {narrow, wide})
+    for (const char *name : {"real", "imag"})
+    {
+      const expr2tc part = complex_part(migrate_expr(value), name);
+      REQUIRE(part == migrate_expr(complex_part(value, name)));
+      REQUIRE(part == migrate_expr(complex_member(value, name, double_type())));
+    }
 
   const exprt one = from_double(1.0, double_type());
   for (const struct_typet &type :

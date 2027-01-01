@@ -278,7 +278,10 @@ TEST_CASE("arbitrary precision integers", "[core][big-int][bigint]")
       const std::string op = number_tst[i];
       REQUIRE(!op.empty());
 
-      BigInt a, b, r, er;
+      BigInt a;
+      BigInt b;
+      BigInt r;
+      BigInt er;
       REQUIRE(read(number_tst[i + 1], a));
       REQUIRE(read(number_tst[i + 2], b));
       REQUIRE(read(number_tst[i + 3], er));
@@ -362,7 +365,8 @@ SCENARIO(
     {
       BigInt x = pow2(c.n);
       BigInt y(c.divisor);
-      BigInt q, r;
+      BigInt q;
+      BigInt r;
       BigInt::div(x, y, q, r);
 
       THEN("the division invariant q*y + r == x holds with 0 <= r < y")
@@ -382,7 +386,8 @@ SCENARIO(
   {
     BigInt x = pow2(100);
     BigInt y(3);
-    BigInt q, r;
+    BigInt q;
+    BigInt r;
     BigInt::div(x, y, q, r);
     THEN("the remainder is 1")
     {

@@ -175,7 +175,7 @@ exprt python_converter::resolve_function_call(
   exprt arg = args_expr.operands()[0];
 
   // Handle address_of wrapper
-  if (arg.is_address_of() && arg.operands().size() > 0)
+  if (arg.is_address_of() && !arg.operands().empty())
     arg = arg.operands()[0];
 
   // If the argument is itself a function call, recursively resolve it
@@ -183,7 +183,7 @@ exprt python_converter::resolve_function_call(
   {
     exprt nested_resolved = get_resolved_value(arg);
     if (!nested_resolved.is_nil())
-      arg = nested_resolved;
+      arg = std::move(nested_resolved);
   }
 
   // If the argument is a symbol, try to resolve it to its constant value
@@ -288,8 +288,7 @@ bool python_converter::is_identity_function(
       // Parameter pattern: func_identifier + "@" + parameter_name
       if (
         return_identifier.size() >= parameter_prefix.size() &&
-        return_identifier.compare(
-          0, parameter_prefix.size(), parameter_prefix) == 0)
+        return_identifier.starts_with(parameter_prefix))
         return true;
     }
   }
@@ -313,8 +312,7 @@ bool python_converter::is_identity_function(
           // Check if the returned symbol is a parameter of this function
           if (
             return_identifier.size() >= parameter_prefix.size() &&
-            return_identifier.compare(
-              0, parameter_prefix.size(), parameter_prefix) == 0)
+            return_identifier.starts_with(parameter_prefix))
             return true;
         }
       }
@@ -459,7 +457,7 @@ exprt python_converter::get_len_on_computed_instance(
     raise.copy_to_operands(
       get_exception_handler().gen_exception_raise(
         "TypeError", "object of type 'NoneType' has no len()"));
-    none_guard.then_case() = raise;
+    none_guard.then_case() = std::move(raise);
     none_guard.location() = location;
     current_block->copy_to_operands(none_guard);
   }
@@ -555,7 +553,7 @@ std::size_t python_converter::count_user_classes()
   std::size_t registered = 0;
   symbol_table_.foreach_operand([&](const symbolt &sym) {
     if (
-      sym.id.as_string().rfind("tag-", 0) == 0 &&
+      sym.id.as_string().starts_with("tag-") &&
       is_user_class_struct_type(sym.get_type()))
       ++registered;
   });
@@ -601,7 +599,7 @@ exprt python_converter::checked_len_result(
   raise.copy_to_operands(
     get_exception_handler().gen_exception_raise(
       "ValueError", "__len__() should return >= 0"));
-  guard.then_case() = raise;
+  guard.then_case() = std::move(raise);
   guard.location() = location;
   current_block->copy_to_operands(guard);
   return result;
@@ -664,7 +662,7 @@ std::optional<exprt> python_converter::try_get_numpy_subscript_pointer_view_len(
 
   const std::string source_id =
     resolve_name_symbol_id(arg["value"]["id"].get<std::string>());
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
@@ -946,7 +944,7 @@ std::optional<bool> python_converter::import_binds_before(
 static bool
 may_name_non_callable(const nlohmann::json &module, const std::string &name)
 {
-  return python_annotation_intrinsics::builtin_functions().count(name) ||
+  return python_annotation_intrinsics::builtin_functions().contains(name) ||
          binds_constant_result(module, name);
 }
 
@@ -1243,37 +1241,57 @@ bool python_converter::rebound_across_scopes(const symbolt &symbol)
   return it->second;
 }
 
+/// Whether \p value is a literal of \p type, a choice between two, or a name
+/// that \p scope, if given, only binds to such values.
+bool python_converter::is_literal_of(
+  const nlohmann::json &value,
+  const typet &type,
+  const nlohmann::json *scope)
+{
+  const std::string kind = value["_type"];
+  if (kind == "IfExp")
+    return is_literal_of(value["body"], type, scope) &&
+           is_literal_of(value["orelse"], type, scope);
+  if (kind != "Name" || !scope)
+    return kind == "Constant" && get_expr(value).type() == type;
+
+  const std::string name = value["id"];
+  // In `s = t; t = s`, the other bindings of the two decide.
+  if (!literal_names_.insert(name).second)
+    return true;
+  const bool literals = bindings_from(*scope, name, 0) &&
+                        binds_only_literals(*scope, name, type, scope);
+  literal_names_.erase(name);
+  return literals;
+}
+
 /// Whether each binding of \p name in the scope of \p node, or in a function
-/// that declares it global or nonlocal, assigns a literal of \p type, or a
-/// choice between two. Another value may retype the variable, and a copy of
-/// \p type would then read the wrong length.
+/// that declares it global or nonlocal, assigns what is_literal_of() accepts
+/// for \p scope. Another value may retype the variable, and a copy of \p type
+/// would then read the wrong length.
 bool python_converter::binds_only_literals(
   const nlohmann::json &node,
   const std::string &name,
-  const typet &type)
+  const typet &type,
+  const nlohmann::json *scope)
 {
   const auto in_children = [&](const nlohmann::json &parent) {
     return std::all_of(parent.begin(), parent.end(), [&](const auto &child) {
-      return !child.is_structured() || binds_only_literals(child, name, type);
+      return !child.is_structured() ||
+             binds_only_literals(child, name, type, scope);
     });
   };
   if (!node.is_object())
     return in_children(node);
   if (node.contains("name") && node.contains("body"))
+    // A name the function reads may be a variable of its own.
     return !json_utils::count_outer_declarations(node["body"], name) ||
-           in_children(node["body"]);
+           binds_only_literals(node["body"], name, type);
   const std::string kind = node.value("_type", "");
   if (kind == "Global" || kind == "Nonlocal")
     return true;
   if (const auto *value = json_utils::plain_assigned_value(node, name))
-  {
-    const auto is_literal = [&](const nlohmann::json &e) {
-      return e["_type"] == "Constant" && get_expr(e).type() == type;
-    };
-    return (*value)["_type"] == "IfExp"
-             ? is_literal((*value)["body"]) && is_literal((*value)["orelse"])
-             : is_literal(*value);
-  }
+    return is_literal_of(*value, type, scope);
   if (kind == "Name" || kind == "alias" || kind == "ExceptHandler")
     return json_utils::count_name_bindings(node, name) == 0;
   return in_children(node);
@@ -1300,7 +1318,7 @@ bool python_converter::may_be_rebound(
   const bool any_order = !local && enclosing_function_node_;
   return (json_utils::count_outer_declarations(body, name) ||
           bindings_from(body, name, any_order ? 0 : line) > any_order) &&
-         binds_only_literals(body, name, arg.type());
+         binds_only_literals(body, name, arg.type(), &body);
 }
 
 /// \p arg, or a copy of it if it is a str or bytes variable that may be bound
@@ -1512,7 +1530,7 @@ static bool
 reads_only(const nlohmann::json &node, const std::set<std::string> &params)
 {
   if (node.is_object() && node.value("_type", "") == "Name")
-    return params.count(node.value("id", "")) != 0;
+    return params.contains(node.value("id", ""));
   for (const auto &child : node)
     if (child.is_structured() && !reads_only(child, params))
       return false;
@@ -1628,7 +1646,7 @@ const symbolt *python_converter::lambda_copy_for_call(
   const std::string name = call["func"].value("id", "");
   if (
     !type.is_pointer() || !type.subtype().is_code() ||
-    current_func_name_.find("lam") == 0)
+    current_func_name_.starts_with("lam"))
     return nullptr;
 
   nlohmann::json scope = json_utils::find_function_by_path(
@@ -1769,7 +1787,7 @@ exprt python_converter::list_argument_expr(const nlohmann::json &arg)
                            ? resolve_name_symbol_id(arg.value("id", ""))
                            : std::string();
   const symbolt *symbol = id.empty() ? nullptr : symbol_table_.find_symbol(id);
-  if (symbol == nullptr || numpy_array_symbols_.count(id) == 0)
+  if (symbol == nullptr || !numpy_array_symbols_.contains(id))
     return get_expr(arg);
   const typet type = ns.follow(symbol->get_type());
   std::optional<exprt> elements;
@@ -1952,7 +1970,7 @@ static bool is_data_syntax(const nlohmann::json &value)
     "BinOp",
     "UnaryOp",
     "Compare"};
-  return kinds.count(value.value("_type", "")) > 0;
+  return kinds.contains(value.value("_type", ""));
 }
 
 // The code type of the function a stored value names, or nil.
@@ -2186,10 +2204,51 @@ static void reject_unknown_keyword(
   if (search_function_in_ast(ast, name))
     throw std::runtime_error(
       "Unknown keyword argument: " + arg_name + " in function " + name);
-  if (func.id.as_string().find("@C@") != std::string::npos)
+  if (func.id.as_string().contains("@C@"))
     throw std::runtime_error(
       "Unsupported: keyword argument '" + arg_name +
       "' to the modelled method " + name);
+}
+
+/// \p arg for a parameter of the dict type \p dict_type, which holds None as a
+/// dict with no lists: None, or what an Optional[dict] holds.
+exprt python_converter::dict_argument(
+  const nlohmann::json &element,
+  const typet &dict_type,
+  const exprt &arg)
+{
+  if (type_utils::is_none_type(arg.type()))
+    return gen_zero(dict_type);
+  if (!is_optional_dict(arg.type()))
+    return arg;
+  if (!arg.type().is_pointer())
+  {
+    const exprt optional = materialize_optional(arg, element);
+    return if_exprt(
+      member_exprt(optional, "is_none", bool_type()),
+      gen_zero(dict_type),
+      unwrap_optional_if_needed(optional, element));
+  }
+  const typet pointee = nullable_dict_pointee(arg.type());
+  const exprt dict = hoist_side_effecting_operand(arg, element, "$dict_arg$");
+  return if_exprt(
+    equality_exprt(dict, gen_zero(dict.type())),
+    gen_zero(dict_type),
+    python_expr::build_dereference(dict, pointee));
+}
+
+void python_converter::coerce_dict_arguments(
+  const nlohmann::json &element,
+  const code_typet &type,
+  exprt::operandst &args)
+{
+  const code_typet::argumentst &params = type.arguments();
+  for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
+  {
+    const typet held_type = ns.follow(params[i].type());
+    if (dict_handler_->is_dict_type(held_type))
+      args[i] = dict_argument(element, held_type, args[i]);
+  }
 }
 
 /// Passes a struct argument to a pointer parameter by address. An rvalue
@@ -2200,6 +2259,10 @@ void python_converter::coerce_struct_argument(
   const typet &arg_actual_type,
   exprt &arg)
 {
+  const typet held_type = ns.follow(param_type);
+  if (dict_handler_->is_dict_type(held_type))
+    arg = dict_argument(element, held_type, arg);
+
   // Handle union types: if param is pointer and arg is struct (or
   // symbol to struct), take address. This is the post-processing pass
   // for general pointer-to-struct coercion. NOTE:
@@ -2230,7 +2293,7 @@ void python_converter::coerce_struct_argument(
       tmp_decl.location() = loc;
       current_block->copy_to_operands(tmp_decl);
       code_assignt tmp_assign(symbol_expr(tmp), arg);
-      tmp_assign.location() = loc;
+      tmp_assign.location() = std::move(loc);
       current_block->copy_to_operands(tmp_assign);
       arg = symbol_expr(tmp);
     }
@@ -3342,7 +3405,7 @@ exprt python_converter::materialize_list_function_call(
   new_call.arguments() = call.arguments();
   new_call.lhs() = symbol_expr(tmp_var_symbol);
   new_call.type() = call.type();
-  new_call.location() = location;
+  new_call.location() = std::move(location);
 
   target_block.copy_to_operands(new_call);
 
@@ -3579,7 +3642,7 @@ void python_converter::define_tagged_callee()
   gen_or(holds);
   code_blockt body;
   code_returnt result;
-  result.return_value() = holds;
+  result.return_value() = std::move(holds);
   body.copy_to_operands(result);
   helper->set_value(body);
 }

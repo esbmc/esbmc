@@ -38,12 +38,19 @@ inline type2tc untyped_str_type2()
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {
-  static const type2tc instance = []() {
+  static const type2tc instance = [] {
     const std::vector<irep_idt> names{"real", "imag"};
     return struct_type2tc(
       std::vector<type2tc>(2, double_type2()), names, names, "complex");
   }();
   return instance;
+}
+
+/// The complex number of two doubles.
+inline expr2tc complex_value(const expr2tc &real, const expr2tc &imag)
+{
+  return constant_struct2tc(
+    get_complex_struct_type2(), std::vector<expr2tc>{real, imag});
 }
 
 // P4: Static-local struct type — eliminates repeated heap allocations.
@@ -59,13 +66,11 @@ inline const struct_typet &get_complex_struct_type()
 // widens them, so the handlers over complex stay in double.
 inline const struct_typet &get_complex64_struct_type()
 {
-  static const struct_typet instance = []() {
+  static const struct_typet instance = [] {
     struct_typet t;
     t.tag("complex64");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", float_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", float_type()));
+    t.components().emplace_back("real", "real", float_type());
+    t.components().emplace_back("imag", "imag", float_type());
     return t;
   }();
   return instance;
@@ -165,9 +170,9 @@ inline exprt make_complex(const exprt &real, const exprt &imag)
     return v.type() == dt ? v2 : typecast2tc(dt2, v2);
   };
 
-  std::vector<expr2tc> members{to_double2(real), to_double2(imag)};
-  return migrate_expr_back(
-    constant_struct2tc(get_complex_struct_type2(), members));
+  const expr2tc real2 = to_double2(real);
+  const expr2tc imag2 = to_double2(imag);
+  return migrate_expr_back(complex_value(real2, imag2));
 }
 
 /// @p value, real or complex, stored as an element of the complex type @p type.
@@ -293,7 +298,7 @@ public:
    * @param size The number of elements in the array.
    * @return The constructed array typet.
    */
-  typet build_array(const typet &sub_type, const size_t size) const;
+  typet build_array(const typet &sub_type, size_t size) const;
 
   std::vector<int> get_array_type_shape(const typet &array_type) const;
 

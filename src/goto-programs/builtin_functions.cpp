@@ -111,7 +111,7 @@ static void get_alloc_type_rec(
     typet measured = sizeof_measured_type(src);
     if (measured.is_not_nil())
     {
-      type = measured;
+      type = std::move(measured);
       return;
     }
   }
@@ -335,7 +335,7 @@ void goto_convertt::do_atomic_begin(
     abort();
   }
 
-  if (arguments.size() != 0)
+  if (!arguments.empty())
   {
     log_error("atomic_begin takes zero argument");
     abort();
@@ -450,7 +450,7 @@ void goto_convertt::do_mem(
   expr2tc new_assign_expr;
   migrate_expr(new_assign, new_assign_expr);
   t_n->code = new_assign_expr;
-  t_n->location = location;
+  t_n->location = std::move(location);
 }
 
 void goto_convertt::do_alloca(
@@ -524,7 +524,7 @@ void goto_convertt::do_realloc(
   exprt allocation = if_exprt(is_null, malloc_expr, realloc_expr);
   simplify_via_irep2(allocation);
   if (allocation.id() == "if")
-    allocation = realloc_expr;
+    allocation = std::move(realloc_expr);
 
   goto_programt::targett t_n = dest.add_instruction(ASSIGN);
 
@@ -585,14 +585,9 @@ void goto_convertt::do_cpp_new(
 
   // grab initializer
   goto_programt tmp_initializer;
-  // With no initializer the built-in path zero-fills, which models a fresh
-  // object well enough. Storage from a replaced operator new is not fresh --
-  // the program decides its contents ([expr.new]/17 default-initialises a
-  // scalar to nothing at all) -- so zero-filling it would overwrite what the
-  // replacement just returned, and the same holds for placement storage.
-  if (
-    (alloc_function.is_nil() && placement.is_nil()) ||
-    rhs.initializer().is_not_nil())
+  // With no initializer the object is default-initialised, which leaves a
+  // scalar indeterminate ([dcl.init.general]).
+  if (rhs.initializer().is_not_nil())
     cpp_new_initializer(lhs, rhs, elem_count, tmp_initializer);
 
   if (alloc_size.is_nil())
@@ -691,14 +686,14 @@ static exprt *find_cpp_new_constructor(exprt &e)
     e.operands().size() == 2 && !e.op1().operands().empty())
     return &e;
 
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-  {
-    if (e.find("initializer").is_not_nil())
-      if (
-        exprt *c =
-          find_cpp_new_constructor(static_cast<exprt &>(e.add("initializer"))))
-        return c;
-  }
+  if (
+    (e.id() == "sideeffect" && e.statement() == "temporary_object") &&
+    (e.find("initializer").is_not_nil()))
+
+    if (
+      exprt *c =
+        find_cpp_new_constructor(static_cast<exprt &>(e.add("initializer"))))
+      return c;
 
   Forall_operands (it, e)
     if (exprt *c = find_cpp_new_constructor(*it))
@@ -780,7 +775,7 @@ void goto_convertt::cpp_new_zero_fill(
   loop.init() = code_assignt(index, from_integer(0, size_type()));
   loop.cond() = binary_relation_exprt(index, "<", count);
   loop.iter() = code_assignt(index, next);
-  loop.body() = body;
+  loop.body() = std::move(body);
   loop.location() = rhs.find_location();
 
   convert(loop, dest);
@@ -949,7 +944,7 @@ bool goto_convertt::cpp_new_init_list(
     code_assignt(index, from_integer(list_size(*init), size_type()));
   tail.cond() = binary_relation_exprt(index, "<", elem_count);
   tail.iter() = code_assignt(index, next);
-  tail.body() = body;
+  tail.body() = std::move(body);
   tail.location() = location;
   out.move_to_operands(tail);
   return true;
@@ -1018,7 +1013,7 @@ void goto_convertt::convert_cpp_new_elements(
   code_whilet unwind;
   unwind.cond() =
     binary_relation_exprt(built, ">", from_integer(0, size_type()));
-  unwind.body() = destroy;
+  unwind.body() = std::move(destroy);
 
   code_blockt handler;
   handler.set("exception_id", "ellipsis");
@@ -1036,18 +1031,34 @@ void goto_convertt::convert_cpp_new_elements(
   targets.destructor_stack.resize(stack_size);
 }
 
-void goto_convertt::cpp_new_initializer(
-  const exprt &lhs,
-  const exprt &rhs,
-  const exprt &elem_count,
-  goto_programt &dest)
+/// Turn the initializer of the new expression @p rhs into a statement that
+/// initializes its `new_object`.
+static void
+initialize_new_object(const exprt &rhs, code_expressiont &initializer)
 {
-  // grab initializer
-  code_expressiont initializer;
-
-  if (rhs.initializer().is_nil())
+  // The wrap below is scalar-shaped: it assigns into a `new_object` of the
+  // element type. For the array form the frontend supplies an array-typed
+  // temporary_object, so wrapping it assigns a T* into a T. The cpp_new[]
+  // arm retargets the element constructor itself instead (github #6584).
+  const exprt &value = initializer.op0();
+  if (
+    rhs.statement() == "cpp_new" && value.id() == "sideeffect" &&
+    value.statement() == "temporary_object" &&
+    value.initializer().is_not_nil() && value.initializer().id() == "code")
   {
-    // Initialize with default value
+    // The aggregate form `new T{...}` with an initializer that reads other
+    // members: build them in the new object, not in a copy.
+    const exprt in_place = static_cast<const exprt &>(value.initializer());
+    static_cast<exprt &>(initializer) = in_place;
+  }
+  else if (
+    rhs.statement() != "cpp_new[]" &&
+    !initializer.op0().get_bool("constructor"))
+  {
+    // for auto *p = Foo(3) and int *p = 3
+    // constructor case:  init is Foo(&(*new_object), 3)
+    // other case: init is 3,
+    // we turn "3" into "*new_object = 3"
     side_effect_exprt assignment("assign");
     assignment.type() = rhs.type().subtype();
 
@@ -1055,42 +1066,23 @@ void goto_convertt::cpp_new_initializer(
     exprt new_object("new_object");
     new_object.type() = rhs.type().subtype();
 
-    // Default value is zero
-    exprt default_value = gen_zero(rhs.type().subtype());
-
-    assignment.move_to_operands(new_object, default_value);
+    assignment.move_to_operands(new_object, initializer.op0());
     initializer.expression() = assignment;
   }
-  else
-  {
-    initializer = static_cast<const code_expressiont &>(rhs.initializer());
+}
 
-    // The wrap below is scalar-shaped: it assigns into a `new_object` of the
-    // element type. For the array form the frontend supplies an array-typed
-    // temporary_object, so wrapping it assigns a T* into a T. The cpp_new[]
-    // arm retargets the element constructor itself instead (github #6584).
-    if (
-      rhs.statement() != "cpp_new[]" &&
-      !initializer.op0().get_bool("constructor"))
-    {
-      // for auto *p = Foo(3) and int *p = 3
-      // constructor case:  init is Foo(&(*new_object), 3)
-      // other case: init is 3,
-      // we turn "3" into "*new_object = 3"
-      side_effect_exprt assignment("assign");
-      assignment.type() = rhs.type().subtype();
+void goto_convertt::cpp_new_initializer(
+  const exprt &lhs,
+  const exprt &rhs,
+  const exprt &elem_count,
+  goto_programt &dest)
+{
+  code_expressiont initializer =
+    static_cast<const code_expressiont &>(rhs.initializer());
+  initialize_new_object(rhs, initializer);
 
-      // the new object
-      exprt new_object("new_object");
-      new_object.type() = rhs.type().subtype();
-
-      assignment.move_to_operands(new_object, initializer.op0());
-      initializer.expression() = assignment;
-    }
-
-    // XXX jmorse, const-qual misery
-    const_cast<exprt &>(rhs).remove("initializer");
-  }
+  // XXX jmorse, const-qual misery
+  const_cast<exprt &>(rhs).remove("initializer");
 
   if (initializer.is_not_nil())
   {
@@ -1179,13 +1171,13 @@ void goto_convertt::cpp_new_initializer(
       loop.init() = code_assignt(index, from_integer(0, size_type()));
       loop.cond() = binary_relation_exprt(index, "<", count);
       loop.iter() = code_assignt(index, next);
-      loop.body() = body;
+      loop.body() = std::move(body);
       loop.location() = rhs.find_location();
       convert_cpp_new_elements(base, built, loop, dest);
     }
     else if (rhs.statement() == "cpp_new")
     {
-      exprt deref_new("dereference", rhs.type().subtype());
+      exprt deref_new("dereference", ns.follow(rhs.type().subtype()));
       deref_new.copy_to_operands(lhs);
       replace_new_object(deref_new, initializer);
 
@@ -1538,9 +1530,7 @@ void goto_convertt::do_operator_new(
   // The allocated element type is the T of a `sizeof(T)` size argument,
   // recovered from the unfolded sizeof node (esbmc/esbmc#5337). When the
   // argument is not a sizeof (e.g. operator new(n) for a raw byte count),
-  // fall back to a single zero-initialised unsigned integer spanning the
-  // requested bytes: operator new(n) allocates n raw bytes, so a later typed
-  // read sees zero, matching the sizeof-present path.
+  // fall back to a single unsigned integer spanning the requested bytes.
   typet sizeof_type = sizeof_measured_type(arguments.front());
   if (sizeof_type.is_nil())
   {
@@ -1910,7 +1900,7 @@ void goto_convertt::do_function_call_symbol(
     if (addr_arg.id() == "address_of" && addr_arg.operands().size() == 1)
       inner_expr = addr_arg.op0();
     else
-      inner_expr = addr_arg; // Fallback: use addr_arg as-is
+      inner_expr = std::move(addr_arg); // Fallback: use addr_arg as-is
 
     // Create old_snapshot sideeffect with lhs type (void*) to avoid assignment
     // type mismatch. The operand retains the original expression type T so that

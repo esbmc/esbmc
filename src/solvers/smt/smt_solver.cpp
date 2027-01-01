@@ -43,6 +43,26 @@ static std::string itos(int64_t i)
   return ss.str();
 }
 
+const smt_solver_baset::member_positionst &
+smt_solver_baset::positions_of_members(const type2tc &t) const
+{
+  if (
+    auto it = member_positions_by_node.find(t.get());
+    it != member_positions_by_node.end())
+    return *it->second.second;
+
+  auto [entry, inserted] = member_positions.try_emplace(t);
+  if (inserted)
+  {
+    unsigned int idx = 0;
+    // A repeated name keeps its first position.
+    for (const irep_idt &name : struct_union_member_names(t))
+      entry->second.emplace(name, idx++);
+  }
+  member_positions_by_node.emplace(t.get(), std::pair{t, &entry->second});
+  return entry->second;
+}
+
 unsigned int smt_solver_baset::get_member_name_field(
   const type2tc &t,
   const irep_idt &name) const
@@ -50,11 +70,9 @@ unsigned int smt_solver_baset::get_member_name_field(
   // Pointer types lower to the synthetic pointer_struct tuple in SMT;
   // for them the named lookup uses pointer_struct's member_names.
   const type2tc &lookup_type = is_pointer_type(t) ? pointer_struct : t;
-  const std::vector<irep_idt> &names = struct_union_member_names(lookup_type);
-
-  for (unsigned int idx = 0; idx < names.size(); idx++)
-    if (names[idx] == name)
-      return idx;
+  const member_positionst &positions = positions_of_members(lookup_type);
+  if (auto it = positions.find(name); it != positions.end())
+    return it->second;
 
   // Never fall out returning names.size(): both callers index a tuple with the
   // result, project() reading and update() writing, so an out-of-range answer
@@ -64,7 +82,7 @@ unsigned int smt_solver_baset::get_member_name_field(
     "Member '{}' is not a field of {}, whose members are: {}",
     name,
     struct_union_name(lookup_type),
-    fmt::join(names, ", "));
+    fmt::join(struct_union_member_names(lookup_type), ", "));
   throw std::string("member name not found in struct type");
 }
 
@@ -145,7 +163,7 @@ void smt_solver_baset::set_array_iface(array_iface *iface)
 
 void smt_solver_baset::set_fp_conv(fp_convt *iface)
 {
-  assert(fp_api == NULL && "set_fp_iface should only be called once");
+  assert(fp_api == nullptr && "set_fp_iface should only be called once");
   fp_api = iface;
 }
 
@@ -169,14 +187,14 @@ void smt_solver_baset::set_fp_conv(std::unique_ptr<fp_convt> iface)
 
 void smt_solver_baset::set_ra_conv(ra_apit *iface)
 {
-  assert(ra_api == NULL && "set_ra_conv should only be called once");
+  assert(ra_api == nullptr && "set_ra_conv should only be called once");
   ra_api = iface;
 }
 
 void smt_solver_baset::delete_all_asts()
 {
   // Erase all the remaining asts in the live ast vector.
-  for (auto *ast : live_asts)
+  for (const auto *ast : live_asts)
     delete ast;
   live_asts.clear();
 }
@@ -237,7 +255,8 @@ smt_astt smt_solver_baset::int_constant_bitop(
   if (!is_constant_int2t(mask))
     return nullptr;
 
-  smt_astt a = args[1 - constant], m = args[constant];
+  smt_astt a = args[1 - constant];
+  smt_astt m = args[constant];
   smt_astt both = int_and_constant(a, to_constant_int2t(mask).value);
   if (!both || is_bitand2t(expr))
     return both;
@@ -2138,7 +2157,7 @@ smt_solver_baset::convert_modulus(const modulus2t &m, smt_astt a, smt_astt b)
     return mk_bvsub(
       a, mk_bvand(sdiv_pow2_biased(*this, a, k), mk_smt_bv(mask, a->sort)));
   }
-  if (divided_operand_pairs.count({m.side_1, m.side_2}))
+  if (divided_operand_pairs.contains({m.side_1, m.side_2}))
   {
     smt_astt quot = both_unsigned ? mk_bvudiv(a, b) : mk_bvsdiv(a, b);
     return mk_bvsub(a, mk_bvmul(quot, b));
@@ -2368,8 +2387,13 @@ smt_sortt smt_solver_baset::convert_sort(const type2tc &type)
 static std::string fixed_point(const std::string &v, unsigned width)
 {
   const int precision = 1000000;
-  std::string i, f, b, result;
-  double integer, fraction, base;
+  std::string i;
+  std::string f;
+  std::string b;
+  std::string result;
+  double integer;
+  double fraction;
+  double base;
 
   i = extract_magnitude(v, width);
   f = extract_fraction(v, width);
@@ -2377,7 +2401,7 @@ static std::string fixed_point(const std::string &v, unsigned width)
 
   integer = atof(i.c_str());
   fraction = atof(f.c_str());
-  base = (atof(b.c_str()));
+  base = atof(b.c_str());
 
   fraction = (fraction / base);
 
@@ -2390,7 +2414,7 @@ static std::string fixed_point(const std::string &v, unsigned width)
     result = double2string(integer);
   else
   {
-    int64_t numerator = (integer * precision + fraction);
+    int64_t numerator = ((integer * precision) + fraction);
     result = itos(numerator) + "/" + double2string(precision);
   }
 
@@ -2425,9 +2449,13 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
       "Converting fixedbv constant to"
       " SMT, too large to fit into a uint64_t");
 
-    uint64_t magnitude, fraction, fin;
+    uint64_t magnitude;
+    uint64_t fraction;
+    uint64_t fin;
     unsigned int bitwidth = thereal.type->get_width();
-    std::string m, f, c;
+    std::string m;
+    std::string f;
+    std::string c;
     std::string theval = thereal.value.to_expr().value().as_string();
 
     m = extract_magnitude(theval, bitwidth);
@@ -2495,7 +2523,8 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
           return mk_sub(get_zero_real(), sentinel);
         return sentinel;
       }
-      BigInt frac, exp;
+      BigInt frac;
+      BigInt exp;
       thereal.value.extract_base2(frac, exp);
       std::string result;
       if (exp >= 0)
@@ -2569,7 +2598,7 @@ smt_astt smt_solver_baset::convert_terminal(const expr2tc &expr)
 
     ir_ieee_api->assert_symbol_range(name, sym_ast, sym);
 
-    if (int_encoding && name.rfind("nondet$symex::nondet", 0) == 0)
+    if (int_encoding && name.starts_with("nondet$symex::nondet"))
     {
       assert_nondet_float_representable(sym_ast, sym.type);
       assert_nondet_unsigned_range(sym_ast, sym.type);
@@ -2631,7 +2660,7 @@ void smt_solver_baset::assert_nondet_array_range(
 {
   const array_type2t &at = to_array_type(type);
   if (
-    !int_encoding || name.rfind("nondet$symex::nondet", 0) != 0 ||
+    !int_encoding || !name.starts_with("nondet$symex::nondet") ||
     at.size_is_infinite || !is_constant_int2t(at.array_size) ||
     (!is_signedbv_type(at.subtype) && !is_unsignedbv_type(at.subtype)) ||
     at.subtype->get_width() >= 32)
@@ -2751,7 +2780,7 @@ smt_astt smt_solver_baset::convert_bswap(const expr2tc &expr)
     thebytes.emplace_back(extract2tc(
       get_uint8_type(),
       op,
-      (byte * bits_per_byte + (bits_per_byte - 1)),
+      ((byte * bits_per_byte) + (bits_per_byte - 1)),
       (byte * bits_per_byte)));
   }
 
@@ -2814,7 +2843,7 @@ smt_astt smt_solver_baset::convert_member(const expr2tc &expr)
         raw_bytes.reserve(elem_bytes);
         for (unsigned int j = 0; j < elem_bytes; j++)
           raw_bytes.push_back(byte_extract2tc(
-            bytetype, to_bv, gen_ulong(i * elem_bytes + j), big_endian));
+            bytetype, to_bv, gen_ulong((i * elem_bytes) + j), big_endian));
 
         // Stitch bytes into one value.  big-endian: byte 0 at MSB (forward
         // accumulation); little-endian: byte 0 at LSB (reverse accumulation).
@@ -2996,8 +3025,10 @@ smt_astt smt_solver_baset::round_int_to_fp(
           table_sort),
         abs_val);
     };
-    smt_astt even = rounded("even"), away = rounded("away");
-    smt_astt mag_up = rounded("up"), mag_down = rounded("down");
+    smt_astt even = rounded("even");
+    smt_astt away = rounded("away");
+    smt_astt mag_up = rounded("up");
+    smt_astt mag_down = rounded("down");
     auto within = [&](smt_astt v, smt_astt lo, smt_astt hi) {
       smt_astt scaled = mk_mul(v, scale);
       return mk_and(
@@ -3073,10 +3104,9 @@ smt_astt smt_solver_baset::make_bool_bit(smt_astt a)
     a->sort->id == SMT_SORT_BOOL &&
     "Wrong sort fed to "
     "smt_solver_baset::make_bool_bit");
-  smt_astt one =
-    (int_encoding) ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
+  smt_astt one = int_encoding ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
   smt_astt zero =
-    (int_encoding) ? mk_smt_int(BigInt(0)) : mk_smt_bv(BigInt(0), 1);
+    int_encoding ? mk_smt_int(BigInt(0)) : mk_smt_bv(BigInt(0), 1);
   return mk_ite(a, one, zero);
 }
 
@@ -3087,8 +3117,7 @@ smt_astt smt_solver_baset::make_bit_bool(smt_astt a)
      (int_encoding && a->sort->id == SMT_SORT_INT)) &&
     "Wrong sort fed to smt_solver_baset::make_bit_bool");
 
-  smt_astt one =
-    (int_encoding) ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
+  smt_astt one = int_encoding ? mk_smt_int(BigInt(1)) : mk_smt_bv(BigInt(1), 1);
   return mk_eq(a, one);
 }
 
@@ -3770,7 +3799,8 @@ smt_astt smt_solver_baset::convert_array_store(const expr2tc &expr)
     newidx = fix_array_idx(with.update_field, with.type);
   }
 
-  smt_astt src, update;
+  smt_astt src;
+  smt_astt update;
   // A vector is encoded as an array too (convert_sort).
   const type2tc &subtype = array_or_vector_subtype(expr->type);
 
@@ -4253,7 +4283,8 @@ expr2tc smt_solver_baset::get_by_ast_uncached(const type2tc &type, smt_astt a)
   case type2t::floatbv_id:
     if (int_encoding)
     {
-      BigInt numerator, denominator;
+      BigInt numerator;
+      BigInt denominator;
       if (get_rational(a, numerator, denominator))
       {
         ieee_floatt ieee_val(ieee_float_spect::double_precision());
@@ -4493,7 +4524,20 @@ smt_astt smt_solver_baset::term_of(const expr2tc &expr)
   if (has_term(expr))
     return convert_ast(expr);
   if (is_index2t(expr))
-    return infinite_array_row_term(to_index2t(expr));
+    return is_tuple_ast_type(expr) ? tuple_element_term(expr)
+                                   : infinite_array_row_term(to_index2t(expr));
+  if (
+    is_pointer_object2t(expr) || is_pointer_offset2t(expr) ||
+    is_pointer_capability2t(expr))
+  {
+    smt_astt pointer = term_of(*expr->get_sub_expr(0));
+    return pointer ? pointer->project(
+                       this,
+                       is_pointer_object2t(expr)   ? 0
+                       : is_pointer_offset2t(expr) ? 1
+                                                   : 2)
+                   : nullptr;
+  }
   if (!is_member2t(expr) || is_union_type(to_member2t(expr).source_value))
     return nullptr;
   const member2t &member = to_member2t(expr);
@@ -4520,6 +4564,25 @@ smt_astt smt_solver_baset::infinite_array_row_term(const index2t &index)
   if (!source || !is_constant_int2t(idx))
     return nullptr;
   return source->select(this, fix_array_idx(idx, src_type));
+}
+
+/* An element read only through a symbolic index has no term of its own. The
+ * symbol flattener constrains what it selects, which a model read may not do.
+ */
+smt_astt smt_solver_baset::tuple_element_term(const expr2tc &expr)
+{
+  const index2t &index = to_index2t(expr);
+  expr2tc array = index.source_value;
+  const expr2tc idx = get(
+    selects_flattened_dimension(index)
+      ? decompose_select_chain(expr, array)
+      : fix_array_idx(index.index, array->type));
+  smt_astt source = term_of(array);
+  if (
+    !source || !is_constant_int2t(idx) ||
+    options.get_bool_option("tuple-sym-flattener"))
+    return nullptr;
+  return source->element_in_model(this, idx);
 }
 
 /* Converting an expression the encoding never saw builds new formula, and some
@@ -4567,19 +4630,22 @@ expr2tc smt_solver_baset::value_of(const expr2tc &expr)
     // Read as convert_member() encodes it: a field of the source's tuple, or
     // the member's bits of the union's.
     const expr2tc &source = to_member2t(expr).source_value;
-    if (!is_union_type(source))
+    if (is_union_type(source))
     {
-      smt_astt field = term_of(expr);
-      if (!field)
-        break;
-      return get_by_ast(expr->type, field);
+      const expr2tc bits = bitcast2tc(
+        get_uint_type(type_byte_size_bits(source->type).to_uint64()), source);
+      return value_of(bitcast2tc(
+        expr->type,
+        union_member_bits(bits, type_byte_size_bits(expr->type).to_uint64())));
     }
-    const expr2tc bits = bitcast2tc(
-      get_uint_type(type_byte_size_bits(source->type).to_uint64()), source);
-    return value_of(bitcast2tc(
-      expr->type,
-      union_member_bits(bits, type_byte_size_bits(expr->type).to_uint64())));
+    [[fallthrough]];
   }
+  case expr2t::pointer_object_id:
+  case expr2t::pointer_offset_id:
+  case expr2t::pointer_capability_id:
+    if (smt_astt field = term_of(expr))
+      return get_by_ast(expr->type, field);
+    break;
 
   case expr2t::bitcast_id:
   {
@@ -4864,7 +4930,7 @@ smt_astt smt_solver_baset::array_create(const expr2tc &expr)
         {
           expr2tc elem = constant_index_into_array(e, i);
           if (is_array_type(t.subtype))
-            store(elem, base + i * stride);
+            store(elem, base + (i * stride));
           else
           {
             if (
@@ -5169,6 +5235,12 @@ smt_astt smt_ast::select(smt_solver_baset *ctx, const expr2tc &idx) const
   args[0] = this;
   args[1] = ctx->convert_ast(idx);
   return ctx->mk_select(args[0], args[1]);
+}
+
+smt_astt
+smt_ast::element_in_model(smt_solver_baset *ctx, const expr2tc &index) const
+{
+  return select(ctx, index);
 }
 
 smt_astt smt_ast::project(

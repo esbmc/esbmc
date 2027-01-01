@@ -34,8 +34,7 @@ static void collect_base_subobject_offsets(
   for (std::size_t i = 0; i < st.members.size(); ++i)
   {
     const std::string name = st.member_names[i].as_string();
-    if (
-      name.compare(0, BASE_SUBOBJECT_PREFIX.size(), BASE_SUBOBJECT_PREFIX) != 0)
+    if (!name.starts_with(BASE_SUBOBJECT_PREFIX))
       continue;
 
     const BigInt off = base + member_offset(ft, st.member_names[i], &ns);
@@ -86,6 +85,14 @@ expr2tc goto_symext::symex_alloca(
   return symex_mem(false, lhs, code, guard);
 }
 
+void goto_symext::declare_dynamic_object(const irep_idt &id)
+{
+  expr2tc l1_sym = symbol2tc(get_empty_type(), id);
+  cur_state->top().level1.get_ident_name(l1_sym);
+  cur_state->level2.declare(
+    renaming::level2t::name_record(to_symbol2t(l1_sym)));
+}
+
 expr2tc goto_symext::create_dynamic_memory_symbol(
   const type2tc &elem_type,
   const expr2tc &size_expr,
@@ -103,7 +110,7 @@ expr2tc goto_symext::create_dynamic_memory_symbol(
   typet renamedtype = ns.follow(migrate_type_back(elem_type));
   {
     typet t(typet::t_array);
-    t.subtype() = renamedtype;
+    t.subtype() = std::move(renamedtype);
     t.size(migrate_expr_back(size_expr));
     t.dynamic(true);
     t.set(
@@ -813,11 +820,11 @@ expr2tc goto_symext::symex_mem(
   {
     typet t;
     if (size_is_one)
-      t = renamedtype;
+      t = std::move(renamedtype);
     else
     {
       t = typet(typet::t_array);
-      t.subtype() = renamedtype;
+      t.subtype() = std::move(renamedtype);
       t.size(migrate_expr_back(size));
     }
     t.dynamic(true);
@@ -830,12 +837,7 @@ expr2tc goto_symext::symex_mem(
 
   new_context.add(symbol);
 
-  // Without a record at the branch point phi_function skips this object, so a
-  // write inside a branch would apply on both paths (#6798).
-  expr2tc dyn_l1_sym = symbol2tc(get_empty_type(), symbol.id);
-  cur_state->top().level1.get_ident_name(dyn_l1_sym);
-  cur_state->level2.declare(
-    renaming::level2t::name_record(to_symbol2t(dyn_l1_sym)));
+  declare_dynamic_object(symbol.id);
 
   type2tc new_type = migrate_symbol_type(symbol);
 

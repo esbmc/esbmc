@@ -757,8 +757,8 @@ public:
   /// compare()'s fast path, or nullopt when it cannot relate them. Both types
   /// are numeric, bool or tuple.
   std::optional<expr2tc> fast_elem_equality(
-    exprt lhs_val,
-    exprt rhs_val,
+    const exprt &lhs_val,
+    const exprt &rhs_val,
     const typet &lhs_type,
     const typet &rhs_type) const;
 
@@ -877,6 +877,21 @@ public:
    */
   exprt handle_comprehension(const nlohmann::json &element);
 
+  /// The recorded entry of the list @p list_id that the pop at @p location
+  /// takes, dropped from the record.
+  element_type_registry::entry take_popped_entry(
+    const std::string &list_id,
+    const exprt &index,
+    const locationt &location);
+
+  /// The value popped from the list @p list_id: stored first if it is a list,
+  /// which an index or a slice reads more than once.
+  exprt hold_popped_list(
+    const exprt &value,
+    const std::string &list_id,
+    const std::string &elem_id,
+    const typet &inner_type);
+
   /**
    * @brief Build a list pop operation
    * @param list The list symbol to pop from
@@ -909,9 +924,14 @@ public:
   bool
   store_replaces_element(const typet &old_type, const typet &new_type) const;
 
+  /// Whether storing a `new_type` value into an element of `list` replaces the
+  /// element because the list holds several types.
+  bool
+  store_replaces_mixed_element(const exprt &list, const typet &new_type) const;
+
   /// The __ESBMC_list_set_at call storing `rhs` into the list element `lhs`
-  /// reads, when store_replaces_element holds or the type of the element is
-  /// only known at run time; nullopt otherwise.
+  /// reads, when store_replaces_element or store_replaces_mixed_element holds
+  /// or the type of the element is only known at run time; nullopt otherwise.
   std::optional<exprt> build_element_replacement(
     const exprt &lhs,
     const exprt &rhs,
@@ -1035,6 +1055,7 @@ public:
   void build_mark_tuple_call(const exprt &list);
 
   /// Whether `list` was built by tuple(x) (#8777).
+  expr2tc build_is_tuple_call2(const exprt &list);
   exprt build_is_tuple_call(const exprt &list);
 
   /// Mark the object `list` points to as a set, so that it is known as one
@@ -1145,6 +1166,22 @@ public:
   /// The inner element type T of an instance-attribute list @p array that a
   /// program class annotates list[list[T]]; empty otherwise.
   typet nested_attribute_elem_type(const exprt &array) const;
+
+  /// T of the @p annotation list[list[T]]; empty for any other.
+  typet inner_annotation_elem_type(const nlohmann::json &annotation) const;
+
+  /// The inner element type T of @p list, a variable or an attribute that is
+  /// annotated list[list[T]]; empty otherwise.
+  typet declared_inner_elem_type(const symbolt &list) const;
+
+  /// @p inner, a list read out of the list @p outer_id, stored so that it is
+  /// read once. Its element types are @p annotated, if given, or else those
+  /// recorded for @p elem_id.
+  exprt hold_inner_list(
+    const exprt &inner,
+    const std::string &outer_id,
+    const std::string &elem_id,
+    const typet &annotated);
 
   /// The annotation that a program class in the object's MRO gives the
   /// instance attribute @p array; null when it has none.

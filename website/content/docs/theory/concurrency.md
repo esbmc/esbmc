@@ -94,6 +94,14 @@ schedules, exploring one representative per equivalence class. POR is on by
 default; disable it with `--no-por` (for example, to cross-check that the
 reduction is not hiding a schedule).
 
+`--context-bound K` turns POR off. The schedule that POR keeps can need more
+context switches than an equivalent one it prunes, so with both on, a violation
+that fits the bound could be missed
+([#14415](https://github.com/esbmc/esbmc/issues/14415)).
+`--incremental-context-bound` and `--falsify-context-bound` keep POR, as they
+claim no proof from a round that the bound cut; they may find such a violation
+only at a higher bound.
+
 Shared state is keyed by object. Every **address-taken local** is keyed as a
 global is, alongside static and heap-typed objects. Keying only the latter two
 meant a mutex or a datum in `main`'s frame, handed to a worker through a pointer,
@@ -142,8 +150,8 @@ void *worker(void *arg)
 The `Schedule reduction` line goes from `schedules_explored 538` to
 `schedules_explored 417` with the option, and the verdict stays the same. If
 `main` sets `limit` before it creates the threads, the numbers are the same.
-If a worker writes `limit`, the search explores 1967 schedules with the option
-or without it.
+If a worker writes `limit`, the option changes nothing: the search explores the
+same number of schedules with it as without it.
 
 ## State hashing
 
@@ -154,7 +162,11 @@ esbmc file.c --state-hashing
 State hashing records a fingerprint of each explored state and skips
 re-exploring states already seen, pruning duplicate work across interleavings.
 The fingerprint includes which thread is active, so two states that differ only
-in the scheduled thread are explored separately rather than conflated.
+in the scheduled thread are explored separately rather than conflated. It also
+includes the assumptions made and the guard of each path a thread can continue
+on, so a state that no execution reaches does not prune one that some execution
+does, and it keeps the locals of threads that run the same function apart
+([#14416](https://github.com/esbmc/esbmc/issues/14416)).
 
 By default ESBMC stops at the first interleaving that violates a property; pass
 `--all-runs` to keep checking the remaining interleavings even after a bug is
@@ -356,6 +368,14 @@ reported race, as an `_Atomic` one can
 cast or an offset, such as `*(char *)&x`, counts as an access to `x`, and a
 thread-local object is checked once its address has escaped to another thread
 ([#13835](https://github.com/esbmc/esbmc/pull/13835)).
+
+The memory that library calls access is checked too. `memcpy`, `memmove`,
+`memset`, `memcmp` and string functions such as `strlen` and `strcpy` check
+every byte they access. The others check less, so a race on the remaining bytes
+is missed: `fwrite` checks the first and the last byte of its buffer, and
+`memchr`, `puts` and the strings of the `printf` family only the first byte. A
+`%s` with a precision is not checked
+([#13948](https://github.com/esbmc/esbmc/pull/13948)).
 
 A write inside an atomic block is still visible to the race check, so
 `--data-races-check` reports a plain read of the same object in another thread.

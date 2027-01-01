@@ -304,7 +304,7 @@ list_elem_info python_list::get_list_element_info(
       exprt is_nul = equality_exprt(ch, gen_zero(char_type()));
       sz = if_exprt(is_nul, from_integer(i + 1, size_type()), sz);
     }
-    elem_size = sz;
+    elem_size = std::move(sz);
   }
   else
   {
@@ -384,7 +384,7 @@ list_elem_info python_list::get_list_element_info(
     bool_info.elem_symbol = &bool_as_long;
     bool_info.elem_size =
       from_integer(BigInt(config.ansi_c.long_int_width / 8), size_type());
-    bool_info.location = location;
+    bool_info.location = std::move(location);
     return bool_info;
   }
 
@@ -392,8 +392,8 @@ list_elem_info python_list::get_list_element_info(
   list_elem_info elem_info;
   elem_info.elem_type_sym = &elem_type_sym;
   elem_info.elem_symbol = &elem_symbol;
-  elem_info.elem_size = elem_size;
-  elem_info.location = location;
+  elem_info.elem_size = std::move(elem_size);
+  elem_info.location = std::move(location);
   return elem_info;
 }
 
@@ -625,8 +625,9 @@ exprt python_list::build_push_list_call(
   // For other types (including other pointers such None/bool*), we must pass
   // the address
   exprt element_arg;
-  if (is_empty_user_class_object_type(
-        elem_info.elem_symbol->get_type(), converter_.name_space()))
+  if (
+    is_empty_user_class_object_type(
+      elem_info.elem_symbol->get_type(), converter_.name_space()))
   {
     // Python list stores object references. For class objects, store a pointer
     // to the object (not a byte copy of the struct payload).
@@ -868,6 +869,16 @@ bool python_list::store_replaces_element(
     (old_kind == store_kind::floating && new_kind == store_kind::integer));
 }
 
+// The element of a mixed list may not have the type recorded for it.
+bool python_list::store_replaces_mixed_element(
+  const exprt &list,
+  const typet &new_type) const
+{
+  return list.is_symbol() &&
+         elem_types().is_mixed(list.identifier().as_string()) &&
+         kind_of(new_type, converter_) != store_kind::other;
+}
+
 std::optional<exprt> python_list::build_element_replacement(
   const exprt &lhs,
   const exprt &value,
@@ -878,13 +889,16 @@ std::optional<exprt> python_list::build_element_replacement(
   const exprt rhs = type_utils::is_none_type(lhs.type())
                       ? as_object_reference(op, value)
                       : value;
-  // An element whose type is only known at run time is read through a
-  // conditional, which is no storage: a store into it would be lost.
-  if (lhs.id() != "if" && !store_replaces_element(lhs.type(), rhs.type()))
-    return std::nullopt;
-
   const side_effect_expr_function_callt *list_at = find_list_at_call(lhs);
   if (!list_at || list_at->arguments().size() != 2)
+    return std::nullopt;
+
+  // An element whose type is only known at run time is read through a
+  // conditional, which is no storage: a store into it would be lost.
+  if (
+    lhs.id() != "if" &&
+    !store_replaces_mixed_element(list_at->arguments()[0], rhs.type()) &&
+    !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
   const symbolt *set_at_sym =
@@ -1067,7 +1081,7 @@ exprt python_list::build_repeat_list_call(
   converter_.current_block = outer;
   code_ifthenelset guard;
   guard.cond() = not_exprt(build_symbol(is_tuple));
-  guard.then_case() = in_place;
+  guard.then_case() = std::move(in_place);
   guard.location() = converter_.get_location_from_decl(list_value_);
   converter_.add_instruction(guard);
   return if_exprt(build_symbol(is_tuple), repeated, lhs);
@@ -1911,7 +1925,7 @@ exprt python_list::build_extend_list_call(
   extend_func_call.arguments().push_back(actual_list);
   extend_func_call.arguments().push_back(extend_target.last_arg);
   extend_func_call.type() = empty_typet();
-  extend_func_call.location() = location;
+  extend_func_call.location() = std::move(location);
 
   return extend_func_call;
 }
@@ -1985,6 +1999,44 @@ static size_t pop_position(const exprt &index, size_t size)
   return k >= 0 && k < size ? k.to_uint64() : size - 1;
 }
 
+element_type_registry::entry python_list::take_popped_entry(
+  const std::string &list_id,
+  const exprt &index,
+  const locationt &location)
+{
+  // One syntactic pop() consumes one recorded entry, but the assignment path
+  // converts its RHS more than once; replay the first answer rather than
+  // consuming a second entry (#4780).
+  const std::string site = list_id + ":" + location.get_line().as_string() +
+                           ":" + location.get_column().as_string();
+  element_type_registry::entry popped = elem_types().memoized_pop(site);
+  const auto *entries = elem_types().find(list_id);
+  if (popped.second != typet() || !entries || entries->empty())
+    return popped;
+
+  // Take the recorded entry the index names and drop it, keeping the recorded
+  // sequence aligned with the runtime list.
+  const size_t pos = pop_position(index, entries->size());
+  popped = entries->at(pos);
+  elem_types().erase_at(list_id, pos);
+  elem_types().memoize_pop(site, popped);
+  return popped;
+}
+
+exprt python_list::hold_popped_list(
+  const exprt &value,
+  const std::string &list_id,
+  const std::string &elem_id,
+  const typet &inner_type)
+{
+  // An index or a slice of an inner list reads it more than once.
+  if (
+    !type_handler::is_list_type(value.type()) ||
+    !converter_.can_emit_operand_statement())
+    return value;
+  return hold_inner_list(value, list_id, elem_id, inner_type);
+}
+
 exprt python_list::build_pop_list_call(
   const symbolt &list,
   const exprt &index,
@@ -2008,27 +2060,14 @@ exprt python_list::build_pop_list_call(
 
   // Determine the element type from the list's type map
   const std::string &list_id = list.id.as_string();
-  typet elem_type;
 
-  // One syntactic pop() consumes one recorded entry, but the assignment path
-  // converts its RHS more than once; replay the first answer rather than
-  // consuming a second entry (#4780).
-  const std::string site = list_id + ":" + location.get_line().as_string() +
-                           ":" + location.get_column().as_string();
-  elem_type = elem_types().memoized_pop_type(site);
-
-  // Take the recorded entry the index names and drop it, keeping the recorded
-  // sequence aligned with the runtime list.
-  if (elem_type == typet())
-  {
-    if (const auto *entries = elem_types().find(list_id))
-    {
-      const size_t pos = pop_position(index, entries->size());
-      elem_type = elem_types().element_type(list_id, pos);
-      elem_types().erase_at(list_id, pos);
-      elem_types().memoize_pop_type(site, elem_type);
-    }
-  }
+  const element_type_registry::entry popped =
+    take_popped_entry(list_id, index, location);
+  typet elem_type = popped.second;
+  const typet inner_type =
+    popped.first.empty() ? declared_inner_elem_type(list) : typet();
+  if (elem_type == typet() && inner_type != typet())
+    elem_type = converter_.get_type_handler().get_list_type();
 
   // If type map lookup failed, try to infer from list declaration
   if (elem_type == typet())
@@ -2064,8 +2103,9 @@ exprt python_list::build_pop_list_call(
   }
 
   // Extract and dereference PyObject value
-  return extract_pyobject_value(
+  const exprt value = extract_pyobject_value(
     check_mixed_element(build_symbol(list), pop_call, elem_type), elem_type);
+  return hold_popped_list(value, list_id, popped.first, inner_type);
 }
 
 static const symbolt &
@@ -2114,6 +2154,14 @@ void python_list::build_mark_like_call(const exprt &copy, const exprt &source)
 {
   add_mark_call(
     converter_, "__ESBMC_list_mark_like", {copy, source}, list_value_);
+}
+
+expr2tc python_list::build_is_tuple_call2(const exprt &list)
+{
+  return build_call_expr2(
+    list_model_function(converter_, "__ESBMC_list_is_tuple"),
+    get_bool_type(),
+    {list});
 }
 
 exprt python_list::build_is_tuple_call(const exprt &list)
@@ -2339,7 +2387,7 @@ exprt python_list::build_remove_list_call(
     code_ifthenelset guard;
     guard.cond() = is_absent(index);
     guard.then_case() = throw_code;
-    guard.else_case() = remove_call;
+    guard.else_case() = std::move(remove_call);
     guard.location() = loc;
     guard.location().property("skipped");
     return guard;
@@ -2407,7 +2455,7 @@ exprt python_list::build_remove_list_call(
   code_ifthenelset guard;
   // V.3: build the "not removed" guard (x not in list) in IREP2.
   guard.cond() = migrate_expr_back(not2tc(symbol_expr2tc(remove_ret)));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = elem_info.location;
   guard.location().property("skipped");
   return guard;

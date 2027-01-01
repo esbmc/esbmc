@@ -67,7 +67,7 @@ size_t assignments_to(const symex_target_equationt &eq, const std::string &name)
     if (
       !step.is_assignment() || is_nil_expr(step.lhs) || !is_symbol2t(step.lhs))
       continue;
-    if (to_symbol2t(step.lhs).get_symbol_name().find(name) != std::string::npos)
+    if (to_symbol2t(step.lhs).get_symbol_name().contains(name))
       n++;
   }
   return n;
@@ -83,7 +83,7 @@ steps_inside(const symex_target_equationt &eq, const std::string &function)
     if (
       !step.is_assignment() || is_nil_expr(step.lhs) || !is_symbol2t(step.lhs))
       continue;
-    if (to_symbol2t(step.lhs).get_symbol_name().find(tag) != std::string::npos)
+    if (to_symbol2t(step.lhs).get_symbol_name().contains(tag))
       n++;
   }
   return n;
@@ -98,8 +98,8 @@ size_t mentions_invalid_object(const symex_target_equationt &eq)
     if (is_nil_expr(e))
       return false;
     if (
-      is_symbol2t(e) && to_symbol2t(e).get_symbol_name().find(
-                          "invalid_object") != std::string::npos)
+      is_symbol2t(e) &&
+      to_symbol2t(e).get_symbol_name().contains("invalid_object"))
       return true;
 
     bool found = false;

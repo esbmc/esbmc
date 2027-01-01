@@ -53,6 +53,10 @@ if(ENABLE_BITWUZLA)
   target_include_directories(bitwuzla_sort_cache_test
     PRIVATE ${CMAKE_SOURCE_DIR}/src/solvers/bitwuzla)
 
+  # Any backend would do: the table is in smt_solver_baset.
+  new_unit_test(member_positions_test "member_positions.test.cpp"
+                "solvers;util_esbmc;filesystem;bigint")
+
   new_unit_test(solver_assumptions_test "solver_assumptions.test.cpp"
                 "solvers;util_esbmc;filesystem;bigint")
 

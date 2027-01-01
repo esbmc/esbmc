@@ -103,7 +103,7 @@ public:
   /// other function, such as a parameter called nondet_value.
   static std::string nondet_call_type(const std::string &func_name)
   {
-    if (func_name.rfind("nondet_", 0) != 0)
+    if (!func_name.starts_with("nondet_"))
       return "";
     const std::string name = func_name.substr(func_name.rfind('_') + 1);
     return is_builtin_type(name) || name == "uint" || name == "string" ? name
@@ -125,7 +125,7 @@ public:
       "rpartition",   "rsplit",       "rstrip",    "split",     "splitlines",
       "startswith",   "strip",        "swapcase",  "title",     "translate",
       "upper",        "zfill"};
-    return str_only_methods.count(name) > 0;
+    return str_only_methods.contains(name);
   }
 
   static bool is_consensus_type(const std::string &name)
@@ -153,8 +153,7 @@ public:
 
   static bool is_consensus_func(const std::string &name)
   {
-    return consensus_func_to_type().find(name) !=
-           consensus_func_to_type().end();
+    return consensus_func_to_type().contains(name);
   }
 
   static std::string get_type_from_consensus_func(const std::string &name)
@@ -169,8 +168,8 @@ public:
   /// preprocessor substitutes for `nondet_list`/`nondet_dict`.
   static bool is_nondet_collection_builder(const std::string &name)
   {
-    return name.rfind("_nondet_list_", 0) == 0 ||
-           (name.rfind("_nondet_dict_", 0) == 0 && name != "_nondet_dict_size");
+    return name.starts_with("_nondet_list_") ||
+           (name.starts_with("_nondet_dict_") && name != "_nondet_dict_size");
   }
 
   static bool is_python_model_func(const std::string &name)
@@ -198,7 +197,7 @@ public:
       "EOFError",          "UnboundLocalError",
       "ArithmeticError",   "FloatingPointError",
       "LookupError",       "LinAlgError"};
-    return exceptions.count(name) != 0;
+    return exceptions.contains(name);
   }
 
   static bool is_c_model_func(const std::string &func_name)
@@ -481,26 +480,31 @@ public:
     return false;
   }
 
-  /// The name `T` of an annotation `Optional[T]`, `T | None` or `None | T`;
-  /// "" otherwise.
-  static std::string optional_inner_name(const nlohmann::json &ann)
+  /// The `T` of an annotation `Optional[T]`, `T | None` or `None | T`, and any
+  /// other annotation itself.
+  static const nlohmann::json &optional_inner(const nlohmann::json &ann)
   {
     if (!ann.is_object())
-      return "";
+      return ann;
     if (
       ann.value("_type", "") == "Subscript" && ann.contains("value") &&
       ann["value"].value("id", "") == "Optional" && ann.contains("slice"))
-      return ann["slice"].value("id", "");
+      return ann["slice"];
     if (
       ann.value("_type", "") != "BinOp" || !ann.contains("op") ||
       ann["op"].value("_type", "") != "BitOr" || !ann.contains("left") ||
       !ann.contains("right"))
-      return "";
+      return ann;
     if (json_utils::is_none_literal(ann["right"]))
-      return ann["left"].value("id", "");
-    if (json_utils::is_none_literal(ann["left"]))
-      return ann["right"].value("id", "");
-    return "";
+      return ann["left"];
+    return json_utils::is_none_literal(ann["left"]) ? ann["right"] : ann;
+  }
+
+  /// The name `T` of such an annotation; "" for any other.
+  static std::string optional_inner_name(const nlohmann::json &ann)
+  {
+    const nlohmann::json &inner = optional_inner(ann);
+    return &inner == &ann ? "" : inner.value("id", "");
   }
 
   /// A bool, an int or a float.
@@ -646,7 +650,7 @@ public:
            element.contains("value");
   }
 
-  static inline bool is_type_identifier(const std::string &name)
+  static bool is_type_identifier(const std::string &name)
   {
     static const std::unordered_set<std::string> type_identifiers = {
       "int",
@@ -662,7 +666,7 @@ public:
       "complex",
       "frozenset",
       "NoneType"};
-    return type_identifiers.find(name) != type_identifiers.end();
+    return type_identifiers.contains(name);
   }
 
   /// Copies @p s to @p out with PEP 515 underscore separators removed.

@@ -167,9 +167,7 @@ public:
         value_sett::obj_numbering_deref(it.first);
     }
 
-    object_map_dt()
-    {
-    }
+    object_map_dt() = default;
 
     object_map_dt &operator=(const object_map_dt &other) = default;
 
@@ -184,7 +182,7 @@ public:
 
     objectt &operator[](unsigned i)
     {
-      if (themap.find(i) == themap.end())
+      if (!themap.contains(i))
         value_sett::obj_numbering_ref(i);
       return themap[i];
     }
@@ -209,7 +207,7 @@ public:
       return themap.end();
     }
 
-    std::size_t size(void) const
+    std::size_t size() const
     {
       return themap.size();
     }
@@ -270,7 +268,7 @@ public:
    *  For arrays, this is the element size, or 1 if the elements have no size.
    *  For anything else it is 8.
    */
-  inline unsigned int get_natural_alignment(const expr2tc &e) const
+  unsigned int get_natural_alignment(const expr2tc &e) const
   {
     const type2tc &t = e->type;
 
@@ -290,7 +288,7 @@ public:
     return 8;
   }
 
-  inline unsigned int offset2align(const expr2tc &e, const BigInt &m) const
+  unsigned int offset2align(const expr2tc &e, const BigInt &m) const
   {
     unsigned int nat_align = get_natural_alignment(e);
     if (m == 0)
@@ -423,7 +421,7 @@ public:
    *  @return True when the erase succeeds, false otherwise. */
   bool erase(const std::string &name)
   {
-    return !carried.count(name) && values.erase(name);
+    return !carried.contains(name) && values.erase(name);
   }
 
   /** Record the current set of @p sym under the SSA name @p generation too,
@@ -533,7 +531,7 @@ public:
     }
     // Don't copy the old object_map off `cur` unless it is merged into.
     entryt upd(cur->identifier, cur->suffix);
-    if (merge || carried.count(id2string(key)))
+    if (merge || carried.contains(id2string(key)))
     {
       upd.object_map = cur->object_map;
       if (!make_union(upd.object_map, om))
@@ -777,6 +775,15 @@ protected:
 
   void get_constant_union_value_set(
     const expr2tc &expr,
+    object_mapt &dest,
+    const std::string &suffix,
+    const type2tc &original_type) const;
+
+  /** Value set of the union member last written. A read of one member asks for
+   *  every member, so the suffix may not fit this one: also take all that it
+   *  holds (#14423). */
+  void get_union_arm_value_set(
+    const expr2tc &arm,
     object_mapt &dest,
     const std::string &suffix,
     const type2tc &original_type) const;

@@ -261,6 +261,247 @@ fn main() {
 }
 ''')
 
+SLICES = {
+    "from_box_slice": ("""
+    let b: Box<[u16]> = Box::new([x, 7]);
+    let r: Arc<[u16]> = Arc::from(b);""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "from_slice_clone": ("""
+    let s = [Box::new(x), Box::new(7)];
+    let r: Arc<[Box<u16>]> = Arc::from(&s[..]);
+    drop(s);""", "r.len() == 2 && *r[1] == 7", "*r[0] == x", "*r[0] != x"),
+    "from_array": ("""
+    let r: Arc<[u16]> = Arc::from([x, 7]);""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "from_str": ("""
+    let r: Arc<str> = Arc::from("ab");
+    let r: Arc<[u8]> = r.into();""", "r.len() == 2 && x == x", "r[1] == b'b'", "r[1] == b'a'"),
+    "collect": ("""
+    let r: Arc<[u16]> = [x, 7].into_iter().collect();""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "slice_make_mut": ("""
+    let mut r: Arc<[u16]> = Arc::from(&[1u16, 7][..]);
+    let q = r.clone();
+    Arc::make_mut(&mut r)[0] = x;""", "r.len() == 2 && q[0] == 1", "r[0] == x", "r[1] == x"),
+    "new_uninit_slice": ("""
+    let mut r = Arc::<[u16]>::new_uninit_slice(2);
+    let s = Arc::get_mut(&mut r).unwrap();
+    s[0].write(x);
+    s[1].write(7);
+    let r = unsafe { r.assume_init() };""", "r.len() == 2 && r[1] == 7", "r[0] == x", "r[0] != x"),
+    "new_zeroed_slice": ("""
+    let r = Arc::<[u16]>::new_zeroed_slice(3);
+    let r = unsafe { r.assume_init() };""", "r.len() == 3 && r[2] == 0", "r[0] == 0", "r[0] == x"),
+}
+for slice_name, (setup, always, holds, fails) in SLICES.items():
+    for suffix, last in (("", holds), ("_fail", fails)):
+        case(slice_name + suffix, f"""
+fn main() {{
+    let x = esbmc::any_u16();{setup}
+    assert!({always});
+    assert!({last});
+}}
+""")
+case("new_uninit_slice_partial_fail", """
+fn main() {
+    let mut r = Arc::<[u16]>::new_uninit_slice(2);
+    Arc::get_mut(&mut r).unwrap()[0].write(esbmc::any_u16());
+    let _r = unsafe { r.assume_init() };
+}
+""")
+
+# `downcast_unchecked` to the type of the value, and to another of its layout.
+for t, other in (("u8", "i8"), ("u32", "i32"), ("i64", "u64")):
+    for suffix, to, check in (("", t, "=="), ("_value_fail", t, "!="), ("_wrong_fail", other, "==")):
+        case(f"downcast_unchecked_{t}{suffix}", f"""#![feature(downcast_unchecked)]
+use std::any::Any;
+use std::sync::Arc;
+
+fn main() {{
+    let x = esbmc::any_{t}();
+    let r: Arc<dyn Any + Send + Sync> = Arc::new(x);
+    let d = unsafe {{ r.downcast_unchecked::<{to}>() }};
+    assert!(*d {check} x as {to} && Arc::strong_count(&d) == 1);
+}}
+""", pre="")
+
+# `Default` of the unsized types, which share one static of alloc.
+for label, pointee, empty in (
+    ("u8", "[u8]", "a.is_empty()"),
+    ("u32", "[u32]", "a.is_empty()"),
+    ("i64", "[i64]", "a.is_empty()"),
+    ("str", "str", "a.is_empty()"),
+    ("cstr", "std::ffi::CStr", "a.to_bytes_with_nul() == [0]"),
+):
+    for suffix, count in (("", "== 2"), ("_fail", "== 1")):
+        case(f"default_unsized_{label}{suffix}", f'''
+fn main() {{
+    let a: Arc<{pointee}> = Arc::default();
+    let b: Arc<{pointee}> = Arc::default();
+    assert!({empty} && Arc::ptr_eq(&a, &b));
+    drop(b);
+    assert!(Arc::strong_count(&a) {count});
+}}
+''')
+
+# The functions that take the allocator, and `get_mut_unchecked`: a body, a true
+# assertion and, for the `_fail` crate, a false one or a call outside the contract.
+ALLOCATOR = {
+    "from_raw_in": ("""
+    let (p, alloc) = Arc::into_raw_with_allocator(Arc::new_in(x, Global));
+    let a = unsafe { Arc::from_raw_in(p, alloc) };""", "*a == x && Arc::strong_count(&a) == 1", """
+    let _a = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw_in(&x, Global) });"""),
+    "increment_strong_count_in": ("""
+    let a = Arc::new(x);
+    unsafe { Arc::increment_strong_count_in(Arc::as_ptr(&a), Global) };""", "*a == x && Arc::strong_count(&a) == 2", """
+    let w = Arc::downgrade(&Arc::new(x));
+    unsafe { Arc::increment_strong_count_in(w.as_ptr(), Global) };"""),
+    "decrement_strong_count_in": ("""
+    let a = Arc::new(x);
+    unsafe { Arc::decrement_strong_count_in(Arc::into_raw(a.clone()), Global) };""", "*a == x && Arc::strong_count(&a) == 1", """
+    let w = Arc::downgrade(&Arc::new(x));
+    unsafe { Arc::decrement_strong_count_in(w.as_ptr(), Global) };"""),
+    "weak_from_raw_in": ("""
+    let a = Arc::new(x);
+    let (p, alloc) = Arc::downgrade(&a).into_raw_with_allocator();
+    let w = unsafe { Weak::from_raw_in(p, alloc) };""", "*w.upgrade().unwrap() == x && Arc::weak_count(&a) == 1", """
+    let _w = std::mem::ManuallyDrop::new(unsafe { Weak::from_raw_in(&x, Global) });"""),
+    "get_mut_unchecked": ("""
+    let mut a = Arc::new(0);
+    *unsafe { Arc::get_mut_unchecked(&mut a) } = x;""", "*a == x", None),
+    "get_mut_unchecked_shared": ("""
+    let mut a = Arc::new(0);
+    let b = a.clone();
+    *unsafe { Arc::get_mut_unchecked(&mut a) } = x;""", "*b == x && Arc::strong_count(&b) == 2", None),
+    "new_uninit_in": ("""
+    let mut a = Arc::new_uninit_in(Global);
+    Arc::get_mut(&mut a).unwrap().write(x);
+    let a = unsafe { a.assume_init() };""", "*a == x", """
+    let _a: Arc<TYPE> = unsafe { Arc::new_uninit_in(Global).assume_init() };"""),
+    "new_zeroed_in": ("""
+    let a: Arc<TYPE> = unsafe { Arc::new_zeroed_in(Global).assume_init() };""", "*a == 0", None),
+    "try_new": ("""
+    let a = Arc::try_new(x).unwrap();""", "*a == x", None),
+    "try_new_in": ("""
+    let a = Arc::try_new_in(x, Global).unwrap();""", "*a == x", None),
+    "try_new_uninit": ("""
+    let mut a = Arc::try_new_uninit().unwrap();
+    Arc::get_mut(&mut a).unwrap().write(x);
+    let a = unsafe { a.assume_init() };""", "*a == x", """
+    let _a: Arc<TYPE> = unsafe { Arc::try_new_uninit().unwrap().assume_init() };"""),
+    "try_new_uninit_in": ("""
+    let mut a = Arc::try_new_uninit_in(Global).unwrap();
+    Arc::get_mut(&mut a).unwrap().write(x);
+    let a = unsafe { a.assume_init() };""", "*a == x", """
+    let _a: Arc<TYPE> = unsafe { Arc::try_new_uninit_in(Global).unwrap().assume_init() };"""),
+    "try_new_zeroed": ("""
+    let a: Arc<TYPE> = unsafe { Arc::try_new_zeroed().unwrap().assume_init() };""", "*a == 0", None),
+    "try_new_zeroed_in": ("""
+    let a: Arc<TYPE> = unsafe { Arc::try_new_zeroed_in(Global).unwrap().assume_init() };""", "*a == 0", None),
+    "pin_in": ("""
+    let a = Arc::pin_in(x, Global);""", "*a == x", None),
+    "new_cyclic_in": ("""
+    struct S { v: TYPE, me: Weak<S> }
+    let a = Arc::new_cyclic_in(|w| S { v: x, me: w.clone() }, Global);""", "a.me.upgrade().unwrap().v == x", None),
+    "new_uninit_slice_in": ("""
+    let mut a = Arc::<[TYPE]>::new_uninit_slice_in(2, Global);
+    for e in Arc::get_mut(&mut a).unwrap() {
+        e.write(x);
+    }
+    let a = unsafe { a.assume_init() };""", "a.len() == 2 && a[1] == x", """
+    let mut a = Arc::<[TYPE]>::new_uninit_slice_in(2, Global);
+    Arc::get_mut(&mut a).unwrap()[1].write(x);
+    let _a = unsafe { a.assume_init() };"""),
+    "new_zeroed_slice_in": ("""
+    let a = unsafe { Arc::<[TYPE]>::new_zeroed_slice_in(3, Global).assume_init() };""", "a.len() == 3 && a[2] == 0", None),
+    "into_array": ("""
+    let a: Arc<[TYPE]> = Arc::from(&[x, 7][..]);
+    let a = a.into_array::<2>().unwrap();""", "*a == [x, 7]", """
+    let a: Arc<[TYPE]> = Arc::from(&[x, 7][..]);
+    assert!(a.into_array::<3>().is_some());"""),
+}
+for t in ("u8", "u32", "i64"):
+    for function, (setup, holds, violates) in ALLOCATOR.items():
+        feature = {"into_array": "alloc_slice_into_array"}.get(function, "allocator_api")
+        feature = "get_mut_unchecked" if "unchecked" in function else feature
+        for suffix, last in (
+            ("", f"{setup}\n    assert!({holds});"),
+            ("_fail", violates or f"{setup}\n    assert!(!({holds}));"),
+        ):
+            case(f"{function}_{t}{suffix}", f"""#![feature({feature})]
+#![allow(unused_imports)]
+{"use std::alloc::Global;" if feature == "allocator_api" else ""}
+use std::sync::{{Arc, Weak}};
+
+fn main() {{
+    let x = esbmc::any_{t}();{last.replace("TYPE", t)}
+}}
+""", pre="")
+
+# `UniqueArc` (feature `unique_rc_arc`): a body, a true assertion and, for the
+# `_fail` crate, its negation or a use outside the contract.
+UNIQUE = {
+    "new": ("""
+    let u = UniqueArc::new(x);""", "*u == x", None),
+    "new_in": ("""
+    let u = UniqueArc::new_in(x, std::alloc::Global);""", "*u == x", None),
+    "deref_mut": ("""
+    let mut u = UniqueArc::new(0);
+    *u = x;""", "*u == x", None),
+    "into_arc": ("""
+    let a = UniqueArc::into_arc(UniqueArc::new(x));""", "*a == x && Arc::strong_count(&a) == 1 && Arc::weak_count(&a) == 0", None),
+    "downgrade": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);""", "w.upgrade().is_none() && w.strong_count() == 0 && *u == x", None),
+    "downgrade_into_arc": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    let a = UniqueArc::into_arc(u);""", "*w.upgrade().unwrap() == x && Arc::weak_count(&a) == 1", None),
+    "downgrade_drop": ("""
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    drop(u);""", "w.upgrade().is_none()", """
+    let u = UniqueArc::new(x);
+    let p: *const TYPE = &*u;
+    let w = UniqueArc::downgrade(&u);
+    drop(u);
+    drop(w);
+    assert!(unsafe { *p } == x);"""),
+    "from_raw": ("""
+    let u = UniqueArc::new(x);
+    let p = UniqueArc::downgrade(&u).into_raw();
+    let a = UniqueArc::into_arc(u);
+    unsafe { Arc::increment_strong_count(p) };
+    let b = unsafe { Arc::from_raw(p) };
+    drop(unsafe { Weak::from_raw(p) });""", "*b == x && Arc::strong_count(&a) == 2", """
+    let u = UniqueArc::new(x);
+    let w = UniqueArc::downgrade(&u);
+    let _a = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(w.as_ptr()) });"""),
+    "slice": ("""
+    let mut u: UniqueArc<[TYPE]> = UniqueArc::new([0, x]);
+    u.swap(0, 1);
+    let a = UniqueArc::into_arc(u);""", "a.len() == 2 && a[0] == x && a[1] == 0", None),
+    "dyn": ("""
+    let u: UniqueArc<dyn std::any::Any> = UniqueArc::new(x);""", "u.downcast_ref::<TYPE>() == Some(&x)", None),
+    "cyclic": ("""
+    struct S { v: TYPE, me: Weak<S> }
+    let mut u = UniqueArc::new(S { v: x, me: Weak::new() });
+    u.me = UniqueArc::downgrade(&u);
+    let a = UniqueArc::into_arc(u);""", "a.me.upgrade().unwrap().v == x", None),
+}
+for t in ("u8", "u32", "i64"):
+    for function, (setup, holds, violates) in UNIQUE.items():
+        feature = "unique_rc_arc, allocator_api" if function == "new_in" else "unique_rc_arc"
+        for suffix, last in (
+            ("", f"{setup}\n    assert!({holds});"),
+            ("_fail", violates or f"{setup}\n    assert!(!({holds}));"),
+        ):
+            case(f"unique_{function}_{t}{suffix}", f"""#![feature({feature})]
+#![allow(unused_imports)]
+use std::sync::{{Arc, UniqueArc, Weak}};
+
+fn main() {{
+    let x = esbmc::any_{t}();{last.replace("TYPE", t)}
+}}
+""", pre="")
+
 
 def main():
     out = Path(sys.argv[1])

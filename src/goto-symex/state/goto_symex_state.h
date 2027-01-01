@@ -141,7 +141,6 @@ public:
       abort();
     }
 
-  public:
     ~merge_statet() = default;
 
   protected:
@@ -166,9 +165,8 @@ public:
     /** Location of the call. Used when returning from the function to the
      *  caller. */
     symex_targett::sourcet calling_location;
-    /** This call's own unwinding counters, for instance_key(): the thread's
-     *  loop_iterations is shared by every call, so a recursive one resets its
-     *  caller's (#11330). */
+    /** Number of unwinds performed so far of each loop, by loop number. Kept
+     *  per call, so that a recursive call does not change its caller's. */
     std::map<unsigned, BigInt> unwinds;
 
     /** End of the function, which an in-body return jumps to. */
@@ -290,13 +288,13 @@ public:
   }
 
   /** Fetch the topmost stack frame: that of the function being interpreted. */
-  inline framet &top()
+  framet &top()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
   }
 
-  inline const framet &top() const
+  const framet &top() const
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
@@ -315,14 +313,14 @@ public:
    *  @param thread_id Thread identifier of current state.
    *  @return New stack frame.
    */
-  inline framet &new_frame(unsigned int thread_id)
+  framet &new_frame(unsigned int thread_id)
   {
     call_stack.emplace_back(thread_id, &ns);
     return call_stack.back();
   }
 
   /** Remove the topmost stack frame, which must have no unmerged paths. */
-  inline void pop_frame()
+  void pop_frame()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to pop");
     // I6: a dropped merge snapshot silently discards the paths it holds.
@@ -333,7 +331,7 @@ public:
   }
 
   /** Return the stack frame of the current function's caller. */
-  inline const framet &previous_frame()
+  const framet &previous_frame()
   {
     // Indexed rather than `*(--(--end()))`, which at size 1 forms a pointer
     // before the start of the vector ([expr.add]/4).
@@ -469,6 +467,10 @@ public:
    */
   std::string instance_key() const;
 
+  /** Number of unwinds of loop @p loop so far in the innermost active call
+   *  that is inside it, 0 if there is none. */
+  BigInt loop_unwinds(unsigned loop) const;
+
   /**
    *  Cast a renamed expression back to its original type where renaming changed
    *  it incompatibly. For example, a uint32_t pointer may be renamed to the
@@ -509,9 +511,6 @@ public:
    *  number in its renamed name. This differs from the number of function
    *  invocations, as a DECL instruction can run repeatedly within one. */
   std::map<irep_idt, unsigned> variable_instance_nums;
-  /** Number of unwinds performed so far of each loop, by loop number. */
-  typedef std::unordered_map<unsigned, BigInt> loop_iterationst;
-  loop_iterationst loop_iterations;
   /** The spawning thread's instance_key() at the spawn; empty for main. */
   irep_idt spawn_site;
   /** Current recursion depth of each function. */

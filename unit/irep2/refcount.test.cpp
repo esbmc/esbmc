@@ -145,7 +145,7 @@ TEST_CASE(
       uint32_t x = seed;
       for (uint8_t &b : buf)
       {
-        x = x * 1103515245u + 12345u; // glibc LCG constants
+        x = (x * 1103515245u) + 12345u; // glibc LCG constants
         b = static_cast<uint8_t>(x >> 16);
       }
       REQUIRE(run_ops(buf, sizeof(buf)));

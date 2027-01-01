@@ -61,6 +61,28 @@ pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
     assert!(invariant());
 }
 
+/// The classes of a `char` after the last ASCII one, in place of core's lookups in its
+/// Unicode tables.
+pub mod unicode {
+    // Neither a loop nor a branch, as in `in_escaped_range`. Each range is its first and
+    // last character. Of those after `every second`, as where the cases alternate, only
+    // the characters an even distance from the first are in the class.
+    macro_rules! class {
+        ($name:ident: $($first:literal $last:literal,)*
+         every second: $($even_first:literal $even_last:literal,)*) => {
+            #[inline]
+            pub fn $name(c: char) -> bool {
+                let c = c as u32;
+                let mut found = false;
+                $(found |= ($first <= c) & (c <= $last);)*
+                $(found |= ($even_first <= c) & (c <= $even_last) & ((c ^ $even_first) & 1 == 0);)*
+                found
+            }
+        };
+    }
+    include!("classes.rs");
+}
+
 /// What `format!`, and `write!` to a `String`, append for each argument. The driver
 /// replaces their calls into alloc with calls of these, since rustc exports no MIR for
 /// core's formatting code. An argument without an impl of `Append` is rejected.
@@ -462,6 +484,18 @@ pub mod format {
                     }
                 }
             }
+            impl Specialized for $t {
+                const MOST: usize = 1 + <$unsigned>::DECIMAL;
+                #[inline]
+                #[allow(unused_comparisons)]
+                fn capacity(&self, len: usize) -> usize {
+                    if <$t>::MIN == 0 {
+                        return len;
+                    }
+                    let digits = const { <$t>::MAX.ilog10() as usize + 1 };
+                    digits + usize::from(*self < 0)
+                }
+            }
         )*};
     }
     macro_rules! signed {
@@ -609,6 +643,19 @@ pub mod format {
         out.write_byte(b'"');
     }
 
+    pub trait Specialized: Append {
+        /// The length of the longest text.
+        const MOST: usize;
+        /// The capacity that alloc gives the `String` of this value, of `len` bytes.
+        fn capacity(&self, len: usize) -> usize;
+    }
+    impl Specialized for bool {
+        const MOST: usize = 5;
+        #[inline]
+        fn capacity(&self, len: usize) -> usize {
+            len
+        }
+    }
     impl Append for bool {
         #[inline]
         fn append<O: Output>(&self, out: &mut O, _: u8, flags: u32, width: u16, precision: u16) {
@@ -1254,6 +1301,15 @@ pub mod format {
             self.result
         }
     }
+    /// Stands for the `fmt::Arguments` of a literal behind a `&dyn Debug`. As in core, the
+    /// options of the placeholder do not apply to its text.
+    pub struct Literal<'a>(pub &'a str);
+    impl fmt::Debug for Literal<'_> {
+        #[inline]
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(self.0)
+        }
+    }
     /// The impl in core of a formatting trait for a type with an impl of `Append`.
     #[inline]
     pub fn forward<T: Append + ?Sized, const STYLE: u8>(
@@ -1325,6 +1381,18 @@ pub mod format {
                  stream did not"
             );
         }
+    }
+    /// alloc's `to_string` of an integer or `bool`, which does not use the `Display` impl.
+    #[inline]
+    pub fn specialized_to_string<T: Specialized>(value: &T) -> String {
+        let mut text = Text {
+            room: vec![0; T::MOST],
+            len: 0,
+            capacity: 0,
+        };
+        value.append(&mut text, b'd', PLAIN, 0, 0);
+        text.capacity = value.capacity(text.len);
+        string(text)
     }
     /// alloc's `ToString::to_string` of a type with an impl of `Display` in the crate.
     #[inline]
@@ -1590,5 +1658,112 @@ pub mod counted {
     pub fn layout(value: Layout) -> Layout {
         let counts = Layout::new::<[usize; 2]>();
         counts.extend(value).unwrap().0.pad_to_align()
+    }
+}
+
+/// core's `ptr_rotate` for elements that are not integers: the same permutation, in place.
+pub mod rotation {
+    use std::ptr;
+
+    /// Reverses the `n` elements at `first`. For a symbolic distance `n` is symbolic too, so
+    /// the loop is bounded by the length of the whole slice, which symex can often fold.
+    ///
+    /// `BYTES` also moves the padding of an element, which only `unsafe` code can observe.
+    /// Those copies through a `MaybeUninit` cost the solver much more.
+    ///
+    /// # Safety
+    /// The `n` elements must be valid for reads and writes, and `n <= len`.
+    #[allow(unsafe_code)]
+    #[inline]
+    unsafe fn reverse<T, const BYTES: bool>(first: *mut T, n: usize, len: usize) {
+        let mut i = 0;
+        while i < len / 2 {
+            if i < n / 2 {
+                // SAFETY: both offsets are below `n`, and each element is written once
+                // for each time it is read.
+                unsafe {
+                    let (a, b) = (first.add(i), first.add(n - 1 - i));
+                    if BYTES {
+                        ptr::swap(a, b);
+                    } else {
+                        let element = ptr::read(a);
+                        ptr::write(a, ptr::read(b));
+                        ptr::write(b, element);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    /// # Safety
+    /// As for `ptr_rotate`: the `left` elements before `mid` and the `right` ones from it
+    /// must be valid for reads and writes.
+    #[allow(unsafe_code)]
+    #[inline]
+    pub unsafe fn rotate<T, const BYTES: bool>(left: usize, mid: *mut T, right: usize) {
+        if size_of::<T>() == 0 || left == 0 || right == 0 {
+            return;
+        }
+        let len = left + right;
+        // SAFETY: the parts are the caller's.
+        unsafe {
+            let first = mid.sub(left);
+            reverse::<T, BYTES>(first, left, len);
+            reverse::<T, BYTES>(mid, right, len);
+            reverse::<T, BYTES>(first, len, len);
+        }
+    }
+}
+
+/// core's `raw_eq` of two arrays, element by element: core compares only arrays whose
+/// elements are equal exactly when their bytes are. It reads all bytes, which must be
+/// initialised, so the loop does not stop at the first difference.
+pub mod equality {
+    #[inline]
+    pub fn arrays<T: PartialEq, const N: usize>(a: &[T; N], b: &[T; N]) -> bool {
+        let mut equal = true;
+        let mut i = 0;
+        while i < N {
+            equal &= a[i] == b[i];
+            i += 1;
+        }
+        equal
+    }
+}
+
+/// `String::try_reserve`, for which rustc exports no MIR.
+pub mod strings {
+    use std::collections::TryReserveError;
+
+    #[inline]
+    #[allow(unsafe_code)]
+    pub fn try_reserve(text: &mut String, additional: usize) -> Result<(), TryReserveError> {
+        // SAFETY: the bytes stay as they are.
+        unsafe { text.as_mut_vec() }.try_reserve(additional)
+    }
+}
+
+/// alloc's `clone` and `default` of a `Box<str>`, for which rustc exports no MIR.
+pub mod boxed_str {
+    #[inline]
+    pub fn clone(text: &Box<str>) -> Box<str> {
+        Box::from(&**text)
+    }
+    #[inline]
+    pub fn default() -> Box<str> {
+        Box::from("")
+    }
+}
+
+/// `exit` and `abort` as function values, for which rustc exports no MIR. The driver
+/// lowers the calls.
+pub mod process {
+    #[inline]
+    pub fn exit(code: i32) -> ! {
+        std::process::exit(code)
+    }
+    #[inline]
+    pub fn abort() -> ! {
+        std::process::abort()
     }
 }

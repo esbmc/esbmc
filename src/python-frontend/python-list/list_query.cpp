@@ -64,8 +64,8 @@ static bool is_int_or_float_type(const type2tc &t)
 }
 
 std::optional<expr2tc> python_list::fast_elem_equality(
-  exprt lhs_val,
-  exprt rhs_val,
+  const exprt &lhs_val,
+  const exprt &rhs_val,
   const typet &lhs_type,
   const typet &rhs_type) const
 {
@@ -94,16 +94,16 @@ std::optional<expr2tc> python_list::fast_elem_equality(
       python_converter::exact_int_float_relation("Eq", lhs_val, rhs_val, true))
     return exact;
   else if (is_numeric(lhs_type) && is_numeric(rhs_type))
-  {
-    lhs_val = build_typecast(lhs_val, double_type());
-    rhs_val = build_typecast(rhs_val, double_type());
-  }
+    return converter_.member_equal(
+      build_typecast2(lhs_val, double_type2()),
+      build_typecast2(rhs_val, double_type2()));
   else if (lhs_tuple != rhs_tuple)
     return gen_false_expr();
   else
     return std::nullopt;
 
-  expr2tc lhs_val2, rhs_val2;
+  expr2tc lhs_val2;
+  expr2tc rhs_val2;
   migrate_expr(lhs_val, lhs_val2);
   migrate_expr(rhs_val, rhs_val2);
   return converter_.member_equal(lhs_val2, rhs_val2);
@@ -141,7 +141,8 @@ size_t python_list::eq_float_type_id(
   const std::string &rhs_id) const
 {
   int type_flag = 0;
-  size_t lhs_float = 0, rhs_float = 0;
+  size_t lhs_float = 0;
+  size_t rhs_float = 0;
   const type_handler &th = converter_.get_type_handler();
   elem_types().type_flags(lhs_id, th, type_flag, lhs_float);
   elem_types().type_flags(rhs_id, th, type_flag, rhs_float);
@@ -244,7 +245,7 @@ exprt python_list::compare_sets(
   set_eq_call.arguments().push_back(th.tagged_scalar_type_id(double_type()));
   set_eq_call.arguments().push_back(th.tagged_scalar_type_id(bool_type()));
   set_eq_call.type() = bool_type();
-  set_eq_call.location() = loc;
+  set_eq_call.location() = std::move(loc);
   converter_.add_instruction(set_eq_call);
 
   // V.3: build `eq_ret == (op == "Eq")` in IREP2.
@@ -282,7 +283,7 @@ exprt python_list::compare_with_set(
 
   code_ifthenelset guard;
   guard.cond() = is_set;
-  guard.then_case() = both_sets;
+  guard.then_case() = std::move(both_sets);
   guard.location() = location;
   converter_.add_instruction(guard);
   return result;
@@ -398,13 +399,10 @@ exprt python_list::compare(
       converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_size");
     assert(list_size_sym);
     auto size_is = [&](const exprt &list, std::size_t n) {
-      expr2tc size;
-      migrate_expr(
-        build_call_expr(
-          *list_size_sym,
-          size_type(),
-          {list.type().is_pointer() ? list : build_address_of(list)}),
-        size);
+      const expr2tc size = build_call_expr2(
+        *list_size_sym,
+        size_type2(),
+        {list.type().is_pointer() ? list : build_address_of(list)});
       return equality2tc(size, constant_int2tc(size->type, BigInt(n)));
     };
     // ...and while no store changed an element's type (#8131).
@@ -414,16 +412,12 @@ exprt python_list::compare(
     const expr2tc not_retyped = not2tc(symbol_expr2tc(*retyped_sym));
     // A tuple never equals a list, whatever their elements.
     auto same_kind = [&](const exprt &lhs, const exprt &rhs) {
-      expr2tc lhs_tuple, rhs_tuple;
-      migrate_expr(build_is_tuple_call(lhs), lhs_tuple);
-      migrate_expr(build_is_tuple_call(rhs), rhs_tuple);
-      return equality2tc(lhs_tuple, rhs_tuple);
+      return equality2tc(build_is_tuple_call2(lhs), build_is_tuple_call2(rhs));
     };
     auto unless_resized = [&](const expr2tc &fast, const expr2tc &sizes_ok) {
       const code_function_callt call = build_list_eq_call(BigInt(0));
-      expr2tc slow;
-      migrate_expr(
-        build_call(call.function(), bool_type(), call.arguments()), slow);
+      const expr2tc slow =
+        build_call2(call.function(), get_bool_type(), call.arguments());
       const expr2tc eq = if2tc(
         get_bool_type(),
         and2tc(not_retyped, sizes_ok),
@@ -621,19 +615,19 @@ exprt python_list::compare(
               is_tuple(rhs_elem_type)))
             return false;
 
-          exprt lhs_value = extract_pyobject_value(lhs_at, lhs_elem_type);
-          exprt rhs_value = extract_pyobject_value(rhs_at, rhs_elem_type);
+          expr2tc lhs_value2, rhs_value2;
+          migrate_expr(
+            extract_pyobject_value(lhs_at, lhs_elem_type), lhs_value2);
+          migrate_expr(
+            extract_pyobject_value(rhs_at, rhs_elem_type), rhs_value2);
           if (lhs_elem_type != rhs_elem_type)
           {
             if (!(is_numeric(lhs_elem_type) && is_numeric(rhs_elem_type)))
               return false;
-            lhs_value = build_typecast(lhs_value, double_type());
-            rhs_value = build_typecast(rhs_value, double_type());
+            lhs_value2 = typecast2tc(double_type2(), lhs_value2);
+            rhs_value2 = typecast2tc(double_type2(), rhs_value2);
           }
 
-          expr2tc lhs_value2, rhs_value2;
-          migrate_expr(lhs_value, lhs_value2);
-          migrate_expr(rhs_value, rhs_value2);
           elem_equal = converter_.member_equal(lhs_value2, rhs_value2);
         }
 
@@ -758,8 +752,10 @@ exprt python_list::compare(
 
     // Determine element type flags from both lists and merge them so that
     // cross-type comparisons like [1,2] < [1.0,2.0] are handled correctly.
-    int type_flag_lhs = 0, type_flag_rhs = 0;
-    size_t float_type_id_lhs = 0, float_type_id_rhs = 0;
+    int type_flag_lhs = 0;
+    int type_flag_rhs = 0;
+    size_t float_type_id_lhs = 0;
+    size_t float_type_id_rhs = 0;
     elem_types().type_flags(
       lhs_symbol->id.as_string(),
       converter_.get_type_handler(),
@@ -1111,7 +1107,7 @@ static bool may_alias(
   for (const auto &[field, child] : node.items())
     if (
       child.is_structured() &&
-      may_alias(child, name, safe_fields.count({role, field}) != 0))
+      may_alias(child, name, safe_fields.contains({role, field})))
       return true;
   return false;
 }
@@ -1307,7 +1303,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
           stored_hash.set_value(integer2binary(
             std::hash<std::string>{}(stored_type_name),
             config.ansi_c.address_width));
-          type_hash = stored_hash;
+          type_hash = std::move(stored_hash);
           item_by_value = true;
 
           // Use strlen for void* strings from iteration
@@ -1366,7 +1362,7 @@ exprt python_list::contains_same_type(const exprt &item, const exprt &list)
           std::hash<std::string>{}(
             converter_.get_type_handler().type_to_string(uniform_elem)),
           config.ansi_c.address_width));
-        type_hash = int_hash;
+        type_hash = std::move(int_hash);
         elem_size =
           from_integer(type_byte_size(migrate_type(uniform_elem)), size_type());
       }
@@ -1462,7 +1458,7 @@ exprt python_list::raise_if_absent(const exprt &index, const locationt &loc)
 
   code_ifthenelset guard;
   guard.cond() = is_absent(index);
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = loc;
   guard.location().property("skipped");
   converter_.add_instruction(guard);

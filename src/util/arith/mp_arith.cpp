@@ -104,7 +104,7 @@ static BigInt unsigned_binary2integer(const char *s, std::size_t len)
   std::vector<unsigned char> bytes((len + 7) / 8);
   for (std::size_t i = 0; i < len; i++)
     if (s[len - 1 - i] == '1')
-      bytes[bytes.size() - 1 - i / 8] |= 1 << i % 8;
+      bytes[bytes.size() - 1 - (i / 8)] |= 1 << i % 8;
   BigInt result;
   result.load(bytes.data(), bytes.size());
   return result;

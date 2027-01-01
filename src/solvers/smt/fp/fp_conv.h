@@ -22,7 +22,7 @@ public:
    *  @param sw Significand width, in bits, of the bitvector to create.
    *  @return The floating-point representation of the type, wrapped in an
    * smt_sort. */
-  virtual smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw);
+  virtual smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw);
 
   /** Create a sort representing a floating-point rounding mode.
    *  @return The floating-point rounding mode representation of the type,
