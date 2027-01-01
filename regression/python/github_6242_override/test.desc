@@ -1,4 +1,4 @@
 CORE
 main.py
 --unwind 1
-^VERIFICATION FAILED$
+^ERROR: unsupported: attribute 'o' holds a 'P1' and is assigned a 'P2'

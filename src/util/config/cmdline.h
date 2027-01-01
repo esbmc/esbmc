@@ -54,7 +54,7 @@ public:
 
 private:
   std::optional<std::string> get_config_file_location() const;
-  std::string expand_user(std::string const path) const;
+  std::string expand_user(std::string path) const;
 };
 
 #endif

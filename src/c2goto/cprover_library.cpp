@@ -72,7 +72,7 @@ extern "C"
 namespace
 {
 /* [cheri][floatbv ? 1 : 0][wordsz == 64 ? 1 : 0] */
-static const struct buffer
+const struct buffer
 {
   const uint8_t *start;
   size_t size;
@@ -129,7 +129,7 @@ static const struct buffer
 // themselves are generated into python_c_models_generated.h by
 // scripts/gen_python_c_models.py, so adding a model under library/python
 // auto-registers it -- no manual edit here is required.
-const static std::vector<std::string> python_c_extern_deps = {
+const std::vector<std::string> python_c_extern_deps = {
   // libc helpers dispatched directly by the Python frontend
   "strncmp",
   "strcmp",
@@ -199,7 +199,7 @@ const static std::vector<std::string> python_c_extern_deps = {
 
 // Picked up by the goto reader together with their dependencies. The generated
 // model entry points are appended only when the Python frontend is enabled.
-static std::vector<std::string> make_python_c_models()
+std::vector<std::string> make_python_c_models()
 {
   std::vector<std::string> models = python_c_extern_deps;
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -210,10 +210,10 @@ static std::vector<std::string> make_python_c_models()
 #endif
   return models;
 }
-const static std::vector<std::string> python_c_models = make_python_c_models();
+const std::vector<std::string> python_c_models = make_python_c_models();
 
 // Solidity operational model functions
-const static std::vector<std::string> solidity_c_models = {
+const std::vector<std::string> solidity_c_models = {
   // blockchain (solidity_blockchain.c)
   "blockhash",
   "blobhash",
@@ -476,7 +476,7 @@ static bool store_library_symbol(
 
   if (
     s.is_type || !is_code_type(migrate_symbol_type(s)) ||
-    referenced.find(id2string(s.id)) != referenced.end())
+    referenced.contains(id2string(s.id)))
     return true;
 
   if (s.get_value().is_nil())
@@ -557,7 +557,8 @@ read_python_blob(bool is_python, contextt &new_ctx, contextt &ignored_ctx)
   const uint8_t *start = floatbv ? py64_fp_buf : py64_buf;
   unsigned int size = floatbv ? py64_fp_buf_size : py64_buf_size;
 
-  contextt py_ctx, py_ignored;
+  contextt py_ctx;
+  contextt py_ignored;
   goto_binary_reader py_reader;
   if (py_reader.read_goto_binary_array(start, size, py_ctx, py_ignored))
     abort();
@@ -649,7 +650,7 @@ void prune_unreferenced_library_functions(
    * live only by being reached from one of them. */
   std::list<irep_idt> worklist;
   context.foreach_operand([&worklist](const symbolt &s) {
-    if (library_ids.find(s.id) == library_ids.end())
+    if (!library_ids.contains(s.id))
       worklist.push_back(s.id);
   });
 
@@ -669,8 +670,7 @@ void prune_unreferenced_library_functions(
   context.foreach_operand([&doomed, &live](const symbolt &s) {
     if (
       !s.is_type && is_code_type(migrate_symbol_type(s)) &&
-      library_ids.find(s.id) != library_ids.end() &&
-      live.find(s.id) == live.end())
+      library_ids.contains(s.id) && !live.contains(s.id))
       doomed.push_back(s.id);
   });
 
@@ -702,7 +702,7 @@ void assert_no_pruned_calls(const goto_functionst &functions)
       if (!is_symbol2t(callee))
         continue;
       const irep_idt &id = to_symbol2t(callee).thename;
-      if (pruned_ids.find(id) == pruned_ids.end())
+      if (!pruned_ids.contains(id))
         continue;
       log_error(
         "library prune removed '{}', but {} calls it. The reference was "
@@ -718,7 +718,8 @@ void add_cprover_library(contextt &context, const languaget *language)
   if (config.ansi_c.lib == configt::ansi_ct::libt::LIB_NONE)
     return;
 
-  contextt new_ctx, store_ctx;
+  contextt new_ctx;
+  contextt store_ctx;
   std::multimap<irep_idt, irep_idt> symbol_deps;
   std::list<irep_idt> to_include;
   const buffer *clib;
@@ -752,7 +753,8 @@ void add_cprover_library(contextt &context, const languaget *language)
       // C library sources must be parsed with C frontend, not the current
       // language
       std::unique_ptr<languaget> c_lang(new_language(language_idt::C));
-      return add_bundled_library_sources(context, *c_lang);
+      add_bundled_library_sources(context, *c_lang);
+      return;
     }
     log_error("Zero-lengthed internal C library");
     abort();

@@ -316,7 +316,8 @@ int irept::compare(const irept &i) const
     return 1;
 
   {
-    irept::subt::const_iterator it1, it2;
+    irept::subt::const_iterator it1;
+    irept::subt::const_iterator it2;
 
     for (it1 = get_sub().begin(), it2 = i.get_sub().begin();
          it1 != get_sub().end() && it2 != i.get_sub().end();
@@ -336,7 +337,8 @@ int irept::compare(const irept &i) const
     return 1;
 
   {
-    irept::named_subt::const_iterator it1, it2;
+    irept::named_subt::const_iterator it1;
+    irept::named_subt::const_iterator it2;
 
     for (it1 = get_named_sub().begin(), it2 = i.get_named_sub().begin();
          it1 != get_named_sub().end() && it2 != i.get_named_sub().end();
@@ -411,7 +413,7 @@ std::string irept::pretty(unsigned indent) const
 {
   std::string result;
 
-  if (id() != "")
+  if (!id().empty())
   {
     result += id_string();
     indent += 2;
@@ -419,7 +421,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_named_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -431,7 +433,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_comments())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -445,7 +447,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_irep (it, get_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += i2string(count++);

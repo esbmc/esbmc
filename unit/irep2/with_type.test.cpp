@@ -17,7 +17,7 @@
 // The unsupported-kind death-test forks and waits on a POSIX child; guard the
 // mechanism (and its test case) out on Windows, which has neither fork() nor
 // <sys/wait.h>.
-#if !defined(_WIN32)
+#ifndef _WIN32
 #  include <csignal>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -165,7 +165,7 @@ TEST_CASE("with_type keeps a side effect's unreflected flag", "[core][irep2]")
   REQUIRE(to_sideeffect2t(retyped_ctor).constructor);
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST_CASE("with_type aborts on an unsupported kind (H-B5)", "[core][irep2]")
 {
   config.ansi_c.word_size = 32;

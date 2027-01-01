@@ -91,7 +91,7 @@ bool is_reserved(const std::string &name)
 std::string escape(const std::string &name)
 {
   static const std::regex plain("[A-Za-z_][A-Za-z0-9_']*");
-  return std::regex_match(name, plain) && !lean_keywords.count(name)
+  return std::regex_match(name, plain) && !lean_keywords.contains(name)
            ? name
            : "«" + name + "»";
 }
@@ -104,7 +104,7 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
   for (unsigned n = 1;; ++n)
   {
     std::string candidate = escape(name);
-    if (!is_reserved(name) && !pool.count(candidate))
+    if (!is_reserved(name) && !pool.contains(candidate))
     {
       pool.insert(candidate);
       return candidate;
@@ -115,7 +115,7 @@ std::string unique_ident(const std::string &base, std::set<std::string> &pool)
 
 std::string negate(const std::string &p)
 {
-  return p.rfind("¬", 0) == 0 ? p.substr(std::string("¬").size()) : "¬" + p;
+  return p.starts_with("¬") ? p.substr(std::string("¬").size()) : "¬" + p;
 }
 
 std::string pad(unsigned ind)
@@ -431,7 +431,8 @@ std::string goto2leant::int_division(const expr2tc &e)
   // --ir truncates signed / and % (mk_truncated_div/rem) but keeps unsigned
   // ones Euclidean (smt_solver.cpp): Int.tdiv/tmod and Lean's / and %. SMT
   // leaves a zero divisor unspecified, so it must be ruled out by ESBMC.
-  const expr2tc &a = operand(e, 0), &b = operand(e, 1);
+  const expr2tc &a = operand(e, 0);
+  const expr2tc &b = operand(e, 1);
   BigInt c;
   bool nonzero_constant = constant_value(b, c) && !c.is_zero();
   if (!div_checked && !nonzero_constant)
@@ -446,7 +447,8 @@ std::string goto2leant::int_division(const expr2tc &e)
 
 std::string goto2leant::bv_division(const expr2tc &e)
 {
-  const expr2tc &a = operand(e, 0), &b = operand(e, 1);
+  const expr2tc &a = operand(e, 0);
+  const expr2tc &b = operand(e, 1);
   bool is_signed = is_signedbv_type(e->type);
   // ESBMC lowers `/` to SMT-LIB bvudiv/bvsdiv (smt_solver.cpp); Lean's
   // smtUDiv/smtSDiv agree with them, including on a zero divisor.
@@ -493,7 +495,8 @@ std::string goto2leant::cast(const expr2tc &e)
   if (!is_bitvector(t) || !is_bitvector(from->type))
     unsupported(
       "cast from " + get_type_id(from->type) + " to " + get_type_id(t));
-  unsigned to_w = t->get_width(), from_w = from->type->get_width();
+  unsigned to_w = t->get_width();
+  unsigned from_w = from->type->get_width();
   // Integer casts are the identity under --ir
   // (convert_typecast_to_ints_intmode).
   if (to_w == from_w || int_mode)
@@ -521,7 +524,8 @@ std::string goto2leant::overflow(const expr2tc &e)
 {
   reject_under_ir(e);
   const expr2tc &op = to_overflow2t(e).operand;
-  const char *u, *s;
+  const char *u;
+  const char *s;
   switch (op->expr_id)
   {
   case expr2t::add_id:
@@ -681,7 +685,8 @@ std::string goto2leant::trans_loop(
       "loop that leaves its enclosing branch", cur->insts[pc]->location);
   has_loops = true;
 
-  std::string post_type, params;
+  std::string post_type;
+  std::string params;
   for (const vart &v : loop.vars)
   {
     params += " (" + v.name + " : " + type(v.type) + ")";
@@ -749,11 +754,11 @@ std::string goto2leant::trans(
     return p + on_end;
   }
   assert(pc < end);
-  if (!(loop && loop->head == pc) && cur->loop_last.count(pc))
+  if (!(loop && loop->head == pc) && cur->loop_last.contains(pc))
     return trans_loop(pc, end, scope, loop, on_end, ind);
 
   const instructiont &I = *cur->insts[pc];
-  auto next = [&]() { return trans(pc + 1, end, scope, loop, on_end, ind); };
+  auto next = [&] { return trans(pc + 1, end, scope, loop, on_end, ind); };
 
   switch (I.type)
   {
@@ -909,7 +914,7 @@ std::string goto2leant::trans_call(
   {
     // ESBMC intrinsics have semantics of their own (e.g. unreachability).
     const std::string name = shorthand(callee);
-    if (name.rfind("__ESBMC", 0) == 0 || name.rfind("__VERIFIER", 0) == 0)
+    if (name.starts_with("__ESBMC") || name.starts_with("__VERIFIER"))
       unsupported("call to intrinsic " + name, I.location);
     // No body: the only effect modelled is a nondet result.
     if (is_nil_expr(c.ret))
@@ -968,7 +973,8 @@ std::string goto2leant::trans_goto(
 
   std::size_t join = branch_join(pc, t, end);
   std::size_t then_end = join == t ? t : t - 1;
-  std::string head, call_join = on_end;
+  std::string head;
+  std::string call_join = on_end;
   if (join != end)
   {
     std::string name = "join_" + std::to_string(++join_count);
@@ -1028,7 +1034,7 @@ bool goto2leant::assigned_before_use(
 
 void goto2leant::collect(const std::string &id, std::set<std::string> &on_stack)
 {
-  if (fn_names.count(id))
+  if (fn_names.contains(id))
     return;
   auto it = goto_functions.function_map.find(id);
   if (it == goto_functions.function_map.end() || !it->second.body_available)
@@ -1105,7 +1111,7 @@ void goto2leant::check_startup_code() const
     // The thread hooks are part of ESBMC's trusted model.
     if (
       !seen.insert(id).second ||
-      source_name(id).rfind("__ESBMC_pthread_", 0) == 0)
+      source_name(id).starts_with("__ESBMC_pthread_"))
       continue;
     for (const auto &i : goto_functions.function_map.at(id).body.instructions)
     {
@@ -1214,7 +1220,8 @@ std::string goto2leant::translate()
   for (const std::string &id : order)
     defs += translate_function(id) + "\n";
 
-  std::string binders, args;
+  std::string binders;
+  std::string args;
   for (const vart &v : entry_params)
   {
     binders += " (" + v.name + " : " + type(v.type) + ")";

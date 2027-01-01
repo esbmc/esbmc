@@ -96,7 +96,7 @@ l1_activations(const symex_target_equationt &eq, const std::string &base_name)
     if (!step.is_assignment() || !is_symbol2t(step.lhs))
       continue;
     const symbol2t &sym = to_symbol2t(step.lhs);
-    if (sym.thename.as_string().find(base_name) != std::string::npos)
+    if (sym.thename.as_string().contains(base_name))
       seen.insert(sym.level1_num);
   }
   return seen;
@@ -117,7 +117,7 @@ int main(void) { return mid(2); }
   REQUIRE(e.call_stack_depth() == 1);
 
   auto eq = e.run();
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 
@@ -154,7 +154,7 @@ int main(void)
 )");
 
   auto eq = e.run();
-  REQUIRE(eq->SSA_steps.size() > 0);
+  REQUIRE(!eq->SSA_steps.empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 
@@ -172,7 +172,7 @@ int main(void)
 )");
 
   auto eq = e.run();
-  REQUIRE(l1_activations(*eq, "step").size() >= 1);
+  REQUIRE(!l1_activations(*eq, "step").empty());
   REQUIRE(e.call_stack_depth() == engine::residual_depth);
 }
 

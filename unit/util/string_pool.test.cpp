@@ -293,12 +293,13 @@ TEST_CASE(
   std::set<string_pool *> instances;
   std::mutex mutex;
 
+  threads.reserve(10);
   for (int i = 0; i < 10; ++i)
   {
-    threads.emplace_back([&mutex, &instances]() {
+    threads.emplace_back([&mutex, &instances] {
       auto &inst = get_string_pool();
       {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::scoped_lock lock(mutex);
         instances.insert(&inst);
       }
     });
@@ -445,13 +446,14 @@ TEST_CASE(
   std::vector<unsigned> ids(10);
   std::mutex mutex;
 
+  threads.reserve(10);
   for (int i = 0; i < 10; ++i)
   {
-    threads.emplace_back([&, i]() {
+    threads.emplace_back([&, i] {
       std::string str = "thread_" + std::to_string(i);
       unsigned id = container[str];
       {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::scoped_lock lock(mutex);
         ids[i] = id;
       }
     });
@@ -479,12 +481,13 @@ TEST_CASE(
   std::vector<std::thread> threads;
   std::mutex mutex;
 
+  threads.reserve(100);
   for (int i = 0; i < 100; ++i)
   {
-    threads.emplace_back([&, i]() {
+    threads.emplace_back([&, i] {
       unsigned id = container["shared"];
       {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::scoped_lock lock(mutex);
         retrieved_ids[i] = id;
       }
     });
@@ -515,9 +518,10 @@ TEST_CASE(
   std::set<unsigned> all_ids;
   std::mutex mutex;
 
+  threads.reserve(NUM_THREADS);
   for (int t = 0; t < NUM_THREADS; ++t)
   {
-    threads.emplace_back([&, t]() {
+    threads.emplace_back([&, t] {
       for (int i = 0; i < STRINGS_PER_THREAD; ++i)
       {
         std::string str =
@@ -532,7 +536,7 @@ TEST_CASE(
         }
 
         {
-          std::lock_guard<std::mutex> lock(mutex);
+          std::scoped_lock lock(mutex);
           all_ids.insert(id);
         }
       }

@@ -89,17 +89,26 @@ static void collect_write_targets(
   }
 
   if (is_index2t(e))
-    return collect_write_targets(
-      to_index2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_index2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_member2t(e))
-    return collect_write_targets(
-      to_member2t(e).source_value, ns, out, indirect_write);
+  {
+    collect_write_targets(to_member2t(e).source_value, ns, out, indirect_write);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_write_targets(
-      to_typecast2t(e).from, ns, out, indirect_write);
+  {
+    collect_write_targets(to_typecast2t(e).from, ns, out, indirect_write);
+    return;
+  }
 
   if (is_symbol2t(e))
-    return add_if_global(to_symbol2t(e).thename, ns, out);
+  {
+    add_if_global(to_symbol2t(e).thename, ns, out);
+    return;
+  }
 
   e->foreach_operand([&](const expr2tc &sub) {
     collect_write_targets(sub, ns, out, indirect_write);
@@ -118,12 +127,20 @@ static void collect_object_root(
   if (is_nil_expr(e) || is_dereference2t(e))
     return;
   if (is_index2t(e))
-    return collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_index2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_member2t(e))
-    return collect_object_root(
-      to_member2t(e).source_value, ns, globals, locals);
+  {
+    collect_object_root(to_member2t(e).source_value, ns, globals, locals);
+    return;
+  }
   if (is_typecast2t(e))
-    return collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+  {
+    collect_object_root(to_typecast2t(e).from, ns, globals, locals);
+    return;
+  }
   if (!is_symbol2t(e))
     return;
   const symbolt *s = ns.lookup(to_symbol2t(e).thename);
@@ -235,8 +252,7 @@ instructions_after_spawn(
   std::vector<goto_programt::const_targett> work;
 
   for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
-    if (
-      it->is_function_call() && spawners.count(called_function_name(*it)) != 0)
+    if (it->is_function_call() && spawners.contains(called_function_name(*it)))
       work.push_back(it);
 
   while (!work.empty())
@@ -293,7 +309,7 @@ void reachability_treet::scan_program_writes()
       if (is_nil_expr(ins.code))
         continue;
 
-      if (filter_entry && concurrent.count(&ins) == 0)
+      if (filter_entry && !concurrent.contains(&ins))
         continue;
 
       if (ins.is_assign())
@@ -429,7 +445,7 @@ void reachability_treet::scheduler_framet::mark_explored(unsigned int tid)
 
 bool reachability_treet::scheduler_framet::is_sleeping(unsigned int tid) const
 {
-  return sleeping.count(tid) != 0;
+  return sleeping.contains(tid);
 }
 
 void reachability_treet::mark_search_truncated()
@@ -556,7 +572,8 @@ reachability_treet::decide_ileave_direction(execution_statet &ex_state)
     return check_thread_viable(tid, true) && dfs_explore_thread(tid);
   };
 
-  signed int tid = 0, user_tid = 0;
+  signed int tid = 0;
+  signed int user_tid = 0;
 
   get_cur_scheduler_frame().ensure_thread_count(ex_state.threads_state.size());
   tid = get_cur_state().active_thread + 1;
@@ -628,10 +645,10 @@ void reachability_treet::switch_to_next_execution_state()
 
 void reachability_treet::drain_to_unexplored()
 {
-  while (exploration_frames.size() > 0 && !step_next_state())
+  while (!exploration_frames.empty() && !step_next_state())
     erase_current_frame();
 
-  if (exploration_frames.size() > 0)
+  if (!exploration_frames.empty())
     cur_frame_it++;
 }
 

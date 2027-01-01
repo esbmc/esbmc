@@ -5,7 +5,7 @@ void jimple_type::from_json(const json &j)
   j.at("identifier").get_to(name);
   j.at("dimensions").get_to(dimensions);
 
-  bt = from_map.count(name) != 0 ? from_map[name] : BASE_TYPES::OTHER;
+  bt = from_map.contains(name) ? from_map[name] : BASE_TYPES::OTHER;
 }
 
 typet jimple_type::get_base_type(const contextt &ctx) const
@@ -22,7 +22,7 @@ typet jimple_type::get_base_type(const contextt &ctx) const
     return empty_typet();
 
   default:
-    auto symbol = ctx.find_symbol("tag-" + name);
+    const auto *symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
       throw "Type not found: " + name;
     return pointer_typet(symbol->get_type());
@@ -51,7 +51,7 @@ type2tc jimple_type::get_base_type2(const contextt &ctx) const
     return get_empty_type();
 
   default:
-    auto symbol = ctx.find_symbol("tag-" + name);
+    const auto *symbol = ctx.find_symbol("tag-" + name);
     if (symbol == nullptr)
       throw "Type not found: " + name;
     return pointer_type2tc(migrate_symbol_type(*symbol));
