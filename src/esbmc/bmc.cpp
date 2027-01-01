@@ -2826,6 +2826,9 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   size_t barren_interleavings = 0;
   size_t verdicts_seen = 0;
   bool violation_seen = false;
+  // Under --all-runs a later interleaving no longer holds the claims that this
+  // one left undecided, so its result says nothing about them.
+  bool undecided_seen = false;
 
   smt_resultt res;
   do
@@ -2849,6 +2852,8 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     {
       if (res == P_SATISFIABLE)
         keep_failed_interleaving(eq);
+      else if (res == P_ERROR)
+        undecided_seen = true;
 
       // --dead-code-check has to see every interleaving before it can call a
       // branch dead: each *live* probe comes back SAT, so stopping here would
@@ -2942,11 +2947,13 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   }
 
   restore_failed_interleaving(eq);
+  report_incomplete = report_incomplete || undecided_seen;
   if (interleaving_failed > 0)
     return P_SATISFIABLE;
   // Paths that symex cut at an unsupported construct were not verified.
   if (
-    res == P_UNSATISFIABLE && options.get_bool_option("unsupported-construct"))
+    res == P_UNSATISFIABLE &&
+    (undecided_seen || options.get_bool_option("unsupported-construct")))
     return P_ERROR;
   return res;
 }

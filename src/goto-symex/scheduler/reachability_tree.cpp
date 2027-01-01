@@ -647,8 +647,8 @@ bool reachability_treet::reset_to_unexplored_state()
   if (exploration_frames.empty())
     return false;
 
-  // The assertions up to here were all checked in the trace we just
-  // backtracked from, so don't check them again.
+  // The trace we just backtracked from held all the assertions up to here, and
+  // bmct::run records what it left undecided, so don't check them again.
   static_cast<symex_target_equationt *>(cur_frame_it->state->target.get())
     ->clear_assertions();
 
