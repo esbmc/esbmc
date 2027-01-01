@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: SECOND\(x\) == x / 2
+^VERIFICATION FAILED$

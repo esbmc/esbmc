@@ -19,7 +19,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import classes_by_name, has_yield, parent_map
+from preprocessor.binding_sites import classes_by_name, has_yield, name_loads, parent_map
 from preprocessor.function_value_types import _Analysis
 
 _KNOWN_RETURNS = {"int", "str", "float", "bool"}
@@ -170,12 +170,6 @@ def _method_read(node, receivers):
             and node.attr in receivers.get(node.value.id, (0, ()))[1])
 
 
-def _reads_name(scope, name):
-    return any(
-        isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-        for n in ast.walk(scope))
-
-
 def _read_above(module, receivers):
     """The `o.m` of each top-level `a = o.m`, `a` bound nowhere else, that a
     def or class above it reads `a` in. The per-binding rewrite of `a(...)`
@@ -186,7 +180,7 @@ def _read_above(module, receivers):
         stmt.value for index, stmt in enumerate(module.body) if isinstance(stmt, ast.Assign)
         and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
         and _method_read(stmt.value, receivers) and bound[stmt.targets[0].id] == 1 and any(
-            isinstance(s, scopes) and _reads_name(s, stmt.targets[0].id)
+            isinstance(s, scopes) and name_loads(s, stmt.targets[0].id)
             for s in module.body[:index])
     ]
 
