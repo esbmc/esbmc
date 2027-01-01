@@ -5479,5 +5479,34 @@ Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (
 
 ### Challenges 26 and 27: `UniqueRc` and `UniqueArc` (PR vrs/unique-rc-arc)
 
-Status: in progress (this PR). Named next by the entry above: `UniqueRc` and `UniqueArc` are in the lists of both challenges, and rustc rejects a crate
-that names them (feature `unique_rc_arc`).
+Status: in progress (`vrs/unique-rc-arc`, esbmc#14561): implemented, full fixture run pending. Named next by the entry above: `into_rc` or `into_arc`, `downgrade`, `deref`, `deref_mut` and the drop of
+these types are in the lists of safe functions of both challenges, and rustc rejected a crate that names the types.
+
+The driver allows the feature `unique_rc_arc` and runs alloc's own bodies. The strong count is 0 until `into_rc`, so the check of esbmc#14521 refutes
+`Rc::from_raw` of a pointer that a `Weak` of a `UniqueRc` gives. An allocator other than `Global` is rejected.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `43b3491a6` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 132 crates, 66 each, for `u8`, `u32` and `i64`, each with a `_fail`
+twin. Plain `esbmc main.rs`, 60 s, 9 GB, 4 jobs:
+
+| 132 new crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 132 (100%), at most 1.8 s | 132 (100%), at most 4.8 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected, by rustc (feature) | 132 | 0 | 0 |
+
+For the 414 older crates of the two challenges the driver writes the same bytes as master's, so they were not verified again.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for 126 of the 132. It verifies the 6 `from_raw` `_fail` crates, which make an `Rc` while
+the strong count is 0 and forget it: that breaks the documented contract of `from_raw` and has no check in Kani.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: these functions of alloc itself keep the value and the counts, a `Weak`
+cannot be upgraded before `into_rc`, and there is no undefined behaviour that ESBMC checks. No loop, so no bound, but for the slice of 2 elements (**bounded
+evidence**).
+
+**What is not.** `map` and `try_map` (feature `smart_pointer_try_map`), which neither list names, other allocators, and the cleanup of `UniqueRcUninit` after a panic, as unwinding is not
+modelled. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
+`--binary` workflow, as for Challenge 30.
+
+Next: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (Ch27), which a probe found rejected at one constant of alloc (`unsupported Rust constant`). The
+same probe verifies the listed functions that no crate calls yet: `try_from` of a slice, `try_pin`, `try_pin_in` and the `default` of `Rc<str>`.
