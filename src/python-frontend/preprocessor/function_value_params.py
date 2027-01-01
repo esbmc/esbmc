@@ -10,7 +10,7 @@ module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites, parent_map
+from preprocessor.binding_sites import binding_sites, name_loads, parent_map
 from preprocessor.function_value_methods import (_binding_count, _has_plain_signature, _is_local_to,
                                                  _module_scope_walk)
 from preprocessor.function_value_types import _own_nodes
@@ -156,10 +156,7 @@ def _def_alias(stmt, sites, defs):
 def _reads_after(module, at, name):
     """The reads of `name` in `module`, or None unless all are at module level after
     `module.body[at]`."""
-    reads = [
-        n for n in ast.walk(module)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-    ]
+    reads = name_loads(module, name)
     later = {
         id(n)
         for n in _own_nodes(ast.Module(body=module.body[at + 1:], type_ignores=[]))
