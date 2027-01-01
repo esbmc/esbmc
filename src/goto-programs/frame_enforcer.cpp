@@ -10,6 +10,7 @@
 #include <util/lang/c_types.h>
 #include <irep2/irep2_utils.h>
 #include <algorithm>
+#include <functional>
 
 frame_enforcert::frame_enforcert(contextt &_context)
   : context(_context), snapshot_counter(0)
@@ -25,6 +26,8 @@ void frame_enforcert::materialize_snapshots(
   active_snapshots.clear();
   post_havoc_snapshots.clear();
   pointee_targets.clear();
+  iteration_conditions.reset();
+  iteration_start.clear();
   snapshot_prefix = scope_prefix;
 
   for (const auto &var : vars_to_snapshot)
@@ -274,10 +277,12 @@ static const unsigned max_elementwise_frame_extent = 256;
 // current values. Exact, and one equality whatever the extent, so it is what
 // carries an array too large to hold element by element.
 //
-// It does not replace the element-wise form, for three reasons measured on
-// this branch: it reports the array rather than the element that broke the
-// frame, Bitwuzla rejects equality over constant arrays ("not fully supported
-// yet") so it cannot serve the loop rule's ASSUME mode, and an element that is
+// In ASSUME mode the array is assigned that value: Bitwuzla rejects an assumed
+// equality over constant arrays ("not fully supported yet"). Its elements are
+// arbitrary after the havoc, so the named ones stay so.
+//
+// It does not replace the element-wise form, for two reasons: it reports the
+// array rather than the element that broke the frame, and an element that is
 // itself an array fails on every solver -- reading an array-typed rvalue is
 // the same gap that stops __ESBMC_old over an array (#7057).
 static void emit_array_store_frame(
@@ -307,6 +312,16 @@ static void emit_array_store_frame(
       with2tc(
         var->type, updated, assigned, index2tc(atype.subtype, var, assigned)),
       updated);
+  }
+
+  if (mode == frame_modet::ASSUME)
+  {
+    goto_programt::targett t = dest.add_instruction(ASSIGN);
+    t->code = code_assign2tc(var, updated);
+    t->location = loc;
+    t->location.comment("frame: keep the elements not in the assigns clause");
+    t->loop_invariant_havoc = true;
+    return;
   }
 
   emit_frame_instruction(
@@ -354,14 +369,16 @@ static void emit_leaf_equalities(
 // has a constant extent, so this needs neither a witness index nor a
 // quantifier: one assertion per element, each excused at the named indices.
 // Returns whether \p var was of that shape and so is now dealt with; what
-// neither form covers falls back to the whole-array assertion.
+// neither form covers falls back to the whole-array assertion. \p named_before,
+// if set, gives the condition that an earlier iteration named an element.
 static bool emit_array_elem_frame(
   goto_programt &dest,
   const locationt &loc,
   frame_modet mode,
   const frame_enforcert::classified_assignst &classified,
   const expr2tc &var,
-  const expr2tc &snap)
+  const expr2tc &snap,
+  const std::function<expr2tc(const expr2tc &)> &named_before)
 {
   if (!is_symbol2t(var) || !is_array_type(var->type))
     return false;
@@ -378,7 +395,7 @@ static bool emit_array_elem_frame(
   const BigInt &n = to_constant_int2t(atype.array_size).value;
   if (n > BigInt(max_elementwise_frame_extent))
   {
-    if (mode != frame_modet::ASSERT || is_array_type(atype.subtype))
+    if (named_before || is_array_type(atype.subtype))
       return false;
 
     emit_array_store_frame(dest, loc, mode, ait->second, var, snap, arr_name);
@@ -403,7 +420,7 @@ static bool emit_array_elem_frame(
   for (BigInt k = 0; k < n; k += 1)
   {
     expr2tc kc = constant_int2tc(atype.array_size->type, k);
-    expr2tc exemption;
+    expr2tc exemption = named_before ? named_before(kc) : expr2tc();
 
     for (const expr2tc &assigned : ait->second)
     {
@@ -515,6 +532,190 @@ static bool withhold_whole_object_frame(
          classified.array_elem_targets.count(to_symbol2t(var).thename) != 0;
 }
 
+// Whether \p e can be evaluated on any values of its variables: it reads no
+// memory and does nothing that is checked, such as an addition that overflows.
+static bool is_unchecked(const expr2tc &e)
+{
+  if (is_symbol2t(e))
+    return is_bv_type(e) || is_bool_type(e) || is_struct_type(e);
+  if (is_constant_int2t(e) || is_constant_bool2t(e))
+    return true;
+  if (
+    !is_typecast2t(e) && !is_member2t(e) && !is_comp_expr(e) && !is_not2t(e) &&
+    !is_and2t(e) && !is_or2t(e) && !is_implies2t(e))
+    return false;
+
+  bool unchecked = true;
+  e->foreach_operand(
+    [&unchecked](const expr2tc &op) { unchecked &= is_unchecked(op); });
+  return unchecked;
+}
+
+static bool reads_memory(const expr2tc &e)
+{
+  bool reads = is_dereference2t(e) || is_index2t(e) || is_sideeffect2t(e);
+  e->foreach_operand([&reads](const expr2tc &op) {
+    reads |= !is_nil_expr(op) && reads_memory(op);
+  });
+  return reads;
+}
+
+void frame_enforcert::iteration_conditionst::add(const expr2tc &condition)
+{
+  if (is_and2t(condition))
+  {
+    add(to_and2t(condition).side_1);
+    add(to_and2t(condition).side_2);
+  }
+  else if (is_unchecked(condition))
+    usable.push_back(condition);
+  else
+    complete = false;
+}
+
+void frame_enforcert::set_iteration_conditions(
+  const std::vector<expr2tc> &conditions,
+  bool complete)
+{
+  iteration_conditions = {{}, complete};
+  for (const expr2tc &condition : conditions)
+    iteration_conditions->add(condition);
+}
+
+static bool
+mentions(const expr2tc &e, const frame_enforcert::snapshot_entryt &entry)
+{
+  return is_symbol2t(entry.original_expr) &&
+         mentions_symbol(e, to_symbol2t(entry.original_expr).thename);
+}
+
+std::vector<expr2tc> frame_enforcert::take_moving_indices(
+  classified_assignst &classified,
+  const expr2tc &var) const
+{
+  std::vector<expr2tc> moving;
+  if (!is_symbol2t(var))
+    return moving;
+  auto targets = classified.array_elem_targets.find(to_symbol2t(var).thename);
+  if (targets == classified.array_elem_targets.end())
+    return moving;
+
+  std::vector<expr2tc> fixed;
+  for (const expr2tc &index : targets->second)
+    (in_pre_state(index) == index ? fixed : moving).push_back(index);
+  targets->second = fixed;
+  return moving;
+}
+
+bool frame_enforcert::bounds_named_elements(
+  const std::vector<expr2tc> &indices) const
+{
+  return iteration_conditions &&
+         std::all_of(
+           indices.begin(), indices.end(), [this](const expr2tc &index) {
+             return iteration_conditions->complete ? !reads_memory(index)
+                                                   : is_unchecked(index);
+           });
+}
+
+// Earlier iterations each named an element of their own, so one differs from
+// its value before the loop only if an iteration could start in a state where
+// the index names it. That state is unknown, and the loop can have changed
+// every variable in it.
+expr2tc frame_enforcert::named_in_some_iteration(
+  const std::vector<expr2tc> &indices,
+  const expr2tc &element,
+  goto_programt &dest,
+  const locationt &loc)
+{
+  expr2tc named = gen_false_expr();
+  for (const expr2tc &index : indices)
+    named = or2tc(named, equality2tc(typecast2tc(index->type, element), index));
+
+  expr2tc condition = gen_true_expr();
+  for (const expr2tc &holds : iteration_conditions->usable)
+    condition = and2tc(condition, holds);
+  condition = and2tc(condition, named);
+
+  std::vector<snapshot_entryt> state;
+  for (const snapshot_entryt &entry : active_snapshots)
+    if (mentions(condition, entry))
+      state.push_back(
+        {entry.original_expr,
+         capture(
+           gen_nondet(entry.original_expr->type),
+           dest,
+           loc,
+           "frame: state of an earlier iteration")});
+  return with_values(condition, state);
+}
+
+void frame_enforcert::start_iteration(
+  const expr2tc &var,
+  const std::vector<expr2tc> &indices,
+  goto_programt &dest,
+  const locationt &loc)
+{
+  post_havoc_snapshots.push_back(
+    {var, capture(var, dest, loc, "frame: capture post-havoc state")});
+  for (const snapshot_entryt &entry : active_snapshots)
+    if (
+      std::any_of(
+        indices.begin(), indices.end(), [&entry](const expr2tc &index) {
+          return mentions(index, entry);
+        }))
+      iteration_start.push_back(
+        {entry.original_expr,
+         capture(
+           entry.original_expr, dest, loc, "frame: capture post-havoc state")});
+}
+
+// A clause names its targets in the pre-state: `__ESBMC_assigns(buf[head])`
+// grants the element `head` denoted on entry. The array is snapshotted but the
+// index used to be read back after the body, so a body that moved `head` --
+// itself in the clause, as the ring-buffer idiom needs -- chose after the fact
+// which element it had been granted. An off-by-one write verified while the
+// correct body was reported. In a loop, the entry is that of the iteration.
+void frame_enforcert::read_indices_at_entry(
+  classified_assignst &classified) const
+{
+  for (auto &[name, indices] : classified.array_elem_targets)
+    for (expr2tc &index : indices)
+      index = in_pre_state(with_values(index, iteration_start));
+}
+
+bool frame_enforcert::frame_named_elements(
+  classified_assignst &classified,
+  const expr2tc &var,
+  const expr2tc &snap,
+  frame_modet mode,
+  goto_programt &dest,
+  const locationt &loc)
+{
+  std::vector<expr2tc> moving;
+  std::function<expr2tc(const expr2tc &)> named_before;
+  if (mode == frame_modet::ASSUME)
+    moving = take_moving_indices(classified, var);
+  if (!moving.empty())
+    named_before = [&](const expr2tc &element) {
+      return named_in_some_iteration(moving, element, dest, loc);
+    };
+
+  const bool framed =
+    (moving.empty() || bounds_named_elements(moving)) &&
+    emit_array_elem_frame(dest, loc, mode, classified, var, snap, named_before);
+
+  // Where the indices move, earlier iterations may have changed the array, and
+  // where the frame is withheld nothing ties it to its entry value. The body's
+  // compliance is then judged against its value after the havoc.
+  if (
+    moving.empty() &&
+    (framed || !withhold_whole_object_frame(mode, classified, var)))
+    return framed;
+  start_iteration(var, moving, dest, loc);
+  return true;
+}
+
 void frame_enforcert::enforce_frame_rule(
   const std::vector<expr2tc> &explicit_assigns,
   goto_programt &dest,
@@ -524,18 +725,8 @@ void frame_enforcert::enforce_frame_rule(
   // Classify assigns targets for aliasing analysis
   classified_assignst classified = classify_assigns_targets(explicit_assigns);
 
-  // A clause names its targets in the pre-state: `__ESBMC_assigns(buf[head])`
-  // grants the element `head` denoted on entry. The array is snapshotted but
-  // the index used to be read back after the body, so a body that moved `head`
-  // -- itself in the clause, as the ring-buffer idiom needs -- chose after the
-  // fact which element it had been granted. An off-by-one write verified while
-  // the correct body was reported.
-  for (auto &[name, indices] : classified.array_elem_targets)
-    std::transform(
-      indices.begin(),
-      indices.end(),
-      indices.begin(),
-      [this](const expr2tc &index) { return in_pre_state(index); });
+  if (mode == frame_modet::ASSERT)
+    read_indices_at_entry(classified);
 
   for (const auto &entry : active_snapshots)
   {
@@ -547,17 +738,8 @@ void frame_enforcert::enforce_frame_rule(
     if (std::find(direct.begin(), direct.end(), var) != direct.end())
       continue;
 
-    if (emit_array_elem_frame(dest, loc, mode, classified, var, snap))
+    if (frame_named_elements(classified, var, snap, mode, dest, loc))
       continue;
-
-    // Nothing then ties the havoc'd array to its entry value, so the body's
-    // compliance is judged against its value after the havoc.
-    if (withhold_whole_object_frame(mode, classified, var))
-    {
-      post_havoc_snapshots.push_back(
-        {var, capture(var, dest, loc, "frame: capture post-havoc state")});
-      continue;
-    }
 
     std::string var_name = "unknown";
     std::vector<excused_membert> excused;
@@ -627,13 +809,20 @@ frame_enforcert::collect_global_variables(const contextt &context)
 
 expr2tc frame_enforcert::in_pre_state(const expr2tc &expr) const
 {
+  return with_values(expr, active_snapshots);
+}
+
+expr2tc frame_enforcert::with_values(
+  const expr2tc &expr,
+  const std::vector<snapshot_entryt> &values)
+{
   if (is_nil_expr(expr))
     return expr;
 
   if (is_symbol2t(expr))
   {
     const irep_idt &name = to_symbol2t(expr).thename;
-    for (const auto &entry : active_snapshots)
+    for (const auto &entry : values)
       if (
         is_symbol2t(entry.original_expr) &&
         to_symbol2t(entry.original_expr).thename == name)
@@ -643,8 +832,8 @@ expr2tc frame_enforcert::in_pre_state(const expr2tc &expr) const
 
   expr2tc result = expr->clone();
   bool modified = false;
-  result->Foreach_operand([this, &modified](expr2tc &op) {
-    expr2tc replaced = in_pre_state(op);
+  result->Foreach_operand([&values, &modified](expr2tc &op) {
+    expr2tc replaced = with_values(op, values);
     if (replaced != op)
     {
       op = replaced;

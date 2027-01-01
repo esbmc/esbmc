@@ -1717,6 +1717,43 @@ goto_programt goto_loop_invariantt::save_pointers(
   return restore;
 }
 
+/// The condition under which \p head stays in the loop, nil where \p head does
+/// not decide that.
+static expr2tc
+head_condition(const loopst &loop, goto_programt::const_targett head)
+{
+  if (!head->is_goto())
+    return expr2tc();
+  for (auto it = head; it != std::next(loop.get_original_loop_exit()); ++it)
+    if (it == head->targets.front())
+      return expr2tc();
+  return is_not2t(head->guard) ? to_not2t(head->guard).value
+                               : expr2tc(not2tc(head->guard));
+}
+
+void goto_loop_invariantt::assume_frame(
+  const loopst &loop,
+  goto_programt::const_targett head,
+  std::vector<expr2tc> invariants,
+  bool complete,
+  const std::vector<expr2tc> &loop_assigns,
+  const std::vector<expr2tc> *targets,
+  goto_programt &dest)
+{
+  if (!use_frame_rule || !active_frame_enforcer || loop_assigns.empty())
+    return;
+
+  if (targets && targets->empty())
+  {
+    const expr2tc condition = head_condition(loop, head);
+    if (condition)
+      invariants.push_back(condition);
+    active_frame_enforcer->set_iteration_conditions(
+      invariants, complete && condition);
+  }
+  active_frame_enforcer->enforce_frame_rule(loop_assigns, dest, head->location);
+}
+
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   goto_programt::targett loop_head,
   const loopst &loop,
@@ -1791,17 +1828,6 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
 
   dest.destructive_append(restore);
 
-  // =========================================================
-  // Frame Rule Step 3: Enforce Frame Conditions (if enabled)
-  // ASSUME: for vars NOT in assigns set, assume var == snapshot (k-induction
-  // hypothesis)
-  // =========================================================
-  if (use_frame_rule && active_frame_enforcer && !loop_assigns.empty())
-  {
-    active_frame_enforcer->enforce_frame_rule(
-      loop_assigns, dest, loop_head->location);
-  }
-
   // Symbols defined by the extracted side-effect block (function-call results
   // and their temporaries). A conjunct that reads one of these is assumed
   // *after* the side effects; one that does not is a pure constraint on the
@@ -1855,6 +1881,20 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   };
   for (const auto &invariant : invariants)
     partition(invariant);
+
+  // =========================================================
+  // Frame Rule Step 3: Enforce Frame Conditions (if enabled)
+  // ASSUME: for vars NOT in assigns set, assume var == snapshot (k-induction
+  // hypothesis)
+  // =========================================================
+  assume_frame(
+    loop,
+    loop_head,
+    pure,
+    impure.empty() && indexed.empty(),
+    loop_assigns,
+    targets,
+    dest);
 
   // The bounds and validity checks of an indexed conjunct hold only under the
   // other conjuncts, including side-effecting ones such as `in_range(0, i, N)`

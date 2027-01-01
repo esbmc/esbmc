@@ -193,6 +193,19 @@ protected:
     const locationt &loc,
     goto_programt &dest);
 
+  /// Assume in \p dest, after the havoc, what the frame rule keeps of the state
+  /// before the loop. At \p head, which starts every iteration, \p invariants
+  /// hold, and no others if \p complete. \p targets is as for
+  /// insert_havoc_and_assume_before_condition.
+  void assume_frame(
+    const loopst &loop,
+    goto_programt::const_targett head,
+    std::vector<expr2tc> invariants,
+    bool complete,
+    const std::vector<expr2tc> &loop_assigns,
+    const std::vector<expr2tc> *targets,
+    goto_programt &dest);
+
   void insert_havoc_and_assume_before_condition(
     goto_programt::targett loop_head,
     const loopst &loop,
