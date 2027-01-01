@@ -1,6 +1,7 @@
 #ifndef PYTHON_FRONTEND_COMPLEX_HANDLER_H
 #define PYTHON_FRONTEND_COMPLEX_HANDLER_H
 
+#include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <util/irep/expr.h>
 #include <string>
@@ -118,23 +119,20 @@ private:
 
   // ---- shared IEEE / complex arithmetic helpers ----
 
-  /// Complex multiplication: (a+bi)(c+di) = (ac-bd)+(ad+bc)i.
-  exprt complex_mul(const exprt &x, const exprt &y) const;
-
   /**
    * Complex division with runtime ZeroDivisionError guard.
    * Emits an if-then guard on current_block when the denominator is 0+0j.
    */
   exprt complex_div(
-    const exprt &x,
-    const exprt &y,
+    const expr2tc &x,
+    const expr2tc &y,
     const nlohmann::json &loc_source) const;
 
   /// Natural logarithm of a complex number: ln|z| + i·arg(z).
   exprt complex_log(const exprt &z, const nlohmann::json &loc_source) const;
 
   /// Complex exponential: e^(a+bi) = e^a (cos b + i sin b).
-  exprt complex_exp(const exprt &z, const nlohmann::json &loc_source) const;
+  exprt complex_exp(const expr2tc &z, const nlohmann::json &loc_source) const;
 
   /// Recursively promotes an integer arithmetic tree to IEEE double.
   exprt

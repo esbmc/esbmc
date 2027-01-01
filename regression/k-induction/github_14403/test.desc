@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --forward-condition
+^\s*PASSED\s+\[main\.assertion\.\d+\]\s+line\s+7\s+s is 4$
+^VERIFICATION SUCCESSFUL$
