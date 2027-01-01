@@ -175,7 +175,7 @@ void jimple_full_method_body::from_json(const json &stmts)
 std::string jimple_full_method_body::to_string() const
 {
   std::ostringstream oss;
-  for (auto &x : members)
+  for (const auto &x : members)
   {
     oss << "\n\t\t" << x->to_string();
   }

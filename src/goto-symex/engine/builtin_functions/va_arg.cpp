@@ -67,7 +67,7 @@ goto_symext::va_list_l1_record(const expr2tc &va_list_expr) const
   sym.rlevel = symbol2t::renaming_level::level1;
   renaming::level2t::name_record rec(sym);
   /* Only a parameter va_list_adopt_parameter gave a cursor of its own. */
-  if (s->is_parameter && va_started.count(rec) == 0)
+  if (s->is_parameter && !va_started.contains(rec))
     return std::nullopt;
   return rec;
 }
@@ -88,7 +88,7 @@ goto_symext::va_list_pointee_records(const expr2tc &va_list_expr) const
 bool goto_symext::va_list_is_started(const expr2tc &va_list_expr) const
 {
   auto rec = va_list_l1_record(va_list_expr);
-  return !rec || va_started.count(*rec) != 0;
+  return !rec || va_started.contains(*rec);
 }
 
 expr2tc
@@ -232,7 +232,7 @@ void goto_symext::va_list_adopt_parameter(const expr2tc &va_list_expr)
     to_object_descriptor2t(values.front()).object->type != va_list_expr->type)
     return;
   const auto pointees = va_list_pointee_records(va_list_expr);
-  if (pointees.size() != 1 || va_started.count(pointees.front()) == 0)
+  if (pointees.size() != 1 || !va_started.contains(pointees.front()))
     return;
   const auto owners = va_list_owner_records(va_list_expr);
 

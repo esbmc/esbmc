@@ -430,6 +430,7 @@ void read_concurrently(Setup setup, Getter getter)
     std::barrier start(threads);
     threads_scope scope;
     std::vector<std::thread> pool;
+    pool.reserve(threads);
     for (int t = 0; t < threads; ++t)
       pool.emplace_back([&, t] {
         start.arrive_and_wait();
@@ -519,6 +520,7 @@ TEST_CASE(
   CHECK_FALSE(plain.is_const_qualified());
   CHECK_FALSE(plain.is_immutable_binding());
   CHECK(plain.explicit_alignment() == 0);
+  CHECK_FALSE(plain.has_exact_alignment());
 
   const auto with = [](const char *attribute, const auto &value) {
     typet type = int_type();
@@ -529,6 +531,7 @@ TEST_CASE(
   };
   CHECK(with("#constant", true).is_const_qualified());
   CHECK(with("#immutable_binding", true).is_immutable_binding());
+  CHECK(with("#exact_alignment", true).has_exact_alignment());
   CHECK(
     with("alignment", from_integer(32, unsignedbv_typet(64)))
       .explicit_alignment() == 32);

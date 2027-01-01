@@ -16,7 +16,7 @@ public:
   {
   }
 
-  virtual ~smt_tuple_node_flattener() = default;
+  ~smt_tuple_node_flattener() override = default;
 
   smt_sortt mk_struct_sort(const type2tc &type) override;
   smt_astt tuple_create(const expr2tc &structdef) override;

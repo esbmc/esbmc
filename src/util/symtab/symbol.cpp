@@ -20,7 +20,7 @@ void fill_once(bool &valid, Fill fill)
 {
   if (std::atomic_ref(valid).load(std::memory_order_acquire))
     return;
-  std::lock_guard lock(lazy_cache_mutex);
+  std::scoped_lock lock(lazy_cache_mutex);
   if (std::atomic_ref(valid).load(std::memory_order_relaxed))
     return;
   fill();
@@ -335,6 +335,11 @@ bool symbolt::is_immutable_binding() const
 BigInt symbolt::explicit_alignment() const
 {
   return ::explicit_alignment(get_type());
+}
+
+bool symbolt::has_exact_alignment() const
+{
+  return get_type().get_bool("#exact_alignment");
 }
 
 irep_idt symbolt::get_function_name() const

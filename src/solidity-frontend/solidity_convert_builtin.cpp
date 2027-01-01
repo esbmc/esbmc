@@ -24,7 +24,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 {
   std::set<std::string> llc_set = {
     "call", "delegatecall", "staticcall", "callcode", "transfer", "send"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -33,7 +33,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 bool solidity_convertert::is_low_level_property(const std::string &name)
 {
   std::set<std::string> llc_set = {"code", "codehash", "balance"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -138,7 +138,8 @@ bool solidity_convertert::add_auxiliary_members(
   if (is_reentry_check)
   {
     // populate reentry mutex flag
-    std::string tx_name, tx_id;
+    std::string tx_name;
+    std::string tx_id;
     get_contract_mutex_name(contract_name, tx_name, tx_id);
     typet _t = bool_t;
 
@@ -154,7 +155,7 @@ bool solidity_convertert::add_auxiliary_members(
     exprt call;
     if (assign_nondet_contract_name(contract_name, call))
       return true;
-    bind_expr = call;
+    bind_expr = std::move(call);
   }
 
   t = string_t;
@@ -206,7 +207,7 @@ void solidity_convertert::move_builtin_to_contract(
   if (!is_method)
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).components())
+    for (const auto &i : to_struct_type(c_sym.get_type()).components())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -224,7 +225,7 @@ void solidity_convertert::move_builtin_to_contract(
   else
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).methods())
+    for (const auto &i : to_struct_type(c_sym.get_type()).methods())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -301,7 +302,8 @@ exprt solidity_convertert::get_unknown_property_expr(
   else
     return nondet_uint_expr;
 
-  std::string fname, fid;
+  std::string fname;
+  std::string fid;
   get_function_definition_name(*current_functionDecl, fname, fid);
   const auto get_local = [&](const std::string &suffix, const typet &t) {
     const std::string id = fid + "@$" + name + suffix + "@" + key;
@@ -379,7 +381,7 @@ void solidity_convertert::get_aux_property_function(
     _call.arguments().push_back(cur_this_expr);
     _call.arguments().push_back(base);
     _call.arguments().push_back(unknown);
-    new_expr = _call;
+    new_expr = std::move(_call);
     return;
   }
 
@@ -435,7 +437,7 @@ void solidity_convertert::get_aux_property_function(
   label.code() = code_skipt();
   _block.move_to_operands(label);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     if (context.find_symbol("c:@F@_ESBMC_get_obj") == nullptr)
     {
@@ -443,7 +445,7 @@ void solidity_convertert::get_aux_property_function(
       abort();
     }
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     // param
@@ -501,7 +503,7 @@ void solidity_convertert::get_aux_property_function(
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
   _call.arguments().push_back(unknown);
-  new_expr = _call;
+  new_expr = std::move(_call);
 }
 
 // get member access of built-in property.
@@ -549,5 +551,5 @@ void solidity_convertert::get_builtin_property_expr(
   }
 
   mem.location() = loc;
-  new_expr = mem;
+  new_expr = std::move(mem);
 }

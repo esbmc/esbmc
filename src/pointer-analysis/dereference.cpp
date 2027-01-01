@@ -16,7 +16,6 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
 #include <util/message/format.h>
-#include <util/irep/migrate.h>
 #include <util/base/prefix.h>
 #include <util/symtab/pretty.h>
 #include <util/symtab/rename.h>
@@ -205,7 +204,7 @@ bool dereferencet::mentions_bound_var(const expr2tc &expr) const
   if (quantifier_bound_vars.empty() || is_nil_expr(expr))
     return false;
   if (is_symbol2t(expr))
-    return quantifier_bound_vars.count(to_symbol2t(expr).thename) != 0;
+    return quantifier_bound_vars.contains(to_symbol2t(expr).thename);
   bool found = false;
   expr->foreach_operand([this, &found](const expr2tc &e) {
     if (!found)
@@ -358,8 +357,6 @@ void dereferencet::dereference_guard_expr(
     dereference_expr(ifref.false_value, guard, mode);
     guard = std::move(old_guards);
   }
-
-  return;
 }
 
 /* \p ptr_obj's address as \p base plus its byte offset: essentially pointer
@@ -838,7 +835,8 @@ expr2tc dereferencet::dereference(
 
   for (const expr2tc &target : points_to_set)
   {
-    expr2tc new_value, pointer_guard;
+    expr2tc new_value;
+    expr2tc pointer_guard;
 
     new_value = build_reference_to(
       target,
@@ -1102,13 +1100,13 @@ bool dereferencet::dereference_type_compare(
     return true;
 
   // Check for C++ subclasses; we can cast derived up to base safely.
-  if (is_struct_type(object) && is_struct_type(dereference_type))
+  if (
+    (is_struct_type(object) && is_struct_type(dereference_type)) &&
+    (is_subclass_of(object->type, dereference_type, ns)))
+
   {
-    if (is_subclass_of(object->type, dereference_type, ns))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true;
-    }
+    object = typecast2tc(dereference_type, object);
+    return true;
   }
 
   if (is_code_type(object) && is_code_type(dereference_type))
@@ -1116,18 +1114,19 @@ bool dereferencet::dereference_type_compare(
 
   // check for struct prefixes
 
-  type2tc ot_base(object_type), dt_base(dereference_type);
+  type2tc ot_base(object_type);
+  type2tc dt_base(dereference_type);
 
   base_type(ot_base, ns);
   base_type(dt_base, ns);
 
-  if (is_struct_type(ot_base) && is_struct_type(dt_base))
+  if (
+    (is_struct_type(ot_base) && is_struct_type(dt_base)) &&
+    (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base))))
+
   {
-    if (is_struct_prefix(to_struct_type(dt_base), to_struct_type(ot_base)))
-    {
-      object = typecast2tc(dereference_type, object);
-      return true; // ok, dt is a prefix of ot
-    }
+    object = typecast2tc(dereference_type, object);
+    return true; // ok, dt is a prefix of ot
   }
 
   // really different
@@ -2020,7 +2019,7 @@ void dereferencet::construct_from_array(
     if (object_base_alignment(value) * 8 < own_bits)
       check_alignment(own_bits, offset, guard, value, whole_element);
     else if (!is_correctly_aligned && access_bits != 0)
-      check_alignment(access_bits, std::move(mod), guard, value, whole_element);
+      check_alignment(access_bits, mod, guard, value, whole_element);
   }
 
   if (!overflows_boundaries)
@@ -2573,7 +2572,8 @@ void dereferencet::construct_from_dyn_struct_offset(
   {
     uint64_t struct_bits = type_byte_size_bits(value->type, &ns).to_uint64();
     value = bitcast2tc(get_uint_type(struct_bits), value);
-    return construct_from_dyn_offset(value, offset, type);
+    construct_from_dyn_offset(value, offset, type);
+    return;
   }
 
   // For each element of the struct, look at the alignment, and produce an
@@ -3312,7 +3312,7 @@ void dereferencet::construct_struct_ref_from_dyn_offset(
   construct_struct_ref_from_dyn_offs_rec(
     value, offs, type, guard, gen_true_expr(), mode, resolved_list);
 
-  if (resolved_list.size() == 0)
+  if (resolved_list.empty())
   {
     // No legal accesses.
     value = expr2tc();
@@ -3766,7 +3766,7 @@ std::vector<expr2tc> dereferencet::extract_bytes(
   std::vector<std::pair<type2tc, expr2tc>> subtypes_sizes;
   type2tc base = object->type;
   const type2tc &bytetype = get_uint8_type();
-  while (1)
+  while (true)
   {
     if (is_array_type(base))
       base = to_array_type(base).subtype;
@@ -4279,12 +4279,6 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
    * back to the object it lives in before its alignment means anything. */
   const expr2tc &base = get_base_object(object);
 
-  /* The symbol's legacy typet, not migrate_type_back(): `#exact_alignment` and
-   * the alignment of an object do not survive migration. */
-  const symbolt *sym =
-    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
-  const typet type = sym ? sym->get_type() : migrate_type_back(base->type);
-
   expr2tc size;
   try
   {
@@ -4297,7 +4291,10 @@ BigInt dereferencet::object_base_alignment(const expr2tc &object) const
     size = gen_ulong(0x10000);
   }
 
-  return ::object_base_alignment(type, size, ns);
+  const symbolt *sym =
+    is_symbol2t(base) ? ns.lookup(to_symbol2t(base).thename) : nullptr;
+  return sym ? ::object_base_alignment(*sym, size, ns)
+             : ::object_base_alignment(base->type, size, ns);
 }
 
 void dereferencet::check_alignment(
@@ -4317,11 +4314,11 @@ void dereferencet::check_alignment(
   if (minwidth % 8 != 0)
     return;
 
-  if (is_constant_int2t(offset_bits))
-  {
-    if (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0)
-      return;
-  }
+  if (
+    (is_constant_int2t(offset_bits)) &&
+    (to_constant_int2t(offset_bits).value.to_uint64() % 8 != 0))
+
+    return;
 
   // Perform conversion to bytes here
   minwidth = access_alignment(minwidth / 8);
@@ -4392,7 +4389,7 @@ unsigned int dereferencet::compute_num_bytes_to_extract(
     // Again, adding 7 here to make sure that we do not "cut off"
     // any bits from the last byte.
     num_bytes =
-      (bits_in_first_byte + num_bits + 7) / 8 - (bits_in_first_byte / 8);
+      ((bits_in_first_byte + num_bits + 7) / 8) - (bits_in_first_byte / 8);
   }
   return num_bytes;
 }

@@ -220,7 +220,8 @@ void goto_symext::for_each_path_condition(
 {
   // The newest conjuncts bound a loop's index, and a scan of the whole guard
   // per use would be quadratic.
-  constexpr size_t max_scanned = 32, max_expanded = 256;
+  constexpr size_t max_scanned = 32;
+  constexpr size_t max_expanded = 256;
   const guard_seq &conjuncts = cur_state->guard.guard_list;
   const size_t end = conjuncts.size();
   const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
@@ -430,7 +431,7 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   const not2t *old_not = try_to_not2t(old_guard);
   if (
-    options.get_option("witness-output-yaml") != "" && forward &&
+    !options.get_option("witness-output-yaml").empty() && forward &&
     !is_constant(old_guard) && !(old_not && is_constant(old_not->value)))
   {
     // Make cond=true mean that the branch body was reached. This holds for
@@ -523,7 +524,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     }
   }
 
-  goto_programt::const_targett new_state_pc, state_pc;
+  goto_programt::const_targett new_state_pc;
+  goto_programt::const_targett state_pc;
 
   if (forward)
   {
@@ -937,7 +939,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   expr2tc negated_cond = guard;
   make_not(negated_cond);
 
-  auto assume_loop_exit = [&]() {
+  auto assume_loop_exit = [&] {
     expr2tc guarded_expr = negated_cond;
     cur_state->guard.guard_expr(guarded_expr);
     target->assumption(
@@ -977,7 +979,7 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
     {
       std::ostringstream oss;
       oss << "loop " << loop_number << " at " << cur_state->source.pc->location;
-      std::lock_guard<std::mutex> lk(goto_functionst::truncated_loops_mutex);
+      std::scoped_lock lk(goto_functionst::truncated_loops_mutex);
       goto_functionst::truncated_loops.insert(oss.str());
     }
   }
@@ -989,16 +991,16 @@ BigInt goto_symext::loop_unwind_bound(unsigned id)
 {
   BigInt bound = max_unwind;
 
-  if (loop_id_to_func_index.count(id) != 0)
+  if (loop_id_to_func_index.contains(id))
   {
     const auto &[func_name, loop_index] = loop_id_to_func_index[id];
     auto unwind_key = std::make_pair(func_name, loop_index);
-    if (unwind_func_set.count(unwind_key) != 0)
+    if (unwind_func_set.contains(unwind_key))
       bound = unwind_func_set[unwind_key];
   }
 
   // A loop's own bound overrides that of its function.
-  if (unwind_set.count(id) != 0)
+  if (unwind_set.contains(id))
     bound = unwind_set[id];
 
   return bound;

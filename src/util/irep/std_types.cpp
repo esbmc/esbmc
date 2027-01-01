@@ -11,14 +11,14 @@ unsigned bv_typet::get_width() const
 unsigned fixedbv_typet::get_integer_bits() const
 {
   const std::string &integer_bits = get("integer_bits").as_string();
-  assert(integer_bits != "");
+  assert(!integer_bits.empty());
   return atoi(integer_bits.c_str());
 }
 
 unsigned floatbv_typet::get_f() const
 {
   const std::string &f = get_string("f");
-  assert(f != "");
+  assert(!f.empty());
   return atoi(f.c_str());
 }
 

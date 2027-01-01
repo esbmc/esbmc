@@ -277,7 +277,8 @@ TEST_CASE("a thread never reads its own later write", "[po]")
   add_event(eq, 1, symex_targett::SHARED_WRITE, x(2));
   memory_model_sct().run(eq.SSA_steps);
 
-  bool own = false, other = false;
+  bool own = false;
+  bool other = false;
   for (const auto &step : eq.SSA_steps)
   {
     own |= mentions(step.cond, rf(1, 0));
@@ -1480,7 +1481,8 @@ TEST_CASE("a join on a thread that ends returns", "[po]")
 
   for (const auto &s : eq.SSA_steps)
   {
-    expr2tc guard = s.guard, cond = s.cond;
+    expr2tc guard = s.guard;
+    expr2tc cond = s.cond;
     simplify(guard);
     simplify(cond);
     if (s.type == symex_targett::SHARED_READ)
@@ -1689,7 +1691,8 @@ TEST_CASE("accesses to elements race only at the same index", "[po]")
     eq, a, index2tc(get_int32_type(), a, i), index2tc(get_int32_type(), a, j));
   REQUIRE(claims.size() == 1);
   const valuation adjacent = {{clock(0), tick(1)}, {clock(1), tick(2)}};
-  valuation same = adjacent, apart = adjacent;
+  valuation same = adjacent;
+  valuation apart = adjacent;
   same.emplace(i, num(1));
   same.emplace(j, constant_int2tc(get_int64_type(), BigInt(1)));
   apart.emplace(i, num(1));
@@ -1754,8 +1757,10 @@ TEST_CASE("a read of an element compares only that element", "[po]")
     symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 1);
   const expr2tc a4 =
     symbol2tc(arr, "c:@a", symbol2t::renaming_level::level2_global, 0, 4);
-  const expr2tc one = gen_ulong(1), two = gen_ulong(2);
-  bool compares_one = false, compares_two = false;
+  const expr2tc one = gen_ulong(1);
+  const expr2tc two = gen_ulong(2);
+  bool compares_one = false;
+  bool compares_two = false;
   for (const expr2tc &c : part_read_conditions(gen_ulong(0)))
   {
     compares_one |= mentions(

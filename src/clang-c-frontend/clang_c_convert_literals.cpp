@@ -194,7 +194,7 @@ bool clang_c_convertert::convert_float_literal(
       unsigned fraction_bits;
       const std::string &integer_bits = type.integer_bits().as_string();
 
-      if (integer_bits == "")
+      if (integer_bits.empty())
         fraction_bits = width / 2;
       else
         fraction_bits = width - atoi(integer_bits.c_str());

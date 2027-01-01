@@ -220,7 +220,10 @@ private:
       else if (is_symbol2t(object))
         return;
       else
-        return visit(object, {});
+      {
+        visit(object, {});
+        return;
+      }
     }
   }
 
@@ -229,7 +232,10 @@ private:
     visit(expr.index, {});
     const std::optional<uint64_t> index = model_position(expr.index);
     if (!index || !is_array_type(expr.source_value))
-      return visit(expr.source_value, {});
+    {
+      visit(expr.source_value, {});
+      return;
+    }
     path.push_back({selectort::element, *index});
     visit(expr.source_value, std::move(path));
   }
@@ -238,7 +244,10 @@ private:
   {
     // The members of a union share their bytes.
     if (!is_struct_type(expr.source_value))
-      return visit(expr.source_value, {});
+    {
+      visit(expr.source_value, {});
+      return;
+    }
     path.push_back(member_selector(expr.source_value->type, expr.member));
     visit(expr.source_value, std::move(path));
   }
@@ -254,10 +263,14 @@ private:
     if (!updated || path.empty())
     {
       visit(source, {});
-      return visit(value, {});
+      visit(value, {});
+      return;
     }
     if (!(path.back() == *updated))
-      return visit(source, std::move(path));
+    {
+      visit(source, std::move(path));
+      return;
+    }
     path.pop_back();
     visit(value, std::move(path));
   }
@@ -275,8 +288,11 @@ private:
         updated = {selectort::element, *index};
     }
     if (!path.empty() || !is_struct_type(expr.type))
-      return visit_update(
+    {
+      visit_update(
         expr.source_value, updated, expr.update_value, std::move(path));
+      return;
+    }
     // Member by member, so that an overwritten one is not read.
     for (size_t i = 0; i < to_struct_type(expr.type).members.size(); ++i)
       visit_update(
@@ -313,7 +329,10 @@ private:
       updated =
         model_byte(expr.source_value, expr.source_offset, expr.big_endian);
     if (!updated || !path.empty())
-      return visit_update(expr.source_value, updated, expr.update_value, path);
+    {
+      visit_update(expr.source_value, updated, expr.update_value, path);
+      return;
+    }
     // Byte by byte, so that an overwritten one is not read.
     for (unsigned i = 0; i < scalar_bytes(expr.type); ++i)
       visit_update(
@@ -363,27 +382,54 @@ private:
     switch (expr->expr_id)
     {
     case expr2t::symbol_id:
-      return visit_symbol(expr, path);
+    {
+      visit_symbol(expr, path);
+      return;
+    }
     case expr2t::address_of_id:
-      return visit_address(to_address_of2t(expr).ptr_obj);
+    {
+      visit_address(to_address_of2t(expr).ptr_obj);
+      return;
+    }
     case expr2t::index_id:
-      return visit_index(to_index2t(expr), std::move(path));
+    {
+      visit_index(to_index2t(expr), std::move(path));
+      return;
+    }
     case expr2t::member_id:
-      return visit_member(to_member2t(expr), std::move(path));
+    {
+      visit_member(to_member2t(expr), std::move(path));
+      return;
+    }
     case expr2t::with_id:
-      return visit_with(to_with2t(expr), std::move(path));
+    {
+      visit_with(to_with2t(expr), std::move(path));
+      return;
+    }
     case expr2t::if_id:
-      return visit_if(to_if2t(expr), path);
+    {
+      visit_if(to_if2t(expr), path);
+      return;
+    }
     case expr2t::byte_extract_id:
-      return visit_byte_extract(to_byte_extract2t(expr));
+    {
+      visit_byte_extract(to_byte_extract2t(expr));
+      return;
+    }
     case expr2t::byte_update_id:
-      return visit_byte_update(to_byte_update2t(expr), path);
+    {
+      visit_byte_update(to_byte_update2t(expr), path);
+      return;
+    }
     default:
       break;
     }
     const expr2tc operand = selected_operand(expr, path);
     if (!operand)
-      return visit_operands(expr);
+    {
+      visit_operands(expr);
+      return;
+    }
     path.pop_back();
     visit(operand, std::move(path));
   }

@@ -189,7 +189,7 @@ public:
   /// no mention of `__all__`, which could narrow what the import binds.
   bool star_import_binds(const std::string &name) const
   {
-    return !mentions_dunder_all_ && name.rfind('_', 0) != 0;
+    return !mentions_dunder_all_ && !name.starts_with('_');
   }
 
 private:

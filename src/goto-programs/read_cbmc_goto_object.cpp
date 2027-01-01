@@ -545,7 +545,7 @@ bool read_cbmc_goto_object(
     goto_functiont &f = goto_functions.function_map.at(fname);
     convert(named.second, f.body);
     add_loop_invariants(named.second, f.body);
-    f.body_available = f.body.instructions.size() > 0;
+    f.body_available = !f.body.instructions.empty();
   }
 
   return false;

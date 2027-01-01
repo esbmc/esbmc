@@ -128,11 +128,11 @@ public:
       return "";
 
     const std::string id = sub.identifier().as_string();
-    if (id.compare(0, prefix.size(), prefix) != 0)
+    if (!id.starts_with(prefix))
       return "";
 
     const std::string cname = id.substr(prefix.size());
-    return linearizedBaseList.count(cname) ? cname : "";
+    return linearizedBaseList.contains(cname) ? cname : "";
   }
   bool has_sol_contract(const typet &t) const
   {
@@ -178,7 +178,7 @@ public:
   }
   bool get_sol_state_var(const irep_idt &symbol_id) const
   {
-    return sol_state_vars.count(symbol_id) != 0;
+    return sol_state_vars.contains(symbol_id);
   }
 
   // json nodes that always empty
@@ -309,14 +309,13 @@ protected:
     const std::string &debug_modulename,
     const locationt &location_begin,
     code_typet &type);
-  bool get_unbound_funccall(
-    const std::string contractName,
-    code_function_callt &call);
+  bool
+  get_unbound_funccall(std::string contractName, code_function_callt &call);
   void get_static_contract_instance_name(
-    const std::string c_name,
+    std::string c_name,
     std::string &name,
     std::string &id);
-  void add_static_contract_instance(const std::string c_name);
+  void add_static_contract_instance(std::string c_name);
   void
   get_static_contract_instance_ref(const std::string &c_name, exprt &new_expr);
   exprt get_dispatch_guard(
@@ -324,30 +323,30 @@ protected:
     const std::string &cname,
     const exprt &static_ins);
   void get_inherit_static_contract_instance_name(
-    const std::string bs_c_name,
-    const std::string c_name,
+    std::string bs_c_name,
+    std::string c_name,
     std::string &name,
     std::string &id);
   void get_inherit_static_contract_instance(
-    const std::string bs_c_name,
-    const std::string c_name,
+    std::string bs_c_name,
+    std::string c_name,
     const nlohmann::json &args_list,
     symbolt &sym);
-  void get_inherit_ctor_definition(const std::string c_name, exprt &new_expr);
+  void get_inherit_ctor_definition(std::string c_name, exprt &new_expr);
   void get_inherit_ctor_definition_name(
-    const std::string c_name,
+    std::string c_name,
     std::string &name,
     std::string &id);
   void get_contract_mutex_name(
-    const std::string c_name,
+    std::string c_name,
     std::string &name,
     std::string &id);
   void get_contract_mutex_expr(
-    const std::string c_name,
+    std::string c_name,
     const exprt &this_expr,
     exprt &expr);
   bool get_high_level_call_wrapper(
-    const std::string c_name,
+    std::string c_name,
     const exprt &this_expr,
     exprt &front_block,
     exprt &back_block);
@@ -382,21 +381,21 @@ protected:
   bool add_implicit_constructor(const std::string &contract_name);
   bool get_implicit_ctor_ref(
     const std::string &contract_name,
-    const bool is_object,
+    bool is_object,
     exprt &new_expr);
   void move_to_initializer(const exprt &expr);
   bool move_initializer_to_ctor(
     const nlohmann::json *based_contracts,
     const nlohmann::json &current_contract,
-    const std::string contract_name);
+    std::string contract_name);
   bool move_initializer_to_ctor(
     const nlohmann::json *based_contracts,
     const nlohmann::json &current_contract,
-    const std::string contract_name,
+    std::string contract_name,
     bool is_aux_ctor);
   bool move_inheritance_to_ctor(
     const nlohmann::json *based_contracts,
-    const std::string contract_name,
+    std::string contract_name,
     std::string ctor_id,
     symbolt &sym);
   void move_to_front_block(const exprt &expr);
@@ -507,10 +506,10 @@ protected:
   bool get_cast_expr(
     const nlohmann::json &cast_expr,
     exprt &new_expr,
-    const nlohmann::json literal_type = nullptr);
+    nlohmann::json literal_type = nullptr);
   bool get_var_decl_ref(
     const nlohmann::json &decl,
-    const bool is_this_ptr,
+    bool is_this_ptr,
     exprt &new_expr);
   void get_symbol_decl_ref(
     const std::string &sym_name,
@@ -520,7 +519,7 @@ protected:
   bool get_func_decl_ref(const nlohmann::json &decl, exprt &new_expr);
   bool get_func_decl_this_ref(const nlohmann::json &decl, exprt &new_expr);
   bool get_func_decl_this_ref(
-    const std::string contract_name,
+    std::string contract_name,
     const std::string &func_id,
     exprt &new_expr);
   bool get_ctor_decl_this_ref(const nlohmann::json &caller, exprt &this_object);
@@ -582,12 +581,12 @@ protected:
     side_effect_expr_function_callt &call);
   bool get_new_object_ctor_call(
     const nlohmann::json &ast_node,
-    const bool is_object,
+    bool is_object,
     exprt &new_expr);
   bool get_new_object_ctor_call(
     const std::string &contract_name,
-    const nlohmann::json param_list,
-    const bool is_object,
+    nlohmann::json param_list,
+    bool is_object,
     exprt &new_expr);
   void get_current_contract_name(
     const nlohmann::json &ast_node,
@@ -649,7 +648,7 @@ protected:
     std::string &id);
   bool get_tuple_function_ref(const nlohmann::json &ast_node, exprt &new_expr);
   bool get_tuple_member_call(
-    const irep_idt instance_id,
+    irep_idt instance_id,
     const exprt &comp,
     exprt &new_expr);
   bool construct_tuple_assigments(
@@ -844,33 +843,30 @@ protected:
   bool get_ctor_call_id(const std::string &contract_name, std::string &ctor_id);
   std::string get_explicit_ctor_call_id(const std::string &contract_name);
   std::string get_implict_ctor_call_id(const std::string &contract_name);
-  bool get_sol_builtin_ref(const nlohmann::json expr, exprt &new_expr);
+  bool get_sol_builtin_ref(nlohmann::json expr, exprt &new_expr);
   void get_temporary_object(exprt &call, exprt &new_expr);
   bool get_unbound_function(const std::string &c_name, symbolt &sym);
   bool get_unbound_expr(
-    const nlohmann::json expr,
+    nlohmann::json expr,
     const std::string &cname,
     exprt &new_expr);
   void convert_unboundcall_nondet(
     exprt &new_expr,
-    const typet common_type,
+    typet common_type,
     const locationt &l);
-  bool add_auxiliary_members(
-    const nlohmann::json &json,
-    const std::string contract_name);
+  bool
+  add_auxiliary_members(const nlohmann::json &json, std::string contract_name);
   void get_builtin_symbol(
-    const std::string name,
-    const std::string id,
-    const typet t,
+    std::string name,
+    std::string id,
+    typet t,
     const locationt &l,
     const exprt &val,
-    const std::string c_name);
+    std::string c_name);
+  void
+  move_builtin_to_contract(std::string cname, const exprt &sym, bool is_method);
   void move_builtin_to_contract(
-    const std::string cname,
-    const exprt &sym,
-    bool is_method);
-  void move_builtin_to_contract(
-    const std::string cname,
+    std::string cname,
     const exprt &sym,
     const std::string &access,
     bool is_method);
@@ -900,14 +896,14 @@ protected:
     const exprt &base,
     const exprt &member,
     const exprt &_mem_call,
-    const bool is_func_call,
+    bool is_func_call,
     exprt &new_expr);
   bool get_high_level_member_access(
     const nlohmann::json &expr,
     const exprt &base,
     const exprt &member,
     const exprt &_mem_call,
-    const bool is_func_call,
+    bool is_func_call,
     exprt &new_expr);
   bool get_bound_low_level_call(
     const nlohmann::json &expr,
@@ -918,13 +914,12 @@ protected:
   bool get_low_level_member_accsss(
     const nlohmann::json &expr,
     const nlohmann::json &options,
-    const std::string mem_name,
+    std::string mem_name,
     const exprt &base,
     const exprt &arg,
     exprt &new_expr);
   bool has_callable_func(const std::string &cname);
-  bool
-  has_target_function(const std::string &cname, const std::string func_name);
+  bool has_target_function(const std::string &cname, std::string func_name);
   func_sig
   get_target_function(const std::string &cname, const std::string &func_name);
   bool get_call_definition(const std::string &cname, exprt &new_expr);
@@ -1041,8 +1036,7 @@ protected:
     exprt &src_expr,
     const exprt &dest_expr,
     const nlohmann::json &expr);
-  bool
-  convert_hex_literal(std::string the_value, exprt &dest, const int n = 256);
+  bool convert_hex_literal(std::string the_value, exprt &dest, int n = 256);
   // check if it's a bytes type
   bool is_byte_type(const typet &t);
   bool is_bytes_type(const typet &t);
@@ -1192,10 +1186,10 @@ protected:
   {
     if (passes_mappings)
       return true;
-    if (!newContractSet.count(contract_name))
+    if (!newContractSet.contains(contract_name))
       return false;
     if (
-      !is_bound && tgt_cnt_set.count(contract_name) > 0 &&
+      !is_bound && tgt_cnt_set.contains(contract_name) &&
       tgt_cnt_set.size() == 1)
       return false;
     return true;

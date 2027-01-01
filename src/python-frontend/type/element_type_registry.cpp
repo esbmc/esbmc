@@ -81,7 +81,7 @@ void element_type_registry::insert(
 
 bool element_type_registry::is_mixed(const std::string &id) const
 {
-  return mixed_.count(id) != 0;
+  return mixed_.contains(id);
 }
 
 void element_type_registry::mark_mixed(const std::string &id)
@@ -309,7 +309,7 @@ void element_type_registry::append_from(
   if (slot == type_slot::elements && is_mixed(from))
     mixed_.insert(to);
   entries &target = map_for(slot)[to];
-  target.reserve(target.size() + copied.size() * times);
+  target.reserve(target.size() + (copied.size() * times));
   for (size_t i = 0; i < times; ++i)
     target.insert(target.end(), copied.begin(), copied.end());
 }
@@ -426,7 +426,8 @@ bool element_type_registry::has_mixed_numeric(
   if (!e)
     return false;
 
-  bool has_int = false, has_float = false;
+  bool has_int = false;
+  bool has_float = false;
   for (const entry &elem : *e)
   {
     if (is_float_type(elem.second))
@@ -483,12 +484,14 @@ bool element_type_registry::same_element_types(
     {
       if (x == y)
         continue;
-      const entries *ex = find(x, slot), *ey = find(y, slot);
+      const entries *ex = find(x, slot);
+      const entries *ey = find(y, slot);
       if (!ex || !ey || ex->size() != ey->size())
         return false;
       for (size_t i = 0; i < ex->size(); ++i)
       {
-        const entry &l = (*ex)[i], &r = (*ey)[i];
+        const entry &l = (*ex)[i];
+        const entry &r = (*ey)[i];
         if (l.second != r.second)
           return false;
         const bool l_rec = !l.first.empty() && find(l.first, slot);

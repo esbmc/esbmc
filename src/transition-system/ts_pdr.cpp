@@ -39,6 +39,7 @@ ts_pdrt::ts_pdrt(
   act_trans = symbol2tc(get_bool_type(), "ts$act$trans");
   ts_step_renamert at(ts, 0);
   std::vector<expr2tc> violated;
+  violated.reserve(ts.bad.size());
   for (const auto &p : ts.bad)
     violated.push_back(at(p.violated));
   bad_expr = violated.empty() ? gen_false_expr() : disjunction(violated);
@@ -58,7 +59,7 @@ void collect_shared(
     return;
   if (is_symbol2t(e))
   {
-    if (!ts.get_step_local().count(e))
+    if (!ts.get_step_local().contains(e))
       out.emplace(to_symbol2t(e).get_symbol_name(), e);
     return;
   }
@@ -228,7 +229,7 @@ ts_pdrt::cubet ts_pdrt::model_cube()
     if (is_nil_expr(v))
       throw std::runtime_error("state value missing from the model");
     if (is_constant_bool2t(v))
-      values.push_back(to_constant_bool2t(v).value ? 1 : 0);
+      values.emplace_back(to_constant_bool2t(v).value ? 1 : 0);
     else if (is_constant_int2t(v))
       values.push_back(to_constant_int2t(v).value);
     else
@@ -452,7 +453,8 @@ bool ts_pdrt::check_invariant(unsigned from_level)
   if (!fresh.build_bits())
     return false;
   fresh.assume_prefix();
-  std::vector<expr2tc> cur, next;
+  std::vector<expr2tc> cur;
+  std::vector<expr2tc> next;
   for (const cubet &c : cubes)
   {
     cur.push_back(not2tc(fresh.cube_expr(c, false)));
@@ -463,7 +465,8 @@ bool ts_pdrt::check_invariant(unsigned from_level)
     cur.push_back(l);
     next.push_back(to_next(l));
   }
-  expr2tc inv = conjunction(cur), inv_next = conjunction(next);
+  expr2tc inv = conjunction(cur);
+  expr2tc inv_next = conjunction(next);
 
   const bool initiation =
     fresh.solve({fresh.act_init, fresh.act_inv, not2tc(inv)}, "check") ==
@@ -658,7 +661,8 @@ ts_pdrt::resultt ts_pdrt::run(uint64_t max_frames, unsigned &cex_depth)
         symbol2tc(get_bool_type(), "ts$pdr$level$" + std::to_string(k + 1)));
       unsigned fixpoint = propagate();
 
-      std::string sizes, counts;
+      std::string sizes;
+      std::string counts;
       for (unsigned i = 1; i < frames.size(); i++)
         sizes += " " + std::to_string(frames[i].size());
       for (const auto &[kind, stat] : query_stats)

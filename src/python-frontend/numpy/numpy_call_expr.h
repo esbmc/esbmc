@@ -84,7 +84,7 @@ public:
     const nlohmann::json &call,
     python_converter &converter);
 
-  ~numpy_call_expr();
+  ~numpy_call_expr() override;
 
   exprt get() override;
 

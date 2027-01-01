@@ -63,7 +63,6 @@ public:
 
   // Types
 
-public:
   /** Record of a dynamically allocated object. */
   class allocated_obj
   {
@@ -236,6 +235,17 @@ public:
    *  does, with its guard symbols replaced by what they stand for.
    */
   void record_phi_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
+
+  /** If the assignment stores one byte of a pointer that names its object into
+   *  a byte array, remember it for restore_stored_pointers. */
+  void
+  record_stored_pointer_byte(const expr2tc &renamed_lhs, const expr2tc &rhs);
+  bool substitute_stored_bytes(expr2tc &e) const;
+  using restored_mapt = std::unordered_map<const expr2t *, expr2tc>;
+  /** @p e with each concatenation that reads back all bytes of a pointer
+   *  replaced by the pointer's bits. @p restored holds the nodes visited. */
+  expr2tc
+  restore_stored_pointers(const expr2tc &e, restored_mapt &restored) const;
 
   /** Create a symex result for this run. */
   goto_symext::symex_resultt get_symex_result();
@@ -1325,7 +1335,7 @@ protected:
    */
   virtual void symex_assign(
     const expr2tc &code,
-    const bool hidden = false,
+    bool hidden = false,
     const guard2tc &guard = guard2tc());
 
   /** Give a value storage of its own, for __ESBMC_old.
@@ -1356,7 +1366,7 @@ protected:
     expr2tc &rhs,
     expr2tc full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to a symbol: rename the value, then perform the
@@ -1370,8 +1380,8 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden,
-    const bool full_rhs_after_write = false);
+    bool hidden,
+    bool full_rhs_after_write = false);
 
   /**
    *  Assign to a constant structure, one field at a time.
@@ -1386,7 +1396,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** Give every local of @p goto_function, and each field of a split one, a
    *  fresh L1 instance in @p frame. */
@@ -1426,7 +1436,7 @@ protected:
     const expr2tc &original_lhs,
     expr2tc &rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** The scalar field symbols of the split struct @p lhs, each with the
    *  member of @p rhs it takes. */
@@ -1443,7 +1453,7 @@ protected:
     const expr2tc &full_lhs,
     expr2tc &rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to an array literal, one element at a time.
@@ -1456,7 +1466,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** Assign to a constant union, through its active member. */
   void symex_assign_union(
@@ -1465,7 +1475,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to an extract expression, by reading, modifying and writing back
@@ -1479,7 +1489,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** Assign to a typecast or bitcast, by moving the cast from the lhs to the
    *  rhs. */
@@ -1489,7 +1499,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to an array element: a[i] = e becomes a = a WITH [i := e].
@@ -1500,7 +1510,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to a struct member: s.m = e becomes s = s WITH [m := e].
@@ -1511,7 +1521,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to an "if", as one assignment to each arm, guarded by the condition
@@ -1523,7 +1533,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to an "if" whose arms write members of one struct \p base as a
@@ -1538,7 +1548,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** A store to a member of the struct symex_assign_member_arms is merging,
    *  recorded by symex_assign_member instead of assigned. \p path names the
@@ -1607,7 +1617,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** Record the store of \p rhs to \p lhs under \p guard if \p lhs is reached
    *  from the struct being merged through struct members only; otherwise
@@ -1638,7 +1648,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign through a 'concat' operation. These are generated when we fail to
@@ -1657,7 +1667,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /**
    *  Assign to a struct bitfield that is read by shifting and masking an
@@ -1669,7 +1679,7 @@ protected:
     expr2tc &rhs,
     expr2tc &full_rhs,
     guard2tc &guard,
-    const bool hidden);
+    bool hidden);
 
   /** Symbolic implementation of malloc. */
   expr2tc symex_malloc(
@@ -1688,7 +1698,7 @@ protected:
     const guard2tc &guard);
   /** Shared implementation of alloca and malloc. */
   expr2tc symex_mem(
-    const bool is_malloc,
+    bool is_malloc,
     const expr2tc &lhs,
     const sideeffect2t &code,
     const guard2tc &guard);
@@ -1995,6 +2005,14 @@ protected:
    *  away the originals' assignments and degrades counterexamples.
    */
   persistent_map<irep_idt, expr2tc, irep_id_hash> copy_definitions;
+  /**
+   *  The index and the pointer byte that an L2 generation of a byte array
+   *  stored. A read of it names the generation and the index, so the pointer
+   *  is found there. Carried in the array's value instead, the bytes would
+   *  reach the formula, which is slow to solve where paths merge.
+   */
+  persistent_map<irep_idt, std::pair<expr2tc, expr2tc>, irep_id_hash>
+    stored_pointer_bytes;
   /**
    *  prefix_index's result per and-chain node of a path guard. A node is
    *  the cached base of one guard prefix, and a guard grows by appending
@@ -2304,9 +2322,9 @@ namespace goto_symex_utils
 expr2tc gen_byte_memcpy(
   const expr2tc &src,
   const expr2tc &dst,
-  const size_t num_of_bytes,
-  const size_t src_offset,
-  const size_t dst_offset);
+  size_t num_of_bytes,
+  size_t src_offset,
+  size_t dst_offset);
 
 /**
  * Whether `name` is the goto-program return-value temp for an `alloca` /

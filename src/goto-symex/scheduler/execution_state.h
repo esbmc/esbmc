@@ -82,7 +82,6 @@ public:
     std::optional<parked_patht> parked;
   };
 
-public:
   /**
    *  Sets up a single thread, with a function call to the "main" function just
    *  encoded. _target and l2init may be instances of subclasses; they are
@@ -231,10 +230,8 @@ public:
    *  @param hidden Whether the assignment is hidden from the trace.
    *  @param guard A guard for the assignment.
    */
-  void symex_assign(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard) override;
+  void symex_assign(const expr2tc &code, bool hidden, const guard2tc &guard)
+    override;
 
   void symex_decl(const expr2tc &code) override;
 
@@ -447,10 +444,8 @@ public:
    *  pointer that may reach a shared global, as an update of each object
    *  written, whose old value is a fresh L2 name the memory model ties to
    *  the latest write. Returns false if \p code writes no such object. */
-  bool partial_order_update(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard);
+  bool
+  partial_order_update(const expr2tc &code, bool hidden, const guard2tc &guard);
 
   /** --partial-order: the shared globals, at L0, that an assignment to
    *  \p target updates: the array or struct it writes part of, or what the
@@ -969,7 +964,6 @@ public:
    *  @see goto_symext::analyze_args */
   void analyze_args(const expr2tc &expr) override;
 
-public:
   /** State of each thread, indexed by thread ID. The reachability_treet that
    *  owns this state is reachable via the inherited goto_symext::art1. */
   std::vector<goto_symex_statet> threads_state;
@@ -1130,9 +1124,8 @@ public:
         std::move(_target),
         context,
         options.get_bool_option("state-hashing")
-          ? std::shared_ptr<state_hashing_level2t>(
-              new state_hashing_level2t(*this))
-          : std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this)),
+          ? std::make_shared<state_hashing_level2t>(*this)
+          : std::make_shared<ex_state_level2t>(*this),
         options) {};
 
   dfs_execution_statet(const dfs_execution_statet &ref) = default;

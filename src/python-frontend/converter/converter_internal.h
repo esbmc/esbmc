@@ -314,7 +314,7 @@ literal_slice_length(const std::size_t dim, const nlohmann::json &slice)
 
   const long long span = *step > 0 ? *stop - *start : *start - *stop;
   const long long stride = *step > 0 ? *step : -*step;
-  return span <= 0 ? 0 : static_cast<std::size_t>((span - 1) / stride + 1);
+  return span <= 0 ? 0 : static_cast<std::size_t>(((span - 1) / stride) + 1);
 }
 
 } // namespace python_frontend
