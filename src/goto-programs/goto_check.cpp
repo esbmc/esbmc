@@ -1629,6 +1629,11 @@ void goto_checkt::goto_check(goto_programt &goto_program)
     goto_programt::instructiont &i = *it;
     const locationt &loc = i.location;
 
+    // goto_check_uninit_vars repeats the index of an access that gets its own
+    // claims (#14662). An ASSUME can cut the path before those are reached.
+    if (loc.property() == "uninitialised-variable" && !i.is_assume())
+      continue;
+
     new_code.clear();
     assertions.clear();
     nonzero_divisor = guarded_divisor(it, goto_program, jumps);
