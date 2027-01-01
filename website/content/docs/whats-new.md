@@ -102,6 +102,8 @@ proof that used one of these options or features, repeat it.
   reads before writing as inputs ([#14250](https://github.com/esbmc/esbmc/pull/14250)).
 - **Recursion that ends in a helper that calls `exit`** is no longer labelled
   `uncontrolled recursion` ([#14244](https://github.com/esbmc/esbmc/pull/14244)).
+- **Inline assembly in a loop**: two loops that write an output through the same
+  helper function keep the inductive step ([#14216](https://github.com/esbmc/esbmc/pull/14216)).
 - **More loops end without `--unwind`**, because ESBMC evaluates bit operations
   on constants wider than 64 bits ([#14166](https://github.com/esbmc/esbmc/pull/14166)), the bits of a constant float
   ([#14167](https://github.com/esbmc/esbmc/pull/14167)), and the low bits of an address of known alignment ([#13828](https://github.com/esbmc/esbmc/pull/13828)).
