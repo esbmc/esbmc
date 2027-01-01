@@ -13,7 +13,7 @@ scalars and on nested arrays, `array::from_fn`, `map`, `each_ref`, `each_mut`, `
 mutable references, slices borrowed from arrays (indexing, `.len()`, slice
 and subslice patterns, range slicing, iteration (also over zero-sized elements) with `iter`, `iter_mut` and
 core's iterator adaptors, `sort`, `sort_by`, `sort_by_key` and their `_unstable`
-forms, `sort_by_cached_key`, the stable ones on at most 20 elements unless they are scalars; `concat` and `join` of strings, slices, arrays and `Vec`s; `repeat`; `rotate_left` and `rotate_right`), `char` classes (`is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_lowercase`, `is_uppercase`, `is_whitespace`, also as `str` patterns), string slices (`&str` literals, `len`, `as_bytes`,
+forms, the stable ones on at most 20 elements unless they are scalars; `sort_by_cached_key`; `concat` and `join` of strings, slices, arrays and `Vec`s; `repeat`; `rotate_left` and `rotate_right`), `char` classes (`is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_lowercase`, `is_uppercase`, `is_whitespace`, also as `str` patterns), string slices (`&str` literals, `len`, `as_bytes`,
 `bytes`, `chars`, range slicing, `char::encode_utf8`, `split` and `match_indices` with a `char` or `&str` pattern, `find`, `rfind`, `contains`, `replace`, `replacen`, `repeat`, `to_ascii_uppercase`, `to_ascii_lowercase`), `CStr` built from byte slices (`from_bytes_with_nul`, `from_bytes_until_nul`, and its safe methods), thin raw pointer comparisons by address
 (`==` and `!=` also between different live objects, `ptr::eq`, `Rc::ptr_eq`), constant
 references (to scalars, aggregates and slices), tuple, struct, enum and array
