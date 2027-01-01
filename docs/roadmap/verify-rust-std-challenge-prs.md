@@ -5561,3 +5561,8 @@ challenges' crates were not compared, and CBMC was not run on the crates again.
 **What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
 
 Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Challenges 17, 23, 24 and 25: `Vec`, slices and `VecDeque` of any length (PR vrs/realloc-any-length)
+
+Status: in progress (this PR). The crates of these challenges have 3 elements, and the challenges ask for any length. A `realloc` of a symbolic size copies only the
+first 128 elements and leaves the others nondeterministic, which a `Vec` of any length meets each time it grows. Measurements pending.
