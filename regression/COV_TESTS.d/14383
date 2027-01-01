@@ -1,2 +1,4 @@
 regression/python/github_14383
 regression/python/github_14383_fail
+regression/python/kwargs_tuple_default
+regression/python/kwargs_tuple_default_fail

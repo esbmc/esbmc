@@ -50,6 +50,19 @@ def kwargs_get_defaults(nodes, kwarg):
     return defaults if reads == 0 else None
 
 
+def _tuple_type(default):
+    """The annotation of a parameter with the default `default` if that is a tuple, else None: no
+    call need pass a tuple that would tell its type."""
+    if not isinstance(default, ast.Tuple):
+        return None
+    types = [
+        _tuple_type(e) or ast.Name(id=type(e.value).__name__, ctx=ast.Load()) for e in default.elts
+    ]
+    return ast.Subscript(value=ast.Name(id="tuple", ctx=ast.Load()),
+                         slice=ast.Tuple(elts=types, ctx=ast.Load()),
+                         ctx=ast.Load())
+
+
 def read_kwargs_gets_as_parameters(init, defaults):
     """Replace `init`'s **kwargs by a parameter per key of `defaults`, with
     that default, and each `kwargs.get("key", ...)` by a read of it."""
@@ -65,7 +78,7 @@ def read_kwargs_gets_as_parameters(init, defaults):
             return self.generic_visit(node)
 
     init.body = [_ReadParameter().visit(stmt) for stmt in init.body]
-    args.args += [ast.arg(arg=key) for key in defaults]
+    args.args += [ast.arg(arg=key, annotation=_tuple_type(d)) for key, d in defaults.items()]
     args.defaults += list(defaults.values())
     args.kwarg = None
     ast.fix_missing_locations(init)
