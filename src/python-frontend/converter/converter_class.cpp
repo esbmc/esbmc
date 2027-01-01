@@ -236,23 +236,8 @@ typet python_converter::shared_tuple_struct(
   const nlohmann::json &method,
   const std::unordered_map<std::string, nlohmann::json> &param_annotations)
 {
-  const auto values = assigned_values(value, method);
-  // `self.pos = pos` with `pos: tuple[int, int]`, as the annotator also
-  // writes from the call sites, and never rebound: the parameter's shape.
-  const auto param = value.is_object()
-                       ? param_annotations.find(value.value("id", ""))
-                       : param_annotations.end();
-  if (values.front() == &value && param != param_annotations.end())
-  {
-    const typet type = get_type_from_annotation(param->second, value);
-    return tuple_handler_->is_tuple_type(type) ? type : empty_typet();
-  }
-  const typet shape =
-    infer_tuple_struct_from_value(*values.front(), param_annotations);
-  for (auto it = std::next(values.begin()); it != values.end(); ++it)
-    if (infer_tuple_struct_from_value(**it, param_annotations) != shape)
-      return empty_typet();
-  return shape;
+  return common_tuple_shape(
+    assigned_values(value, method), method, param_annotations);
 }
 
 // Whether gen_ctor builds this class's constructor, which seeds each class
@@ -1439,17 +1424,22 @@ void python_converter::add_none_flag_component(
 }
 
 /// The type of `self.<attr_name>`, annotated `Any` by @p stmt: the instance
-/// itself for `self.attr = self` (#8927), else the class every use agrees on,
-/// else Any.
+/// itself for `self.attr = self` (#8927), the struct of a tuple, else the class
+/// every use agrees on, else Any.
 typet python_converter::any_attribute_type(
   const nlohmann::json &stmt,
-  const std::string &attr_name)
+  const std::string &attr_name,
+  const nlohmann::json &method,
+  const param_annotationst &param_annotations)
 {
   const nlohmann::json &value = stmt.value("value", nlohmann::json());
   if (
     value.is_object() && value.value("_type", "") == "Name" &&
     value.value("id", "") == "self")
     return gen_pointer_type(type_handler_.get_typet(current_class_name_));
+  const typet shape = shared_tuple_struct(value, method, param_annotations);
+  if (tuple_handler_->is_tuple_type(shape))
+    return shape;
   typet from_usage = infer_attr_type_from_usage(current_class_name_, attr_name);
   return (from_usage.id().as_string().empty() || from_usage.is_nil())
            ? type_handler_.get_typet(std::string("Any"))
@@ -1882,7 +1872,7 @@ void python_converter::get_attributes_from_self(
           stmt.value("value", nlohmann::json()),
           func_node,
           clazz,
-          any_attribute_type(stmt, attr_name));
+          any_attribute_type(stmt, attr_name, func_node, param_annotations));
       }
       else
       {
@@ -1940,7 +1930,10 @@ void python_converter::get_attributes_from_self(
         stmt["value"],
         param_annotations,
         unannotated_attribute_type(
-          stmt["value"], func_node, clazz, any_type()));
+          stmt["value"],
+          func_node,
+          clazz,
+          stored_tuple_type(stmt["value"], func_node, param_annotations)));
       const std::string &attr_name = stmt["targets"][0]["attr"];
 
       push_attr_component(attr_name, type);
