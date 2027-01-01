@@ -55,7 +55,7 @@ covers only executions within the bound.
 | `--k-path-coverage[=N]` | Instrument k-path coverage with prefix length `N` (see [Coverage](/docs/coverage#k-path-coverage)). Use with `--generate-pytest-testcase` for higher-coverage test discovery. |
 | `--k-path-witness-depth=D` | Cap post-simplification guard depth for k-path witnesses (default 8). |
 | `--k-path-max-goals=M` | Per-function goal cap for k-path coverage (default 10000). |
-| `--confirm-violations` | Run the program in Python on the inputs of the counterexample, and report `VERIFICATION FAILED` only if the violation happens there too (see [Confirming violations in Python](#confirming-violations-in-python)) |
+| `--check-false-alarms` | Run the program in Python on the inputs of the counterexample, and report `VERIFICATION FAILED` only if the violation happens there too (see [Checking for false alarms](#checking-for-false-alarms)) |
 | `--generate-pytest-testcase` | Generate pytest test cases from counterexamples (see [Pytest Test Generation](/docs/python/pytest-testgen)) |
 | `--python <path>` | Python interpreter binary to use (searched in `$PATH`; by default the first of `python3` and `python` found there). It must be Python 3 — ESBMC errors out on a Python 2 interpreter. |
 | `--no-python-typed-lists` | Keep every list in one untyped cell per element. By default (`--python-typed-lists`), a list whose every element is an `int` is stored in an `int64` array ([#10611](https://github.com/esbmc/esbmc/pull/10611)) |
@@ -208,10 +208,10 @@ not mean the property fails.
 
 ---
 
-## Confirming violations in Python
+## Checking for false alarms
 
 ESBMC checks a model of the program, and the model can differ from Python: an
-`int` wraps around at 64 bits, for example. `--confirm-violations` runs the
+`int` wraps around at 64 bits, for example. `--check-false-alarms` runs the
 program in Python on the inputs of the counterexample before ESBMC reports it:
 
 ```python
@@ -227,7 +227,7 @@ assert discount(price, percent) >= 0
 ```
 
 ```bash
-esbmc discount.py --confirm-violations
+esbmc discount.py --check-false-alarms
 ```
 
 ```

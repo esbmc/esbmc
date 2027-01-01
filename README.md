@@ -237,6 +237,46 @@ VERIFICATION FAILED
 ESBMC-Python will parse the Python code, generate an Abstract Syntax Tree (AST), perform type inference, and translate it into the GOTO intermediate representation for symbolic execution and verification.
 For detailed information about Python support, please take a look at the [Python Frontend Documentation](src/python-frontend/README.md).
 
+#### Checking for false alarms
+
+ESBMC's model of a program can differ from Python, so a reported violation may be a false alarm. `--check-false-alarms` runs the program in Python on the inputs of the counterexample and compares the result.
+
+A false alarm: ESBMC's 64-bit `int` wraps around, and Python's `int` does not.
+
+```python
+x: int = nondet_int()
+assert x * x >= 0
+```
+
+```
+$ esbmc square.py --check-false-alarms
+The violation does not happen in Python with x = -4611686018427387905: the program ends normally
+
+VERIFICATION UNKNOWN
+```
+
+A real bug stays `VERIFICATION FAILED`, with the inputs that trigger it:
+
+```python
+def discount(price: int, percent: int) -> int:
+    return price - price * percent // 100
+
+price: int = nondet_int()
+percent: int = nondet_int()
+__ESBMC_assume(price > 0 and price <= 1000)
+__ESBMC_assume(percent >= 0 and percent <= 150)
+assert discount(price, percent) >= 0
+```
+
+```
+$ esbmc discount.py --check-false-alarms
+The violation happens in Python with price = 11, percent = 130: AssertionError (line 8)
+
+VERIFICATION FAILED
+```
+
+The option executes the program, without a sandbox. See [Checking for false alarms](https://esbmc.github.io/docs/python/usage/#checking-for-false-alarms) for its limits.
+
 ### Verification intrinsics
 
 Harnesses and stubs written by hand can include [`esbmc.h`](include/esbmc.h), installed alongside the binary, for the supported spelling of ESBMC's intrinsics — `ESBMC_assume`, `ESBMC_assert`, `ESBMC_alloca`, `ESBMC_same_object`, `ESBMC_unreachable`, `ESBMC_unroll`, `ESBMC_atomic_begin` / `ESBMC_atomic_end` and `ESBMC_yield`:

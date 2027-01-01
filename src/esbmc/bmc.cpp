@@ -495,7 +495,7 @@ bool bmct::confirms_violation(
   [[maybe_unused]] const symex_target_equationt &eq,
   [[maybe_unused]] smt_convt &smt_conv)
 {
-  if (!options.get_bool_option("confirm-violations"))
+  if (!options.get_bool_option("check-false-alarms"))
     return true;
 #ifdef ENABLE_PYTHON_FRONTEND
   if (!replayed)
@@ -851,7 +851,7 @@ void bmct::report_violation()
   // is "cannot prove", not "the program is wrong" (issue #7480).
   if (!violates_only_the_abstraction())
   {
-    if (options.get_bool_option("confirm-violations"))
+    if (options.get_bool_option("check-false-alarms"))
     {
       log_status("\nThe violation {}", replay_report);
       if (!replay_confirmed)
@@ -5059,7 +5059,7 @@ void bmct::report_property_verdicts(smt_resultt res) const
   // under --result-only). Saying so beats a table that reads as contradicting
   // the verdict below it. A violation downgraded to unknown because it lies
   // downstream of a loop-invariant havoc is attributed to its own row, so it
-  // is not this case (issue #7480), nor is one that --confirm-violations could
+  // is not this case (issue #7480), nor is one that --check-false-alarms could
   // not repeat.
   if (
     res == P_SATISFIABLE && failed == 0 && !weak_invariant_detected &&

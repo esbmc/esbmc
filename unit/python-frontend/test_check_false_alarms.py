@@ -1,8 +1,8 @@
-"""The CPython replay behind --confirm-violations (replay/confirm.py).
+"""The CPython replay behind --check-false-alarms (replay/confirm.py).
 
 Each case runs the script as ESBMC does: a program, the counterexample's values
 and the comment of the violated property. The end-to-end tests are
-regression/python/confirm-violations*.
+regression/python/check-false-alarms*.
 """
 import pathlib
 import subprocess

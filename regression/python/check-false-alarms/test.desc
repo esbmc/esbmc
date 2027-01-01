@@ -1,5 +1,5 @@
 CORE
 main.py
---confirm-violations
+--check-false-alarms
 ^VERIFICATION SUCCESSFUL$
 CHECK_EXIT 0

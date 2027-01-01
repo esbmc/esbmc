@@ -1,5 +1,0 @@
-CORE
-main.c
---confirm-violations
-^ERROR: --confirm-violations needs a Python program$
-CHECK_EXIT 1

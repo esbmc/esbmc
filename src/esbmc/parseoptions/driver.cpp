@@ -805,15 +805,15 @@ static bool redirect_output(const cmdlinet &cmdline)
   return true;
 }
 
-/// --confirm-violations runs the whole Python program on the inputs of the one
+/// --check-false-alarms runs the whole Python program on the inputs of the one
 /// counterexample a run ends at.
-static bool confirm_violations_conflicts(const cmdlinet &cmdline)
+static bool check_false_alarms_conflicts(const cmdlinet &cmdline)
 {
-  if (!cmdline.isset("confirm-violations"))
+  if (!cmdline.isset("check-false-alarms"))
     return false;
   if (cmdline.args.empty() || !has_suffix(cmdline.args.front(), ".py"))
   {
-    log_error("--confirm-violations needs a Python program");
+    log_error("--check-false-alarms needs a Python program");
     return true;
   }
   for (const char *incompatible :
@@ -830,7 +830,7 @@ static bool confirm_violations_conflicts(const cmdlinet &cmdline)
     if (cmdline.isset(incompatible))
     {
       log_error(
-        "--confirm-violations cannot be combined with --{}", incompatible);
+        "--check-false-alarms cannot be combined with --{}", incompatible);
       return true;
     }
   return false;
@@ -839,7 +839,7 @@ static bool confirm_violations_conflicts(const cmdlinet &cmdline)
 static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
   return select_loop_synthesiser(cmdline, ts_strategy) ||
-         confirm_violations_conflicts(cmdline) || incompatible_flags(cmdline);
+         check_false_alarms_conflicts(cmdline) || incompatible_flags(cmdline);
 }
 
 // The Rust frontend assumes each allocation's result is not NULL; taking the

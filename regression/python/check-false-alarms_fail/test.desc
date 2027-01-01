@@ -1,6 +1,6 @@
 CORE
 main.py
---confirm-violations
+--check-false-alarms
 ^The violation happens in Python with price = [0-9]+, percent = 1[0-9]+: AssertionError: negative price \(line 10\)$
 ^VERIFICATION FAILED$
 CHECK_EXIT 1

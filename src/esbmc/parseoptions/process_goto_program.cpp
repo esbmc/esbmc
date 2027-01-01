@@ -256,7 +256,7 @@ static bool array_loop_summary_disabled(const cmdlinet &cmdline)
         "generate-testcase",
         "generate-ctest-testcase",
         "generate-pytest-testcase",
-        "confirm-violations"})
+        "check-false-alarms"})
     if (cmdline.isset(opt))
       return true;
   return false;

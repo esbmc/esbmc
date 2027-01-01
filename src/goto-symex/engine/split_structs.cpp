@@ -390,7 +390,7 @@ bool split_structst::enabled(
         "generate-testcase",
         "generate-pytest-testcase",
         "generate-ctest-testcase",
-        "confirm-violations"})
+        "check-false-alarms"})
     if (options.get_bool_option(reads_inputs))
     {
       if (!by_default)
