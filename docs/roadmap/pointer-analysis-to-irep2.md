@@ -1,8 +1,7 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2026-12-31:** steps 1-3 done; step 4 done for
-the alignment and `packed` of unions, its other attributes are open; steps 5-8
-wait for it. Parent record:
+**Status at 2026-12-31:** steps 1-3 done; step 4 done
+except `#exact_alignment`, which goes with step 7; step 5 is next. Parent record:
 [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
@@ -17,7 +16,7 @@ wait for it. Parent record:
    - *Done:* `union_type2t::alignment`, so `new` of an over-aligned union returns an address of its alignment. Before C++17 `new` ignores an extended alignment, which `cpp_memory.cpp` now models for structs too.
    - *Done:* a union's `packed`, a field that existed but was never filled. It is reflected, as for structs, so a packed union no longer equals an unpacked one. `alignment()` now returns an explicit alignment of a packed type unchanged: it took the smaller of that and the natural one, which put a `packed, aligned(16)` member at the wrong offset and `malloc` storage below `max_align_t`. Such a union is also padded to its alignment. `new` of a packed type gets the alignment of its size.
    - *Open:* `#exact_alignment`. The Rust frontend sets it on every object, scalars included, whose types have no room for it, so it describes the object and fits step 7's accessors better. A field filled by `migrate_type` also interns the key early, which renumbers later strings and reorders hash-ordered output (the value sets `regression/csmith/csmith07` prints).
-   - *Open:* `max_field_alignment` (`#pragma pack(n)`). A temporary built from an IREP2 type would then be only n-aligned, like a declared object of the type. Reading a member of that through a pointer is a false alarm until #14125 merges. `new` (`cpp_memory.cpp`) must not take the lower base alignment from it.
+   - *Done:* `max_field_alignment` (`#pragma pack(n)`), for structs and unions. A temporary built from an IREP2 type is now only n-aligned, like a declared object of the type, so a misaligned access to it is reported. `new` and the storage of a thrown object stay aligned for any object of their size.
 5. **Add `type2tc` overloads** of `alignment()` and `object_base_alignment()` in `type_byte_size.cpp`. Assert in a debug build that they agree with the legacy ones across the regression suite.
 6. **Switch the alignment sites** (`dereference.cpp:600, 1170, 2743, 3518, 3533, 4361`). Switch the other callers of `object_base_alignment` in the same PR, the solver (`smt_memspace.cpp:857`) and the simplifier (`expr_simplifier.cpp:5138`): all three must get the same number.
 7. **Move object attributes off the type.** `alignment` (`value_set.cpp:1631`), `#constant` (`dereference.h:876`) and `#immutable_binding` (`dereference.cpp:4050`) describe the object, so expose them through `symbolt` accessors.
