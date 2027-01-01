@@ -4720,6 +4720,7 @@ void clang_c_convertert::rewrite_builtin_ref(
 void clang_c_convertert::convert_derived_to_base(
   exprt &expr,
   const typet &type,
+  const clang::CXXRecordDecl *derived,
   const clang::CXXBaseSpecifier *const *path_begin,
   const clang::CXXBaseSpecifier *const *path_end,
   bool checked,
@@ -4805,15 +4806,21 @@ void clang_c_convertert::convert_derived_to_base(
     // Only route structurally when the current class actually carries the
     // nested subobject: a hierarchy with a polymorphic virtual base keeps the
     // legacy flattened layout, so fall back to the plain typecast there.
+    // A nested class's methods are converted while the enclosing class still
+    // has no components, so its declaration decides instead (#14429).
     const typet cur_struct =
       ns.follow(cur_is_pointer ? cur.type().subtype() : cur.type());
-    if (
-      !cur_struct.is_struct() ||
-      !to_struct_type(cur_struct).has_component(comp))
+    const bool has_subobject =
+      cur_struct.id() == "incomplete_struct"
+        ? derived && !flattens_virtual_bases(derived->getNumVBases() > 0)
+        : cur_struct.is_struct() &&
+            to_struct_type(cur_struct).has_component(comp);
+    if (!has_subobject)
     {
       routed = false;
       break;
     }
+    derived = base_decl;
     if (spec->isVirtual())
     {
       exprt shared;
@@ -4964,15 +4971,20 @@ bool clang_c_convertert::get_cast_expr(
 
   case clang::CK_UncheckedDerivedToBase:
   case clang::CK_DerivedToBase:
+  {
+    const clang::QualType source = cast.getSubExpr()->getType();
     convert_derived_to_base(
       expr,
       type,
+      source->isPointerType() ? source->getPointeeCXXRecordDecl()
+                              : source->getAsCXXRecordDecl(),
       cast.path_begin(),
       cast.path_end(),
       cast.getCastKind() == clang::CK_DerivedToBase,
       !cast.getSubExpr()->HasSideEffects(*ASTContext),
       cast.getSubExpr()->isPRValue());
     break;
+  }
 
   case clang::CK_BaseToDerived:
   {

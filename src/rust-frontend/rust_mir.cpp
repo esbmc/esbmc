@@ -5998,12 +5998,16 @@ void convertert::find_maybe_uninit()
 }
 
 // The locals of which the function takes the address, or that may hold
-// uninitialised data.
+// uninitialised data. Any function may take the address of a static item.
 std::vector<bool> convertert::followed_locals(const rust_functiont &input) const
 {
   std::vector<bool> result;
   for (size_t i = 0; i < input.locals.size; ++i)
-    result.push_back(maybe_uninit[type_index(input.locals.data[i].type)]);
+  {
+    const auto &local = input.locals.data[i];
+    result.push_back(
+      local.is_static == 2 || maybe_uninit[type_index(local.type)]);
+  }
   for (size_t i = 0; i < input.blocks.size; ++i)
   {
     const auto &statements = input.blocks.data[i].statements;
@@ -6547,8 +6551,9 @@ void convertert::memrchr(const rust_statementt &object)
 // `Weak::from_raw` take the pointer `into_raw` returned: the address of the
 // value in an `RcInner` allocation of `object.overflow` bytes and alignment
 // `object.rhs`, `object.variant` bytes in (a `Weak::new` pointer is the address
-// `usize::MAX`). The check refuses any other pointer, which alloc's body would
-// turn into reads and writes of whatever precedes it.
+// `usize::MAX`), or in a static of `object.operands`. The check refuses any
+// other pointer, which alloc's body would turn into reads and writes of
+// whatever precedes it.
 void convertert::rc_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
@@ -6557,14 +6562,22 @@ void convertert::rc_raw(const rust_statementt &object)
   const auto number = [](size_t value) {
     return constant_int2tc(size_type2(), BigInt(value));
   };
-  const expr2tc in_allocation = and2tc(
+  expr2tc in_allocation = and2tc(
     equality2tc(allocated_size(pointer), number(object.overflow)),
-    and2tc(
-      equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
-      equality2tc(
-        typecast2tc(
-          size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
-        number(object.variant))));
+    equality2tc(allocated_alignment(pointer), operand(object.rhs).first));
+  for (size_t i = 0; i < object.operands.size; ++i)
+  {
+    const expr2tc shared = operand(object.operands.data[i]).first;
+    in_allocation = or2tc(
+      in_allocation,
+      same_object2tc(pointer, address_of2tc(shared->type, shared)));
+  }
+  in_allocation = and2tc(
+    in_allocation,
+    equality2tc(
+      typecast2tc(
+        size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
+      number(object.variant)));
   const expr2tc dangling = equality2tc(address(pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),
