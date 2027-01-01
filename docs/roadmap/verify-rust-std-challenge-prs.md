@@ -5479,4 +5479,29 @@ Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (
 
 ### Challenge 27: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (PR vrs/arc-default-static)
 
-Status: in progress (this PR).
+Status: done in this PR (`vrs/arc-default-static`, esbmc#14573). Named next by the entry of esbmc#14561: the three are in the list of safe functions of
+Ch27, and the driver rejected each at one constant of alloc (`unsupported Rust constant`).
+
+alloc's own bodies run. The empty values share the static `STATIC_INNER_SLICE`, which has interior mutability: it is now a global, initialised once at entry.
+The check of `Arc::from_raw`, `increment_strong_count`, `decrement_strong_count` and `Weak::from_raw` also accepts a pointer into it for a zero-sized `T`.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `17eeed681` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generator gains 10 crates: `[u8]`, `[u32]`, `[i64]`, `str` and `CStr`, each with a
+`_fail` twin. Plain `esbmc main.rs`, 60 s, 1 job beside the fixtures:
+
+| Ch27, 217 crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict, 10 new | 0 | 10 | 10 |
+| expected verdict, all | older 207 not run | 217 (100%), at most 1.2 s | 217 (100%), at most 49.8 s |
+| wrong verdict, or none in 60 s | 0 of the 10 | 0 | 0 |
+| rejected | 10 of the 10 | 0 | 0 |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 4) gives the expected verdict for the 10 new crates; it was not run on the others.
+
+**What is proved.** For these types, by alloc's own code: the value is empty, two of them share the allocation, the strong count is 2 after the second is dropped, and there is
+no undefined behaviour that ESBMC checks. The crates have no input and no loop over one, so no bound.
+**What is not.** Elements that `repr(align)` aligns to more than 16 bytes are rejected. That `Arc::from_raw` of an empty `Arc` names a type of the original
+alignment, and a read of the padding of a static (esbmc#14574, a false proof on master too), are not checked. The functions have no contract annotations.
+The challenge is not solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14574, as a false proof outranks a feature; then `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
