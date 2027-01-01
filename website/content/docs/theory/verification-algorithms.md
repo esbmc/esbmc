@@ -140,7 +140,9 @@ ESBMC's inductive step assumes a program claim on the first *k-1* unwindings of
 a loop and asserts it only on the last when the base case at the same *k* has
 already checked those iterations: the loop is the outermost one around the
 claim in a function that runs once per execution, and the base case cut no
-other loop at the bound. Elsewhere, and under `--termination` or a depth limit,
+other loop at the bound. A memory check on an instruction the step itself
+inserts, such as the one that records whether a loop is entered, never
+qualifies, because the base case does not run it. Elsewhere, and under `--termination` or a depth limit,
 the claim is asserted on every unwinding, so a property that is only
 *k*-inductive can stay `UNKNOWN`
 ([#11191](https://github.com/esbmc/esbmc/pull/11191)). This applies to
