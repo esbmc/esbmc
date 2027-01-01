@@ -322,6 +322,26 @@ fn main() {{
 }}
 """, pre="")
 
+# `Default` of the unsized types, which share one static of alloc.
+for pointee, empty in (
+    ("[u8]", "a.is_empty()"),
+    ("[u32]", "a.is_empty()"),
+    ("[i64]", "a.is_empty()"),
+    ("str", "a.is_empty()"),
+    ("std::ffi::CStr", "a.to_bytes_with_nul() == [0]"),
+):
+    name = pointee.strip("[]").rsplit("::")[-1].lower()
+    for suffix, count in (("", "== 2"), ("_fail", "== 1")):
+        case(f"default_unsized_{name}{suffix}", f'''
+fn main() {{
+    let a: Arc<{pointee}> = Arc::default();
+    let b: Arc<{pointee}> = Arc::default();
+    assert!({empty} && Arc::ptr_eq(&a, &b));
+    drop(b);
+    assert!(Arc::strong_count(&a) {count});
+}}
+''')
+
 # The functions that take the allocator, and `get_mut_unchecked`: a body, a true
 # assertion and, for the `_fail` crate, a false one or a call outside the contract.
 ALLOCATOR = {

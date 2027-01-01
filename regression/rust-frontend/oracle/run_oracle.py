@@ -109,6 +109,8 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    "arc_default_slice_pass": 2,
+    "unsafe_arc_default_weak_from_raw_pass": 2,
     "box_new_fn_value_collect_fail": 4,
     "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
