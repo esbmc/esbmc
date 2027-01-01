@@ -128,6 +128,19 @@ long random(void);
 
 void srandom(unsigned int seed);
 
+#if !defined(_WIN32) && (!defined(__STRICT_ANSI__) || defined(_GNU_SOURCE))
+double drand48(void);
+double erand48(unsigned short state[3]);
+long lrand48(void);
+long nrand48(unsigned short state[3]);
+long mrand48(void);
+long jrand48(unsigned short state[3]);
+void srand48(long seed);
+unsigned short *seed48(unsigned short state[3]);
+char *mktemp(char *name);
+int getsubopt(char **options, char *const *names, char **value);
+#endif
+
 void srand(unsigned int s);
 
 #ifndef _WIN32
