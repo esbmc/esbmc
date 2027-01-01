@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: HALF\(x\) < 127 \|\| borrowed\(x\) == 0
+^VERIFICATION FAILED$

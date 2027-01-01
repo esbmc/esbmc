@@ -1,0 +1,6 @@
+regression/esbmc/pragma_pack_temporary
+regression/esbmc/pragma_pack_temporary_fail
+regression/esbmc-cpp/cpp/pragma_pack_new
+regression/esbmc-cpp/cpp/pragma_pack_new_fail
+regression/esbmc-cpp/cpp/pragma_pack_throw
+regression/esbmc-cpp/cpp/pragma_pack_throw_fail
