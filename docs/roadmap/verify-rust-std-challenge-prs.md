@@ -5539,3 +5539,7 @@ alignment, and a read of the padding of a static (esbmc#14574, a false proof on 
 The challenge is not solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
 Next: esbmc#14574, as a false proof outranks a feature; then `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Native Rust frontend: the padding of statics (esbmc#14574)
+
+Status: in progress (this PR) (`vrs/fix-14574-static-padding`). Named next by the entry above: a read of the padding of a static verified, a false proof.
