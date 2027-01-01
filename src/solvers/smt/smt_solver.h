@@ -1559,7 +1559,9 @@ public:
     std::vector<std::pair<unsigned int, size_t>>,
     irep2_hash>
     flattened_values;
-  void record_flattened_pointer(
+  /** Record a flattened pointer under the current step's guard, tied to every
+   *  earlier one, and return its id. */
+  size_t record_flattened_pointer(
     smt_astt address,
     smt_astt pointer,
     smt_astt in_heap);
