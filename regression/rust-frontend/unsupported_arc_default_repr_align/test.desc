@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+offset of an unsized tail$
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

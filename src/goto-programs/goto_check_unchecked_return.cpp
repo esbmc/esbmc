@@ -1,5 +1,6 @@
 #include <goto-programs/goto_check_unchecked_return.h>
 
+#include <irep2/irep2_utils.h>
 #include <util/lang/fallible_calls.h>
 #include <util/base/prefix.h>
 
@@ -15,22 +16,6 @@ irep_idt strip_cast_symbol(const expr2tc &e)
   if (is_symbol2t(inner))
     return to_symbol2t(inner).thename;
   return irep_idt();
-}
-
-/// True iff `expr` reads the symbol named `tracked` anywhere in its
-/// sub-expressions.
-bool reads_symbol(const expr2tc &expr, const irep_idt &tracked)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_symbol2t(expr))
-    return to_symbol2t(expr).thename == tracked;
-  bool found = false;
-  expr->foreach_operand([&](const expr2tc &e) {
-    if (!found && reads_symbol(e, tracked))
-      found = true;
-  });
-  return found;
 }
 
 /// Bare C identifier of `id`, looked up in the symbol table. Returns
@@ -106,7 +91,7 @@ void scan_forward(
     // check, not an unchecked use.
     if (it->is_goto() || it->is_assume() || it->is_assert())
     {
-      if (reads_symbol(it->guard, tracked))
+      if (mentions_symbol(it->guard, tracked))
         return;
       continue;
     }
@@ -124,7 +109,9 @@ void scan_forward(
         continue;
       }
 
-      if (reads_symbol(a.source, tracked) || reads_symbol(a.target, tracked))
+      if (
+        mentions_symbol(a.source, tracked) ||
+        mentions_symbol(a.target, tracked))
       {
         emit(it);
         return;
@@ -139,7 +126,7 @@ void scan_forward(
     {
       const code_function_call2t &fc2 = to_code_function_call2t(it->code);
       for (const expr2tc &arg : fc2.operands)
-        if (reads_symbol(arg, tracked))
+        if (mentions_symbol(arg, tracked))
         {
           emit(it);
           return;
@@ -153,7 +140,8 @@ void scan_forward(
 
     // RETURN, OTHER (e.g. FREE, dead-object marker) — any read of the
     // tracked symbol is an unchecked use.
-    if (reads_symbol(it->code, tracked) || reads_symbol(it->guard, tracked))
+    if (
+      mentions_symbol(it->code, tracked) || mentions_symbol(it->guard, tracked))
     {
       emit(it);
       return;

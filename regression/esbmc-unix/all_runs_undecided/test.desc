@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-pointer-check --all-runs --z3 --z3-opt rlimit=200000
+^ERROR: SMT solver failed
+\A(?![\s\S]*^VERIFICATION SUCCESSFUL$)

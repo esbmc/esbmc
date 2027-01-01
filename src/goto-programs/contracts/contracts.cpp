@@ -3773,19 +3773,6 @@ void code_contractst::emit_ptr_deref_assertions(
 
 namespace
 {
-/// True if \p e contains a symbol named \p id.
-bool expr_mentions_symbol(const expr2tc &e, const irep_idt &id)
-{
-  if (!e)
-    return false;
-  if (is_symbol2t(e) && to_symbol2t(e).thename == id)
-    return true;
-  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-    if (expr_mentions_symbol(*e->get_sub_expr(i), id))
-      return true;
-  return false;
-}
-
 /// User-visible global variables of pointer type.
 std::vector<symbolt> collect_global_pointer_symbols(const contextt &context)
 {
@@ -3833,7 +3820,7 @@ bool collect_assigned_members(
 {
   for (const expr2tc &t : targets)
   {
-    if (!expr_mentions_symbol(t, g))
+    if (!mentions_symbol(t, g))
       continue;
     const irep_idt member = entered_member(t, g);
     if (member.empty())
@@ -3924,7 +3911,7 @@ code_contractst::materialize_global_ptr_snapshots(
       and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype)));
     for (const expr2tc &t : assigns_targets)
       if (const expr2tc object = target_object(t, context))
-        if (!expr_mentions_symbol(object, g.id))
+        if (!mentions_symbol(object, g.id))
           checked = and2tc(checked, not2tc(same_object2tc(sym, object)));
 
     global_ptr_snapshot_t entry;
@@ -6150,28 +6137,13 @@ static void write_back_call_result(
   t->location.comment("contract call result written back");
 }
 
-static bool contains_symbol(const expr2tc &e, const irep_idt &name)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
-    return true;
-
-  bool found = false;
-  e->foreach_operand([&found, &name](const expr2tc &op) {
-    if (!found)
-      found = contains_symbol(op, name);
-  });
-  return found;
-}
-
 void code_contractst::drop_unread_region_snapshots(
   std::vector<old_snapshot_t> &snapshots,
   const expr2tc &ensures_clause)
 {
   std::erase_if(snapshots, [&ensures_clause](const old_snapshot_t &s) {
     return s.is_ptr_region &&
-           !contains_symbol(
+           !mentions_symbol(
              ensures_clause, to_symbol2t(s.snapshot_var).thename);
   });
 }
@@ -6566,7 +6538,7 @@ static bool dereferences_symbol(const expr2tc &e, const irep_idt &name)
 {
   if (is_nil_expr(e))
     return false;
-  if ((is_dereference2t(e) || is_index2t(e)) && contains_symbol(e, name))
+  if ((is_dereference2t(e) || is_index2t(e)) && mentions_symbol(e, name))
     return true;
 
   bool found = false;
@@ -6606,7 +6578,7 @@ bool code_contractst::param_extent_is_observable(
       continue;
 
     for (const expr2tc &arg : to_code_function_call2t(ins.code).operands)
-      if (contains_symbol(arg, param))
+      if (mentions_symbol(arg, param))
         return true;
   }
   return false;
