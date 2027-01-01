@@ -5404,3 +5404,7 @@ The maintainer accepted this cost. To fold only the guards of branches with the 
 
 Next: a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
 that copy for a text of any length.
+
+### Challenges 26 and 27: the `Rc` and `Arc` functions that take an allocator, `get_mut_unchecked` (PR vrs/rc-arc-allocator-api)
+
+Status: in progress (this PR).
