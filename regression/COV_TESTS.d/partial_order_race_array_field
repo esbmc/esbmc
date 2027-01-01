@@ -1,0 +1,9 @@
+regression/esbmc-unix/partial_order_race_array_bitfield_fail
+regression/esbmc-unix/partial_order_race_array_bitfield_value_fail
+regression/esbmc-unix/partial_order_race_array_byte_struct
+regression/esbmc-unix/partial_order_race_array_create
+regression/esbmc-unix/partial_order_race_array_create_fail
+regression/esbmc-unix/partial_order_race_array_element
+regression/esbmc-unix/partial_order_race_array_field
+regression/esbmc-unix/partial_order_race_array_field_fail
+regression/esbmc-unix/partial_order_race_bitfield_fail
