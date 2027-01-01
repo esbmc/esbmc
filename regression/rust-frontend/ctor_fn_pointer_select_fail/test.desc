@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 18 function rust::main$
+^\s+assertion failed: end != 4$
+^VERIFICATION FAILED$
