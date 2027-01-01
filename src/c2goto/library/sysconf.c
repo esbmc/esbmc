@@ -1,5 +1,6 @@
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
 #  include <errno.h>
+#  include <limits.h>
 #  include <unistd.h>
 
 /* The limits of the system are any numbers, but a limit does not change while
@@ -32,5 +33,13 @@ __ESBMC_HIDE:;
   long limit = __esbmc_limit[name];
   __ESBMC_atomic_end();
   return limit;
+}
+
+int getpagesize(void)
+{
+__ESBMC_HIDE:;
+  long page = sysconf(_SC_PAGESIZE);
+  __ESBMC_assume(page <= INT_MAX);
+  return page;
 }
 #endif
