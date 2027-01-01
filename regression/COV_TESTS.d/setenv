@@ -1,0 +1,2 @@
+regression/esbmc-unix/setenv_getenv
+regression/esbmc-unix/setenv_getenv_fail
