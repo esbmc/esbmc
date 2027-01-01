@@ -568,6 +568,31 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "migrate expr round-trips for an allocation with its own alignment",
+  "[migrate][expr_roundtrip]")
+{
+  use_test_ns();
+  const type2tc pointer = pointer_type2tc(get_empty_type());
+  const expr2tc size = gen_ulong(4);
+  const std::vector<expr2tc> align{gen_ulong(2)};
+
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    size,
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::malloc));
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    gen_zero(pointer),
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::realloc));
+}
+
+TEST_CASE(
   "migrate cpp_new[] recovers size and initializer from frontend fields",
   "[migrate][v4-cf]")
 {

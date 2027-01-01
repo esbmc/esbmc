@@ -671,6 +671,8 @@ private:
   std::vector<expr2tc> chosen;
   // The factor by which allocations are enlarged, see heap_size().
   BigInt heap_scale = 1;
+  // The least alignment of an allocation, see find_heap_scale().
+  BigInt heap_align = 1;
   // The functions whose address is taken, each with its fn pointer type.
   std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
@@ -3664,9 +3666,6 @@ void convertert::pointer_to_fn(const rust_statementt &object)
 }
 
 // Records the size and alignment of the layout `pointer` was allocated with.
-// The global allocator returns a pointer aligned as its layout asks
-// (`GlobalAlloc::alloc`); `malloc` aligns only to max_alignment(). Each call
-// yields a new object, so the assumption is about no other pointer.
 void convertert::record_layout(
   const expr2tc &pointer,
   const expr2tc &size,
@@ -3675,16 +3674,6 @@ void convertert::record_layout(
 {
   body.push_back(code_assign2tc(allocated_size(pointer), size, loc));
   body.push_back(code_assign2tc(allocated_alignment(pointer), align, loc));
-  const BigInt guaranteed(config.ansi_c.max_alignment());
-  if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
-    return;
-  const expr2tc mask = sub2tc(size_type2(), align, gen_one(size_type2()));
-  const expr2tc low = bitand2tc(size_type2(), address(pointer), mask);
-  body.push_back(code_assume2tc(
-    or2tc(
-      lessthanequal2tc(align, constant_int2tc(size_type2(), guaranteed)),
-      equality2tc(low, gen_zero(size_type2()))),
-    loc));
 }
 
 // The address of an empty static with the alignment `align` holds. There is one
@@ -3725,6 +3714,15 @@ expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
   return result;
 }
 
+// The larger of `align` and `least`.
+expr2tc at_least(const expr2tc &align, const BigInt &least)
+{
+  const expr2tc bound = constant_int2tc(align->type, least);
+  return least <= 1
+           ? align
+           : if2tc(align->type, lessthan2tc(align, bound), bound, align);
+}
+
 // Box::new aborts when allocation fails, so its pointer is never null.
 void convertert::box_new(const rust_terminatort &object)
 {
@@ -3733,7 +3731,13 @@ void convertert::box_new(const rust_terminatort &object)
   const expr2tc value = object.expected ? expr2tc() : operand(object.arg).first;
   if (value && content != value->type)
     invalid("box of a mismatched type");
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("box without a size and an alignment");
+  const expr2tc align = operand(object.args.data[1]).first;
   const auto loc = location(object.line);
+  // As for a local, the lowered fields may need more than rustc's alignment.
+  const expr2tc placed = at_least(align, alignment_of(content));
   // GOTO conversion turns a call of `malloc` into an allocation of the
   // type its sizeof measures, as it does for C.
   const expr2tc size = sizeof2tc(
@@ -3741,17 +3745,10 @@ void convertert::box_new(const rust_terminatort &object)
     constant_int2tc(size_type2(), type_byte_size(content)),
     content);
   body.push_back(code_function_call2tc(
-    pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+    pointer, malloc_function(), std::vector<expr2tc>{size, placed}, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-  validate_slice(object.args);
-  if (object.args.size != 2)
-    invalid("box without a size and an alignment");
-  record_layout(
-    pointer,
-    operand(object.args.data[0]).first,
-    operand(object.args.data[1]).first,
-    loc);
+  record_layout(pointer, operand(object.args.data[0]).first, align, loc);
   record_extent(
     pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
   if (value)
@@ -3770,7 +3767,8 @@ void convertert::box_new(const rust_terminatort &object)
 // The most that the element type of a `RawVec` is larger than in rustc's layout
 // (esbmc#12851): its buffer needs as much more than the bytes Rust asks for.
 // Without `unsafe` code only the library sees an allocation's size; with it, an
-// access past the end of a larger one would be missed.
+// access past the end of a larger one would be missed. The same holds for the
+// alignment of that type, which is then at least its lowered one.
 void convertert::find_heap_scale()
 {
   if (mir.is_unsafe)
@@ -3781,6 +3779,9 @@ void convertert::find_heap_scale()
     if (info.kind != rust_typet::struct_ || !info.discriminants.size)
       continue;
     const size_t element = type_index(info.discriminants.data[0]);
+    const BigInt natural = alignment_of(types[element]);
+    if (natural > BigInt(mir.types.data[element].align))
+      heap_align = std::max(heap_align, natural);
     const BigInt size = mir.types.data[element].size;
     if (!size.is_zero())
       heap_scale = std::max(
@@ -3842,14 +3843,16 @@ void convertert::allocation(const rust_terminatort &object)
       notequal2tc(size, gen_zero(size->type)), "alloc of a zero size", loc));
     arguments.push_back(heap_size(size));
   }
-  if (arguments.back()->type != size_type2())
+  const expr2tc bytes = arguments.back();
+  if (bytes->type != size_type2())
     invalid("allocation size");
+  arguments.push_back(at_least(align, heap_align));
   body.push_back(
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
   record_layout(pointer, requested, align, loc);
-  record_extent(pointer, arguments.back(), loc);
+  record_extent(pointer, bytes, loc);
   if (track_uninit && object.op != rust_opt::alloc_zeroed)
   {
     if (moved)
@@ -3869,7 +3872,7 @@ void convertert::allocation(const rust_terminatort &object)
     std::vector<expr2tc>{
       typecast2tc(pointer_type2tc(get_empty_type()), pointer),
       gen_zero(int_type2()),
-      arguments.back()},
+      bytes},
     loc));
 }
 
@@ -6816,10 +6819,12 @@ expr2tc convertert::copy_function(bool overlapping)
   return symbol2tc(type, id);
 }
 
+// The global allocator returns a pointer aligned as its layout asks and no
+// more (`GlobalAlloc::alloc`), so these take the alignment last.
 expr2tc convertert::allocation_function(const std::string &name)
 {
-  std::vector<type2tc> parameters{size_type2()};
-  std::vector<irep_idt> names{"size"};
+  std::vector<type2tc> parameters{size_type2(), size_type2()};
+  std::vector<irep_idt> names{"size", "align"};
   if (name == "realloc")
   {
     parameters.insert(parameters.begin(), pointer_type2tc(get_empty_type()));
