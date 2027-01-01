@@ -562,7 +562,7 @@ T interval_domaint::get_interval(const expr2tc &e) const
       lhs.type = s1->type;
       rhs.type = s2->type;
       if (is_shl2t(e))
-        result = T::left_shift(lhs, rhs);
+        result = wrap_to_type(T::left_shift(lhs, rhs), e->type);
 
       else if (is_ashr2t(e))
         result = T::arithmetic_right_shift(lhs, rhs);
