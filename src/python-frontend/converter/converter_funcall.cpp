@@ -1297,6 +1297,19 @@ bool python_converter::binds_only_literals(
   return in_children(node);
 }
 
+/// Whether the str variable \p symbol is bound more than once in its scope,
+/// and not only to literals of \p type.
+bool python_converter::takes_other_strs(
+  const symbolt &symbol,
+  const typet &type)
+{
+  const nlohmann::json &scope = scope_statements(symbol);
+  const std::string name = symbol.name.as_string();
+  return !type_utils::is_bytes_array(type) &&
+         bindings_from(scope, name, 0) > 1 &&
+         !binds_only_literals(scope, name, type, &scope);
+}
+
 /// Whether the variable \p arg may be bound, to a value of the same type, once
 /// \p call has read it.
 bool python_converter::may_be_rebound(
@@ -3414,6 +3427,18 @@ exprt python_converter::materialize_list_function_call(
 
   // Return reference to the temp variable
   return symbol_expr(tmp_var_symbol);
+}
+
+exprt python_converter::hold_list_call(
+  const exprt &list,
+  const nlohmann::json &element)
+{
+  if (!current_block || !type_handler::is_list_type(list.type()))
+    return list;
+  return hoist_side_effecting_operand(
+    materialize_list_function_call(list, element, *current_block),
+    element,
+    "$list$");
 }
 
 // Whether some load of `name` under `node` is not the callee of a call, so

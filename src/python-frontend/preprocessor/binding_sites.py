@@ -42,6 +42,11 @@ def mentions(tree, name):
     return any(is_name(n, name) for n in ast.walk(tree))
 
 
+def names_in(tree):
+    """The names that `tree` holds an `ast.Name` for, in any context."""
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
 def name_loads(tree, name):
     """Every read of `name` under `tree`, nested scopes included."""
     return [n for n in ast.walk(tree) if is_name(n, name) and isinstance(n.ctx, ast.Load)]

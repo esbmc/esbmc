@@ -3398,6 +3398,39 @@ bool function_call_expr::refuse_skipped_ordering(
   return false;
 }
 
+void function_call_expr::raise_on_unordered_items(
+  const std::string &list_id) const
+{
+  static const std::set<std::string> ordering = {
+    "sorted", "sort", "min", "max"};
+  const std::string &function = function_id_.get_function();
+  const auto *recorded = converter_.get_element_type_registry().find(list_id);
+  const symbolt *list = converter_.find_symbol(list_id);
+  if (
+    !ordering.count(function) || !recorded || recorded->empty() || !list ||
+    !type_handler::is_list_type(list->get_type()) ||
+    !converter_.can_emit_runtime_guard())
+    return;
+
+  for (const auto &keyword : call_.value("keywords", nlohmann::json::array()))
+    if (keyword["arg"] == "key")
+      return;
+  for (const auto &entry : *recorded)
+    if (!converter_.is_unordered_instance(entry.second))
+      return;
+
+  const std::string name =
+    "'" + type_handler_.get_python_type_name(recorded->front().second) + "'";
+  converter_.emit_guarded_raise(
+    build_greater_than(
+      build_deref_member(build_symbol(*list), "size", size_type()),
+      from_integer(1, size_type())),
+    "TypeError",
+    std::string(function == "max" ? "'>'" : "'<'") +
+      " not supported between instances of " + name + " and " + name,
+    converter_.get_location_from_decl(call_));
+}
+
 std::optional<typet>
 function_call_expr::sorted_tuple_type(const std::string &list_id) const
 {
@@ -3551,6 +3584,7 @@ exprt function_call_expr::handle_list_sort() const
     throw std::runtime_error("List variable not found: " + list_display_name);
 
   const std::string &list_id = list_symbol->id.as_string();
+  raise_on_unordered_items(list_id);
   // After a refusal of the elements' ordering, the call is lowered as before.
   if (!refuse_skipped_ordering(list_id))
     if (const std::optional<typet> tuple_type = sorted_tuple_type(list_id))
@@ -4022,6 +4056,14 @@ bool function_call_expr::receiver_class_defines_method(
   if (cls.starts_with("tag-"))
     cls = cls.substr(4);
   return converter_.class_defines_method(cls, method_name);
+}
+
+/// `s.sum(x)` where the class of s defines sum, or `sum(x)` after
+/// `from other import sum`: the builtin of that name must not claim the call.
+bool function_call_expr::names_user_function() const
+{
+  return receiver_class_defines_method(function_id_.get_function()) ||
+         converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
 }
 
 /// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
@@ -4729,8 +4771,9 @@ exprt function_call_expr::handle_list_append() const
       ret_type = int_type();
     }
 
-    symbolt &tmp_var = converter_.create_tmp_symbol(
-      call_, "$append_ret$", ret_type, gen_zero(ret_type));
+    // No initial value: sorted() would take it for the element.
+    symbolt &tmp_var =
+      converter_.create_tmp_symbol(call_, "$append_ret$", ret_type, exprt());
 
     code_declt tmp_decl(build_symbol(tmp_var));
     tmp_decl.location() = converter_.get_location_from_decl(call_);
@@ -6445,8 +6488,7 @@ exprt function_call_expr::handle_general_function_call()
 
   // Skip builtin dispatch if the user imported a function with the same name
   // e.g. "from other import sum" defines a user sum that shadows the builtin
-  bool is_user_imported =
-    converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
+  bool is_user_imported = names_user_function();
   const bool is_numpy_model_call =
     model_path::is_model(function_id_.get_filename(), "numpy.py");
 
@@ -6933,8 +6975,9 @@ std::optional<exprt> function_call_expr::try_numpy_tolist_or_inplace_sort()
 
 std::optional<exprt> function_call_expr::try_fold_sorted()
 {
-  const std::string &func_name = function_id_.get_function();
-  if (func_name != "sorted" || call_["args"].size() != 1)
+  if (
+    function_id_.get_function() != "sorted" || names_user_function() ||
+    call_["args"].size() != 1)
     return std::nullopt;
 
   bool fast_path_reverse = false;
@@ -7930,11 +7973,14 @@ exprt function_call_expr::sort_mixed_numeric_literal()
   return python_list(converter_, arg).build_list_from_exprs(sorted_elems);
 }
 
-// A call argument is typed by the list its callee returns.
+// A call argument is typed by the list its callee returns, and `d.keys()` by
+// the keys stored in d.
 std::string function_call_expr::list_arg_id(const exprt &list_arg) const
 {
-  return list_arg.is_symbol() ? list_arg.identifier().as_string()
-                              : converter_.returned_list_id(list_arg);
+  if (list_arg.is_symbol())
+    return list_arg.identifier().as_string();
+  const std::string keys_id = dict_keys_list_id_for_call(call_["args"][0]);
+  return keys_id.empty() ? converter_.returned_list_id(list_arg) : keys_id;
 }
 
 std::optional<exprt> function_call_expr::apply_builtin_dispatch(
@@ -8001,6 +8047,7 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
     typet elem_type;
     const std::string list_id = list_arg_id(list_arg);
     const bool ordering_refused = refuse_skipped_ordering(list_id);
+    raise_on_unordered_items(list_id);
     if (!list_id.empty())
     {
       // Check that all elements have the same type and get the common type
@@ -8012,6 +8059,8 @@ std::optional<exprt> function_call_expr::apply_builtin_dispatch(
       if (std::optional<exprt> mixed = build_mixed_numeric_call(list_id))
         return mixed;
     }
+    else
+      elem_type = python_list(converter_, call_).attribute_elem_type(list_arg);
     reject_unfoldable_key(call_, func_name, is_sorted_min_max);
 
     if (
@@ -8391,6 +8440,10 @@ static typet forward_annotated_return_type(
   python_converter &converter,
   const type_handler &types)
 {
+  // The annotation may not tell the elements of a tuple, as the returns do.
+  const typet shape = converter.returned_tuple_shape(func_node);
+  if (!shape.is_empty())
+    return shape;
   if (!func_node.contains("returns") || !func_node["returns"].is_object())
     return empty_typet();
   const nlohmann::json &returns = func_node["returns"];
@@ -8511,10 +8564,16 @@ static exprt passed_value(const exprt &arg, const namespacet &ns)
   return value.type().id() == "constructor" ? arg : value;
 }
 
-static bool defines_function(const nlohmann::json &ast, const std::string &name)
+/// Whether the program defines the function @p name that @p func, the callee's
+/// node, calls. A bare name is no method.
+static bool defines_function(
+  const nlohmann::json &ast,
+  const std::string &name,
+  const nlohmann::json &func)
 {
   if (!name.contains("@F@"))
-    return json_utils::search_function_in_ast(ast, name);
+    return json_utils::search_function_in_ast(
+      ast, name, func.value("_type", "") != "Name");
   return !forward_function_node(ast, name).empty();
 }
 
@@ -8726,7 +8785,8 @@ std::optional<exprt> function_call_expr::resolve_missing_function_symbol(
       // module attribute is unresolved, not user code (#6742).
       const bool is_forward_reference =
         function_id_.get_filename() == converter_.python_file() &&
-        defines_function(converter_.ast(), function_id_.get_function());
+        defines_function(
+          converter_.ast(), function_id_.get_function(), call_["func"]);
 
       if (is_forward_reference)
       {

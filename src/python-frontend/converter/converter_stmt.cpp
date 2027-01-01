@@ -1173,19 +1173,22 @@ void python_converter::adopt_tagged_element(
 }
 
 /// A str rebound to a str of another length holds a char*: a char array fits
-/// one length only, and retyping it would reinterpret the stores already
-/// emitted at the old length.
+/// one length only, and retyping it would reinterpret the stores and the reads
+/// already emitted at the old length. So it holds one from its first str on,
+/// where \p rebound tells that others follow.
 void python_converter::adopt_array_type(
   symbolt &lhs_symbol,
   exprt &lhs,
-  exprt &rhs)
+  exprt &rhs,
+  bool rebound)
 {
   const typet &held = lhs_symbol.get_type();
   typet type = rhs.type();
+  const bool bound = lhs_symbol.get_value().is_not_nil();
   if (
-    lhs_symbol.get_value().is_not_nil() && held != type &&
-    type_utils::is_string_type(held) && held.is_array() &&
-    type_utils::is_string_type(type) && type.is_array())
+    type.is_array() && type_utils::is_string_type(type) &&
+    ((bound && held != type && type_utils::is_string_type(held)) ||
+     (!bound && rebound && lhs.is_symbol())))
   {
     type = gen_pointer_type(char_type());
     rhs = string_handler_.get_array_base_address(rhs);
@@ -1379,10 +1382,7 @@ void python_converter::read_str_variable(
     // An attribute keeps its class's char * field, to which the store decays
     // the literal (#13046).
     if (!decays && lhs.id() != "member")
-    {
-      symbol.set_type(migrate_type(rhs.type()));
-      lhs.type() = rhs.type();
-    }
+      adopt_array_type(symbol, lhs, rhs, takes_other_strs(symbol, rhs.type()));
   }
   if (decays && rhs.type().is_array())
     rhs =
@@ -9156,6 +9156,18 @@ static exprt indexed_char_to_string(
   return strings.char_to_string(rhs);
 }
 
+/// The object name of the symbol that types a store to @p target, whose name is
+/// @p name. An attribute gets one that no variable can have: under its own name
+/// it would hide a function or a global of that name from the scope.
+static std::string
+target_symbol_name(const nlohmann::json &target, const std::string &name)
+{
+  const nlohmann::json *root = &target;
+  while (root->value("_type", "") == "Subscript")
+    root = &(*root)["value"];
+  return root->value("_type", "") == "Attribute" ? "." + name : name;
+}
+
 /// The variable that an assignment to @p sid binds: @p found, or the module's
 /// one, which `global s` makes `s = s.upper()` bind.
 static symbolt *bound_symbol(
@@ -9448,7 +9460,7 @@ void python_converter::get_var_assign(
   {
     // Extract name and set in symbol ID
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     annotated_name = name;
 
@@ -9663,10 +9675,10 @@ void python_converter::get_var_assign(
 
     // Normal assignment handling
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     lhs_symbol = resolve_subscript_base_symbol(
-      target, name, symbol_table_.find_symbol(sid.to_string()));
+      target, sid.get_object(), symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
     lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);

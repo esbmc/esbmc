@@ -32,7 +32,7 @@ import copy
 import itertools
 import re
 
-from preprocessor.binding_sites import binding_sites, mentions, stored_names
+from preprocessor.binding_sites import binding_sites, mentions, names_in, stored_names
 from preprocessor.function_value_dispatch import _NESTED, _UNCOPYABLE, _visible_names
 from preprocessor.function_value_types import _REFLECTIVE
 from preprocessor.receiver_classes import (_module_classes, _own_nodes, _scope_blocks,
@@ -133,7 +133,7 @@ def _nested_reads(root):
         if scope is root or not isinstance(
                 scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
-        names = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+        names = names_in(scope)
         if not isinstance(scope, ast.ClassDef):
             declared = {
                 n

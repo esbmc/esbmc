@@ -519,7 +519,8 @@ The loop of step 1a, with `i` arbitrary and `p` of `n` bytes:
 
 Acceptance: these programs as tests, each with a `_fail` variant, the loop over `x`
 above, and the measurements repeated on top of step 0g. The PR needs
-`needs-svcomp-run`.
+`needs-svcomp-run`. It applies directly, without an option (maintainer's decision,
+2026-12-31).
 
 **Step 0e. No-op-cycle guards.** Under `--termination` this drops the assumption
 of a no-op-cycle guard over variables. A constant guard (`if (1)` at the end of a

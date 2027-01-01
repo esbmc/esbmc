@@ -13,7 +13,7 @@ it cannot type keeps the refusal.
 
 import ast
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import names_in, parent_map
 from preprocessor.function_value_types import _TAGGABLE, _Analysis, _differ
 
 _HOOKS = {"setattr", "delattr", "getattr", "vars", "__dict__", "__setattr__", "__getattr__"}
@@ -85,7 +85,7 @@ def _mark(module, attr, held):
 
 
 def _reflective(module):
-    names = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    names = names_in(module)
     names |= {n.attr for n in ast.walk(module) if isinstance(n, ast.Attribute)}
     return bool(names & _HOOKS)
 

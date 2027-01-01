@@ -546,6 +546,25 @@ ATOI_DEF(atoll, long long, LLONG)
 
 #undef ATOI_DEF
 
+/* A variable that this program set, or that it removed if VALUE is null. The
+ * newest entry of a name counts. */
+struct __esbmc_variable
+{
+  const char *name;
+  char *value;
+  struct __esbmc_variable *next;
+};
+static struct __esbmc_variable *__esbmc_environment = NULL;
+
+static struct __esbmc_variable *__esbmc_find_variable(const char *name)
+{
+__ESBMC_HIDE:;
+  struct __esbmc_variable *entry = __esbmc_environment;
+  while (entry && strcmp(entry->name, name) != 0)
+    entry = entry->next;
+  return entry;
+}
+
 char *getenv(const char *name)
 {
 __ESBMC_HIDE:;
@@ -561,6 +580,10 @@ __ESBMC_HIDE:;
   if (strchr(name, '=') != NULL)
     return NULL;
 
+  struct __esbmc_variable *entry = __esbmc_find_variable(name);
+  if (entry)
+    return entry->value;
+
   // Non-deterministically model whether the variable exists
   _Bool found = nondet_bool();
   if (!found)
@@ -574,6 +597,74 @@ __ESBMC_HIDE:;
   buffer[buf_size - 1] = 0;
   return buffer;
 }
+
+#if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
+static void __esbmc_set_variable(const char *name, char *value)
+{
+__ESBMC_HIDE:;
+  struct __esbmc_variable *entry =
+    __ESBMC_alloca(sizeof(struct __esbmc_variable));
+  entry->name = name;
+  entry->value = value;
+  entry->next = __esbmc_environment;
+  __esbmc_environment = entry;
+}
+
+static char *__esbmc_copy_text(const char *text)
+{
+__ESBMC_HIDE:;
+  char *copy = __ESBMC_alloca(strlen(text) + 1);
+  return strcpy(copy, text);
+}
+
+static _Bool __esbmc_bad_variable(const char *name)
+{
+__ESBMC_HIDE:;
+  if (name && *name && !strchr(name, '='))
+    return 0;
+  errno = EINVAL;
+  return 1;
+}
+
+int setenv(const char *name, const char *value, int overwrite)
+{
+__ESBMC_HIDE:;
+  if (__esbmc_bad_variable(name))
+    return -1;
+  if (nondet_bool())
+  {
+    errno = ENOMEM;
+    return -1;
+  }
+  char *old = overwrite ? NULL : getenv(name);
+  __esbmc_set_variable(
+    __esbmc_copy_text(name), old ? old : __esbmc_copy_text(value));
+  return 0;
+}
+
+int unsetenv(const char *name)
+{
+__ESBMC_HIDE:;
+  if (__esbmc_bad_variable(name))
+    return -1;
+  __esbmc_set_variable(__esbmc_copy_text(name), NULL);
+  return 0;
+}
+
+/* TEXT itself becomes part of the environment: changing it changes the value.
+ */
+int putenv(char *text)
+{
+__ESBMC_HIDE:;
+  char *name = __esbmc_copy_text(text);
+  char *sign = strchr(name, '=');
+  if (!sign)
+    return unsetenv(name);
+  *sign = 0;
+  __esbmc_set_variable(name, text + (sign - name) + 1);
+  return 0;
+}
+#endif
 
 void *ldv_malloc(size_t size)
 {

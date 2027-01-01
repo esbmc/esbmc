@@ -553,6 +553,15 @@ public:
     return integer_spelling(scalar_kind(type)) == "fixed_width_unsigned";
   }
 
+  /// A Python int in the type of the C helper that computed it: `size_t` from
+  /// len(), `int` from str.find().
+  static bool is_c_helper_int(const typet &type)
+  {
+    const type2tc kind = scalar_kind(type);
+    return (kind == size_type2() || kind == int_type2()) &&
+           !is_numpy_numeric_element(kind) && !is_fixed_width_unsigned(type);
+  }
+
   /// A scalar a NumPy operation reads at its dtype: a tagged integer, or a
   /// float narrower than a Python float.
   static bool is_numpy_scalar_type(const typet &type)

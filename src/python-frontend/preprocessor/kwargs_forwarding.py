@@ -1,7 +1,7 @@
 """A subclass `__init__` that forwards its **kwargs to its base's (#9465).
 
 `class Child(Base)` whose `__init__(self, **kwargs)` calls `Base.__init__(self, **kwargs)` or
-`super().__init__(**kwargs)`, where both read **kwargs only as `kwargs.get("key", constant)`.
+`super().__init__(**kwargs)`, where both read **kwargs only as `kwargs.get("key", default)`.
 Each such `__init__` gets a defaulted parameter per key it reads, the forwarding call passes the
 base's keys by name, and each construction keeps its keywords. The base ignores the keys only the
 subclass reads, as it does in CPython, where it receives them in its **kwargs.
@@ -11,9 +11,10 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import classes_by_name, has_star_import
+from preprocessor.binding_sites import classes_by_name, has_star_import, is_name
 from preprocessor.check_type_lowering import _bound_names
-from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
+from preprocessor.kwargs_gets import (kwargs_get_defaults, read_kwargs_gets_as_parameters,
+                                      same_default)
 
 
 def _takes_self_and_kwargs(args):
@@ -76,10 +77,6 @@ def _get_defaults(init, skip=None):
     return None if names & defaults.keys() else defaults
 
 
-def _same_constant(a, b):
-    return type(a.value) is type(b.value) and a.value == b.value
-
-
 def _reaches_init_unseen(module, forwarding_funcs):
     """Whether `module` can run an `__init__` other than through a construction
     by class name or one of `forwarding_funcs`: `type(...)`, `__class__` or
@@ -121,11 +118,13 @@ def _passes_only(calls, keys):
 
 def _base_of(module, child):
     """The class `child` derives from, when that is its one base, a class of
-    `module` with no base of its own; else None."""
+    `module` with no base of its own but `object`; else None."""
     if len(child.bases) != 1 or not isinstance(child.bases[0], ast.Name):
         return None
     base = classes_by_name(module).get(child.bases[0].id)
-    return base if base is not None and not base.bases else None
+    if base is None or any(not is_name(b, "object") for b in base.bases):
+        return None
+    return base
 
 
 def _family(module, child):
@@ -145,7 +144,7 @@ def _family(module, child):
     base_keys = _get_defaults(base_init)
     if child_keys is None or base_keys is None or not child_keys.keys() | base_keys.keys():
         return None
-    if any(not _same_constant(child_keys[k], base_keys[k])
+    if any(not same_default(child_keys[k], base_keys[k])
            for k in child_keys.keys() & base_keys.keys()):
         return None
     return base, base_init, child_init, forwards[0], child_keys, base_keys
