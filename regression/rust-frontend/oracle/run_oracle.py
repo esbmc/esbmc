@@ -91,6 +91,8 @@ FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
 SIGABRT = -6
 ABORT = "abort"
+OVERFLOWED = "has overflowed its stack"
+CHOOSES_STATUS = re.compile(r"\bprocess::exit\b|\bExitCode\b")
 KANI_ABORT = "Function abort() was invoked"
 KANI_EXIT = "fn kani_exit(_: i32) -> ! { kani::assume(false); unreachable!() } "
 CLEANUP_ABORT = "panic in a destructor during cleanup"
@@ -696,7 +698,7 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+def run(binary, inputs, seed=None, timeout=20, backtrace="0", chooses_status=False):
     env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
@@ -710,10 +712,13 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
                           timeout=timeout)
     if "panicked at" in proc.stderr and "esbmc-oracle:" in proc.stderr.split("panicked at")[1]:
         raise RuntimeError(f"oracle harness error: {proc.stderr}")
-    # A status that the program chose, or 1 for an `Err` from `main`, is no failure.
-    chosen = proc.returncode > 0 and not any(
-        mark in proc.stderr for mark in ("panicked at", "esbmc-oracle: need ", LEAK))
-    return 0 if chosen else proc.returncode, proc.stderr
+    # A `main` that returns `Err` exits with status 1, which is no panic.
+    returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
+                    and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
+    # Neither is a status that a program chose which can choose one.
+    chosen = chooses_status and proc.returncode > 0 and not any(
+        mark in proc.stderr for mark in ("panicked at", "esbmc-oracle: need ", "LeakSanitizer"))
+    return 0 if returned_err or chosen else proc.returncode, proc.stderr
 
 
 class Fixture:
@@ -737,6 +742,7 @@ class Fixture:
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.random_hasher = RANDOM_HASHER in text
+        self.chooses_status = CHOOSES_STATUS.search(text) is not None
         self.cex = None
 
     @staticmethod
@@ -864,10 +870,13 @@ class Fixture:
         self.cex = values, int(prop["line"]), prop["msg"].strip()
         return self.cex
 
+    def run(self, binary, inputs, seed=None, backtrace="0"):
+        return run(binary, inputs, seed, backtrace=backtrace, chooses_status=self.chooses_status)
+
     def check_failed(self, binary):
         values, line, msg = self.counterexample()
         for _ in range(max(1, self.args.random) if self.random_hasher else 1):
-            status, stderr = run(binary, values)
+            status, stderr = self.run(binary, values)
             if status != 0:
                 break
         panic = PANIC.search(stderr)
@@ -880,7 +889,7 @@ class Fixture:
         # a failed unsafe-precondition check aborts without unwinding.
         elif status == SIGSEGV and msg.startswith("dereference failure"):
             segfault = True
-        elif status == SIGABRT and msg == ABORT and not panic:
+        elif status == SIGABRT and msg == ABORT and not panic and OVERFLOWED not in stderr:
             aborted = True
         elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
                            and NON_UNWINDING not in stderr):
@@ -912,7 +921,7 @@ class Fixture:
         # ESBMC reports the crate's line that called it, the backtrace's
         # innermost frame in the fixture.
         if panic["file"].startswith("/rustc/"):
-            _, trace = run(binary, values, backtrace="1")
+            _, trace = self.run(binary, values, backtrace="1")
             frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
             if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
                 return True, f"inputs {values} panic in a call at line {line}: {msg}"
@@ -931,7 +940,7 @@ class Fixture:
         failures = []
         pending = {}
         with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
-            pending[pool.submit(run, binary, [])] = []
+            pending[pool.submit(self.run, binary, [])] = []
             while pending:
                 done, _ = concurrent.futures.wait(pending,
                                                   return_when=concurrent.futures.FIRST_COMPLETED)
@@ -946,7 +955,7 @@ class Fixture:
                             pool.shutdown(cancel_futures=True)
                             return None
                         for v in values:
-                            pending[pool.submit(run, binary, prefix + [v])] = prefix + [v]
+                            pending[pool.submit(self.run, binary, prefix + [v])] = prefix + [v]
                         continue
                     runs += 1
                     if status == 0:
@@ -972,7 +981,7 @@ class Fixture:
             kind += f", wide boundary + {self.args.random} random"
             with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
                 seeds = {
-                    pool.submit(run, binary, [], seed): seed
+                    pool.submit(self.run, binary, [], seed): seed
                     for seed in range(self.args.random)
                 }
                 for future in concurrent.futures.as_completed(seeds):
@@ -1017,8 +1026,12 @@ class Fixture:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         if "dbg!" in text:
             text = KANI_DBG + text
-        if "std::process::exit" in text and "mod std " not in text:
-            text = KANI_EXIT + text.replace("std::process::exit", "kani_exit")
+        # Kani names the crate after the file.
+        text = re.sub(r"^#!\[crate_name = .*\]$", "", text, flags=re.M)
+        # With its own `mod std`, a fixture calls std's function by `::std`.
+        name = "::std::process::exit" if "mod std " in text else "std::process::exit"
+        if name in text:
+            text = KANI_EXIT + text.replace(name, "crate::kani_exit")
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
         env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}

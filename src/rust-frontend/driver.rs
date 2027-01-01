@@ -12084,12 +12084,14 @@ fn lower<'tcx>(
                     // A process abort ends the run abnormally, so a path that
                     // reaches one is reported as a failure.
                     ("core", "std::intrinsics::abort", [], None)
-                    | ("std", "std::process::abort", [], None) => {
+                    | ("std", "std::process::abort", [], None)
+                        if !id.is_local() =>
+                    {
                         t.op = Op::Panic;
                         message = "abort".into();
                     }
                     // Ends the run with any status, without running destructors.
-                    ("std", "std::process::exit", [_], None) => {
+                    ("std", "std::process::exit", [_], None) if !id.is_local() => {
                         t.op = Op::Assume;
                         t.arg = FfiOperand::bits(Type::Boolean, 0);
                     }
