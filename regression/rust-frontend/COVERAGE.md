@@ -8861,3 +8861,27 @@ Named next by the `ManuallyDrop` increment. No irep2 extension, no FFI change, n
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row. A `Box<dyn FnOnce>` of a `fn` pointer is rejected (`unsupported Rust dyn call`), as on master.
 - Next run: `sort_by_cached_key`, that `Box<dyn FnOnce>`, or `transmute` in the crate.
+
+## `dyn Fn` objects of `fn` pointers increment
+
+Named next by the `FnOnce` increment, and widened to `dyn Fn` and `dyn FnMut`, which were rejected at the same line. No irep2 extension, no FFI change, no C++ change and no
+shared code.
+
+- Fixtures (new, 18): those in the matrix row, all with a verdict.
+- GOTO (`box_dyn_fn_once_fn_pointer_fail`, `<dyn FnOnce(u8) -> u8 as FnOnce<(u8,)>>::call_once`): `IF _1.vtable == 0 THEN GOTO 1`,
+  `ASSIGN _3=(unsigned char (*)(unsigned char) *)_1.data`, `FUNCTION_CALL: _0=*(*_3)(_2.0)`; any other tag reaches `ASSERT 0`.
+- Rust fixtures (the commands of `scripts/ci/rust_regressions.sh`): Bitwuzla 0.9.0 4385/4385, Z3 4.13.3 4360/4360; 25 are pinned to Bitwuzla. Unit tests: 1042/1042.
+  Built with LLVM 18.1.3.
+- The driver writes the same MIR as master, or the same rejection, for the 4367 other fixtures.
+- Native oracle: 17 of 18 agree, 7 of the 8 passing ones on every input and `dyn_fn_pointer_mixed_pass` on boundary and 10000 random ones. Kani 0.69.0: 14 of 17 agree; `_leak_fail` is not given to it. The others have undefined behaviour and no
+  panic to compare. `dyn_fn_pointer_uninit_arg_fail` shows nothing natively, and Kani accepts it, as it does not check for uninitialised memory by default. Kani fails
+  `dyn_fn_pointer_dangling_fail` at the same line as `pointer invalid`, and `dyn_fn_pointer_uninit_fail` with a null or invalid pointer. With the counterexamples of Z3,
+  the native oracle also disagrees on `dyn_fn_pointer_uninit_fail`: the program crashes, and ESBMC reports the uninitialised read. Miri (one input each) agrees with all
+  18 and reports undefined behaviour for these 3.
+- Mutation (both solvers): master's driver fails the 18. Of the 16 without `_uninit_arg_*`, swapping the arguments fails 4, one callee for every tag 3, and no call at all
+  at least 11.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): the driver writes the same output as master for all: 355 (43.9%) lower, the
+  frontend rejects 21 (2.6%) and rustc 433 (53.5%). Conversion only. Of the 21, 5 stop at a `transmute` in the crate and 4 at a library call.
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: a loop that calls such an object needs a bound, as k-induction has no inductive step for a call through a pointer.
+- Next run: function contracts (esbmc#14656), or `sort_by_cached_key`.
