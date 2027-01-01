@@ -1,6 +1,6 @@
 # Finish moving the pointer analysis to IREP2
 
-**Status at 2027-01-01:** steps 1-7 done. Step 8 is next. Parent record:
+**Status at 2027-01-01:** done. Parent record:
 [`irep2-migration.md`](irep2-migration.md).
 
 **Finding.** `src/pointer-analysis` already runs on `expr2tc`/`type2tc`: value sets, Andersen and nearly all of `dereference.cpp`. What is left is about 20 legacy sites (master `d890449fcf`), so this is a cleanup with one hard part: alignment.
@@ -29,6 +29,7 @@
    - *Done:* `symbolt::explicit_alignment()`, `is_const_qualified()` and `is_immutable_binding()`, which still read the legacy type. They replace every such read here.
    - *Done:* `symbolt::has_exact_alignment()`, which the solver reads.
 8. **Lock it in.** Add a CI grep that fails on new legacy uses here; update the module README and `irep2-migration.md`.
+   - *Done:* `scripts/irep2-migration/check_legacy_free.sh`, which the code-style job runs.
 
 ## Risks
 - **Missed or false alignment bugs** (steps 4-7): a lost `packed` or `pack(n)` changes verdicts without a crash.
