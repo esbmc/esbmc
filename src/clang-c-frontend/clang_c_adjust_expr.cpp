@@ -222,6 +222,7 @@ void clang_c_adjust::adjust_expr(exprt &expr)
     // Just check operands of everything else
     adjust_operands(expr);
     adjust_base_to_derived(expr);
+    adjust_row_pointer_elements(expr);
   }
 }
 
@@ -1233,6 +1234,20 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
   }
 
   expr.type().subtype() = op.type();
+}
+
+// adjust_address_of makes &row, and a decayed matrix, a pointer to the first
+// element of the row. An element of an array initializer is read with its own
+// type, so cast it back to the pointer to a row it was declared as.
+void clang_c_adjust::adjust_row_pointer_elements(exprt &init)
+{
+  if (!init.is_constant() || !init.type().is_array())
+    return;
+
+  const typet elem_type = init.type().subtype();
+  if (elem_type.is_pointer() && elem_type.subtype().is_array())
+    for (exprt &elem : init.operands())
+      gen_typecast(ns, elem, elem_type);
 }
 
 void clang_c_adjust::adjust_dereference(exprt &deref)
