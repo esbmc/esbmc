@@ -8414,8 +8414,17 @@ static nlohmann::json list_at(const nlohmann::json &node, const char *key)
   return node.value(key, nlohmann::json::array());
 }
 
+/// Whether @p node is a constant, or an operator such as the `-` of `-1` on
+/// one.
+static bool is_literal(const nlohmann::json &node)
+{
+  return node.is_object() &&
+         (node_type_of(node) == "UnaryOp" ? is_literal(node["operand"])
+                                          : node_type_of(node) == "Constant");
+}
+
 /// The value that @p call passes by keyword for parameter @p name, else the
-/// constant @p fallback, or null when it is neither.
+/// literal @p fallback, or null when it is neither.
 static nlohmann::json keyword_or_default(
   const nlohmann::json &call,
   const std::string &name,
@@ -8424,9 +8433,7 @@ static nlohmann::json keyword_or_default(
   for (const auto &keyword : list_at(call, "keywords"))
     if (keyword["arg"] == name)
       return keyword["value"];
-  return fallback.is_object() && node_type_of(fallback) == "Constant"
-           ? fallback
-           : nlohmann::json();
+  return is_literal(fallback) ? fallback : nlohmann::json();
 }
 
 /// Whether @p call or the signature @p params packs or unpacks arguments.
