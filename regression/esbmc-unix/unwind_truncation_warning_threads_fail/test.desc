@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3 --no-unwinding-assertions
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+\d+\s+i is not 2$
+^VERIFICATION FAILED$

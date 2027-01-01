@@ -1,0 +1,7 @@
+CORE
+main.c
+--no-pointer-check --all-runs --z3 --z3-opt rlimit=200000 --multi-property --smt-symex-guard
+^ERROR: SMT solver failed
+^  NOT CHECKED .*no factors$
+^  PASSED .*s is at most 2$
+\A(?![\s\S]*^VERIFICATION SUCCESSFUL$)

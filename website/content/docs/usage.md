@@ -548,7 +548,7 @@ What a verdict means depends on how loops are bounded:
 
   ```
   ** 0 of 1 properties failed, 1 passed
-  WARNING: the unwinding bound cut a loop short while unwinding checks were disabled, so paths past the bound were assumed away rather than verified; this result holds only up to that bound
+  WARNING: the unwinding bound cut a loop or recursion short while unwinding checks were disabled, so paths past the bound were assumed away rather than verified; this result holds only up to that bound
 
   VERIFICATION SUCCESSFUL
   ```
