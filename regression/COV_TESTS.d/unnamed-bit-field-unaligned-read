@@ -1,0 +1,2 @@
+regression/esbmc/unnamed_bit_field_unaligned_read
+regression/esbmc/unnamed_bit_field_unaligned_read_fail
