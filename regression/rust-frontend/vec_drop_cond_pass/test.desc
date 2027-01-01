@@ -1,4 +1,4 @@
 CORE
 main.rs
---incremental-bmc
+--incremental-bmc --bitwuzla
 ^VERIFICATION SUCCESSFUL$
