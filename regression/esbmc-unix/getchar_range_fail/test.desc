@@ -2,5 +2,5 @@ CORE
 main.c
 --multi-property
 ^VERIFICATION FAILED$
-^  file main\.c line 8 .*$
-^  file main\.c line 9 .*$
+^  file .*main\.c line 8 .*$
+^  file .*main\.c line 9 .*$
