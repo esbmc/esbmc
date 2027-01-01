@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  downcast_unchecked to a type the value does not have$
+^VERIFICATION FAILED$

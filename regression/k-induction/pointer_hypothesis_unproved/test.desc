@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 3
+^\s+UNKNOWN\s+\[main\.assertion\.1\]\s+line\s+11\s+p stays in the array \(inductive step could not prove this claim\)$
+^\s+UNKNOWN\s+\[main\.array-bounds-violated\.1\]\s+line\s+12\s+.*$
+^VERIFICATION UNKNOWN$

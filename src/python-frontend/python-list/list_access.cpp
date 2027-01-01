@@ -4890,8 +4890,6 @@ exprt python_list::hold_inner_list(
   const locationt loc = converter_.get_location_from_decl(list_value_);
 
   symbolt &inner_sym = converter_.create_tmp_symbol(
-    list_value_, "$nested_list$", elem_type, exprt());
-
     list_value_, "$nested_list$", inner.type(), exprt());
   code_declt inner_decl(build_symbol(inner_sym));
   inner_decl.location() = loc;

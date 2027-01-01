@@ -352,7 +352,7 @@ exprt build_xor(const exprt &a, const exprt &b)
 // c:@__ESBMC_rounding_mode (0, round to nearest). Left as a plain add, the C
 // adjuster names the mode `__ESBMC_rounding_mode` (CPROVER_PREFIX), which no
 // assignment reaches, so the solver could pick any rounding.
-static expr2tc rounding_mode()
+expr2tc rounding_mode()
 {
   return symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
 }
@@ -450,6 +450,12 @@ static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
   return args2;
 }
 
+exprt build_struct(const typet &t, const std::vector<exprt> &members)
+{
+  return migrate_expr_back(
+    constant_struct2tc(migrate_type(t), migrate_args(members)));
+}
+
 expr2tc build_call_expr2(
   const symbolt &fn,
   const type2tc &return_type,
@@ -499,6 +505,17 @@ expr2tc build_call2(
   expr2tc callee2;
   migrate_expr(callee, callee2);
   return side_effect_function_call2tc(return_type, callee2, migrate_args(args));
+}
+
+expr2tc build_call2(
+  const expr2tc &callee,
+  const type2tc &return_type,
+  const std::vector<expr2tc> &args,
+  const locationt &location)
+{
+  expr2tc call = side_effect_function_call2tc(return_type, callee, args);
+  to_sideeffect2t(call).location = location;
+  return call;
 }
 
 exprt build_call(

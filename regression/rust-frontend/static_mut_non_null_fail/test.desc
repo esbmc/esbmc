@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: before != 4 \|\| read != 7
+^VERIFICATION FAILED$

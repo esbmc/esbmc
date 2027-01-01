@@ -6654,18 +6654,15 @@ std::vector<exprt> numpy_call_expr::symmetric_eigenvalues(
 exprt numpy_call_expr::linalg_tuple(const std::vector<exprt> &parts)
 {
   std::vector<typet> types;
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   for (const exprt &part : parts)
   {
-    const exprt symbol = part.id() == "symbol" ? part : stored(part);
     types.push_back(part.type());
-    expr2tc member;
-    migrate_expr(symbol, member);
-    members.push_back(member);
+    members.push_back(part.id() == "symbol" ? part : stored(part));
   }
   const struct_typet type =
     converter_.get_tuple_handler().create_tuple_struct_type(types);
-  return migrate_expr_back(constant_struct2tc(migrate_type(type), members));
+  return python_expr::build_struct(type, members);
 }
 
 // A temporary holding `value`, which the relations over a result read as
