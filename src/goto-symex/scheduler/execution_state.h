@@ -592,8 +592,8 @@ public:
   read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
 
   /** --partial-order: the element of the array \p pointee, or the field of
-   *  the struct \p pointee, that \p root, a dereference of its type, names
-   *  by its pointer's offset, or nil. */
+   *  the struct \p pointee or of its struct elements, that \p root, a
+   *  dereference of its type, names by its pointer's offset, or nil. */
   expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
   expr2tc pointee_field(const expr2tc &root, const expr2tc &pointee);
 
