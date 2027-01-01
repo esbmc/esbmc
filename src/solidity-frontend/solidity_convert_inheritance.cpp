@@ -78,7 +78,7 @@ void solidity_convertert::merge_inheritance_ast(
 {
   log_debug("solidity", "@@@ Merging AST for contract {}", c_name);
   // we have merged this contract
-  if (merged_list.count(c_name) > 0)
+  if (merged_list.contains(c_name))
     return;
 
   if (linearizedBaseList[c_name].size() > 1)
@@ -92,7 +92,7 @@ void solidity_convertert::merge_inheritance_ast(
       std::string i_name = contractNamesMap[*i_ptr];
       if (linearizedBaseList[i_name].size() > 1)
       {
-        if (merged_list.count(i_name) == 0)
+        if (!merged_list.contains(i_name))
         {
           merged_list.insert(i_name);
           merge_inheritance_ast(i_name, c_node, merged_list);
@@ -133,7 +133,7 @@ void solidity_convertert::merge_inheritance_ast(
 
         // for virtual/override function
         assert(i.contains("name"));
-        std::string i_name = i["name"].get<std::string>() == ""
+        std::string i_name = i["name"].get<std::string>().empty()
                                ? i["kind"].get<std::string>()
                                : i["name"].get<std::string>();
         assert(!i_name.empty());
@@ -157,7 +157,7 @@ void solidity_convertert::merge_inheritance_ast(
               c_i["nodeType"] == "FunctionDefinition")
             {
               assert(c_i.contains("name"));
-              std::string c_iname = c_i["name"].get<std::string>() == ""
+              std::string c_iname = c_i["name"].get<std::string>().empty()
                                       ? c_i["kind"].get<std::string>()
                                       : c_i["name"].get<std::string>();
               assert(!c_iname.empty());

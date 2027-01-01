@@ -122,7 +122,7 @@ std::set<std::string> targets_of(const value_sett &vs, const std::string &id)
 bool points_to(const std::set<std::string> &targets, const std::string &object)
 {
   for (const std::string &t : targets)
-    if (t.find(object) != std::string::npos)
+    if (t.contains(object))
       return true;
   return false;
 }
@@ -227,7 +227,7 @@ TEST_CASE("make_union never shrinks the destination", "[symex][value-set]")
   REQUIRE(self.values.size() >= produced.values.size());
   for (const auto &entry : produced.values)
   {
-    auto *it = self.values.find(entry.first);
+    const auto *it = self.values.find(entry.first);
     REQUIRE(it != nullptr);
     REQUIRE(it->object_map.size() >= entry.second.object_map.size());
   }

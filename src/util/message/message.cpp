@@ -74,6 +74,6 @@ void messaget::statet::set_flushln() const
 {
 /* Win32 interprets _IOLBF as _IOFBF (and then chokes on size=0) */
 #if !defined(_WIN32) || defined(_WIN64) || defined(__CYGWIN__)
-  setvbuf(out, NULL, _IOLBF, 0);
+  setvbuf(out, nullptr, _IOLBF, 0);
 #endif
 }

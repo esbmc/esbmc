@@ -75,7 +75,7 @@ std::string jimple_label::to_string() const
 {
   std::ostringstream oss;
   oss << "Label: " << this->label;
-  for (auto member : this->members->members)
+  for (const auto &member : this->members->members)
     oss << "\n\t\t\t" << member->to_string();
   return oss.str();
 }
@@ -243,7 +243,7 @@ void jimple_invoke::from_json(const json &j)
   j.at("method").get_to(method);
   if (j.contains("variable"))
     j.at("variable").get_to(variable);
-  for (auto x : j.at("parameters"))
+  for (const auto &x : j.at("parameters"))
   {
     parameters.push_back(std::move(jimple_expr::get_expression(x)));
   }
@@ -265,7 +265,7 @@ expr2tc jimple_invoke::to_code2t(
     "java.lang.String",
     "java.lang.AssertionError"};
 
-  if (modelled_elsewhere.count(base_class))
+  if (modelled_elsewhere.contains(base_class))
     return code_skip2tc(get_empty_type(), loc);
 
   const locationt &nil = static_cast<const locationt &>(get_nil_irep());
@@ -274,11 +274,12 @@ expr2tc jimple_invoke::to_code2t(
   oss << base_class << ":" << method;
   expr2tc function = symbol_expr2tc(*ctx.find_symbol(oss.str()));
 
-  std::vector<expr2tc> args, ops;
+  std::vector<expr2tc> args;
+  std::vector<expr2tc> ops;
 
   // The @this / @parameterN assignments mirror to_exprt: the arguments alone
   // do not bind the callee's parameter symbols.
-  if (variable != "")
+  if (!variable.empty())
   {
     expr2tc this_expression =
       jimple_symbol(variable).to_expr2t(ctx, class_name, function_name);

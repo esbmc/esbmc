@@ -82,7 +82,7 @@ public:
 #endif
 
   // Choose largest integral type to use. Must be >= twodig_t.
-#if defined __GNUG__
+#ifdef __GNUG__
   typedef long long llong_t;
   typedef unsigned long long ullong_t;
 #elif defined _MSC_VER // || defined __BORLANDC__

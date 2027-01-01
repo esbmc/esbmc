@@ -32,7 +32,7 @@ SCENARIO("assumptions hold for one query", "[solvers][bitwuzla]")
   solver->assert_expr(implies2tc(a, equality2tc(x, from_integer(1, u8))));
   solver->assert_expr(implies2tc(b, equality2tc(x, from_integer(2, u8))));
 
-  auto value_of_x = [&]() {
+  auto value_of_x = [&] {
     return to_constant_int2t(solver->get(x)).value.to_uint64();
   };
 

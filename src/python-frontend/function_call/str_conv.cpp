@@ -35,7 +35,7 @@ constexpr unsigned int UTF8_2_BYTE_MAX = 0x7FF;
 constexpr unsigned int UTF8_3_BYTE_MAX = 0xFFFF;
 constexpr unsigned int UTF8_4_BYTE_MAX = 0x10FFFF;
 
-static std::string utf8_encode(unsigned int int_value)
+std::string utf8_encode(unsigned int int_value)
 {
   /**
    * Convert an integer value into its UTF-8 character equivalent
@@ -100,7 +100,7 @@ std::string py_str_from_double(double d)
   // it when the strip above removed the fractional part entirely. Guard on a
   // trailing digit so non-numeric spellings (inf/nan) are left untouched.
   if (
-    str_val.find('.') == std::string::npos && !str_val.empty() &&
+    !str_val.contains('.') && !str_val.empty() &&
     std::isdigit(static_cast<unsigned char>(str_val.back())))
     str_val += ".0";
 
@@ -751,10 +751,7 @@ exprt function_call_expr::handle_ascii() const
 
     // CPython prefers single quotes, switching to double quotes only when the
     // string contains ' but not ".
-    const char quote =
-      (s.find('\'') != std::string::npos && s.find('"') == std::string::npos)
-        ? '"'
-        : '\'';
+    const char quote = (s.contains('\'') && !s.contains('"')) ? '"' : '\'';
 
     // cp is a Unicode code point (<= 0x10FFFF), so an unsigned int holds it
     // and the widest escape is \U + 8 hex digits; using %08x (not %08lx) keeps
@@ -973,7 +970,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
   int width = 0;
   while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
   {
-    width = width * 10 + (s[i++] - '0');
+    width = (width * 10) + (s[i++] - '0');
     if (width > 1000000)
       return std::nullopt;
   }
@@ -989,7 +986,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
     prec = 0;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
     {
-      prec = prec * 10 + (s[i++] - '0');
+      prec = (prec * 10) + (s[i++] - '0');
       if (prec > 1000000)
         return std::nullopt;
     }
@@ -1101,7 +1098,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
         if (n < 0)
           return std::nullopt;
         digits.resize(static_cast<size_t>(n));
-        std::snprintf(&digits[0], static_cast<size_t>(n) + 1, f, p, ad);
+        std::snprintf(digits.data(), static_cast<size_t>(n) + 1, f, p, ad);
       }
       if (type == 'F' || type == 'E' || type == 'G')
         for (char &ch : digits)
