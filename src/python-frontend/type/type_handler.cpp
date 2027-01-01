@@ -83,8 +83,10 @@ typet type_handler::python_int_typet()
 
 typet type_handler::int_storage_type(const typet &t)
 {
-  return type_utils::scalar_kind(t) == python_int_type2() ? long_long_int_type()
-                                                          : t;
+  return type_utils::scalar_kind(t) == python_int_type2() ||
+             type_utils::is_c_helper_int(t)
+           ? long_long_int_type()
+           : t;
 }
 
 type_handler::type_handler(const python_converter &converter)

@@ -1120,8 +1120,11 @@ bool python_list::may_equal_other_number_type(
   // bits, which would truncate a wider one.
   const std::vector<typet> number_types = {
     long_long_int_type(), double_type(), bool_type()};
+  const typet item_type = type_utils::is_c_helper_int(item.type())
+                            ? long_long_int_type()
+                            : item.type();
   if (
-    std::find(number_types.begin(), number_types.end(), item.type()) ==
+    std::find(number_types.begin(), number_types.end(), item_type) ==
     number_types.end())
     return false;
   if (!list.is_symbol())
@@ -1131,7 +1134,7 @@ bool python_list::may_equal_other_number_type(
   // not follow that argument's aliases.
   const symbolt *sym = converter_.find_symbol(id);
   return (sym && sym->is_parameter) ||
-         elem_types().uniform_element_type(id) != item.type() ||
+         elem_types().uniform_element_type(id) != item_type ||
          may_alias(converter_.ast(), id.substr(id.rfind('@') + 1));
 }
 
