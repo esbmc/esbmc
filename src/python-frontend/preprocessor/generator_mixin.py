@@ -79,7 +79,7 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 class _GeneratorConsumerScan:
     """Per scope, the names used and stored, each `g = genfunc(...)` binding
     and each `next(g)` call, with the context it runs in: "linear", "loop",
-    "try" or "branch"."""
+    "try", "loop-try" (a try body in a loop) or "branch"."""
 
     def __init__(self, gen_defs, whole_value, new_scope, branching):
         self.gen_defs = gen_defs
@@ -133,6 +133,8 @@ class _GeneratorConsumerScan:
 
     def _child_ctx(self, n, field, ctx):
         if field == "body" and isinstance(n, _LOOPS + (ast.Try, )):
+            if isinstance(n, ast.Try) and ctx in ("loop", "loop-try"):
+                return "loop-try"
             if ctx != "linear":
                 return "branch"
             return "try" if isinstance(n, ast.Try) else "loop"
@@ -1038,7 +1040,8 @@ class GeneratorMixin:
             one inside a try body. A generator whose only yield sits in a loop
             gives the same value at every call, so after the first call any
             position works, and the first may be an assignment directly in a
-            straight-line loop, whose setup _hoist_generator_inits emits;
+            straight-line loop, whose setup _hoist_generator_inits emits, or in
+            a try body there, when that setup cannot raise;
           * no name the generator binds is used by the caller, nor (in a
             function) any name it reads bound by the caller.
 
@@ -1118,10 +1121,16 @@ class GeneratorMixin:
     def _consumers_in_order(self, var, scan, gen_defs):
         """Whether every next(var) can be inlined at its place in the source."""
         uses = scan.calls.get(var, [])
-        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        setup, yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)
         only_loop = len(yields) == 1 and yields[0][3]
+        # A setup moved before the loop leaves the try that catches what it raises.
+        quiet = all(
+            isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, ast.Constant)
+            for s in setup)
+        loops = ("loop", "loop-try") if quiet else ("loop", )
         return self._consumers_fit(var, scan) and all(
-            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            self._use_in_order(i == 0, i == len(uses) -
+                               1, "loop" if c in loops else c, kind, only_loop)
             for i, (_, c, kind) in enumerate(uses))
 
     def _consumers_on_state(self, var, scan, gen_defs):
@@ -2522,7 +2531,8 @@ class GeneratorMixin:
 
     def _hoist_generator_inits(self, body, template_node):
         """
-        Scan a loop body for direct `var = next(gen_var)` assignments.
+        Scan a loop body, and the try bodies in it, for direct
+        `var = next(gen_var)` assignments.
         For each normal generator whose outer_init hasn't been emitted yet,
         deep-copy the outer_init statements and return them (to be placed
         before the loop), and mark the generator as initialized so that
@@ -2531,6 +2541,8 @@ class GeneratorMixin:
 
         pre_stmts = []
         for stmt in body:
+            if isinstance(stmt, ast.Try):
+                pre_stmts += self._hoist_generator_inits(stmt.body, template_node)
             if not isinstance(stmt, ast.Assign):
                 continue
             info = self._find_generator_next_call(stmt.value)
