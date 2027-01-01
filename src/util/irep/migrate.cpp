@@ -209,6 +209,12 @@ static BigInt explicit_alignment(const typet &type)
   return v;
 }
 
+/// The n of a `#pragma pack(n)` in bytes, or zero when the record has none.
+static unsigned int max_field_alignment(const typet &type)
+{
+  return atoi(type.get_string("max_field_alignment").c_str());
+}
+
 /// Type ids that carry no storage and so migrate to the empty type: an unset
 /// or nil id; an ellipsis, which is not a type at all; clang's BoundMember,
 /// the type of `obj.*pmf` before it is called, which is a placeholder rather
@@ -398,7 +404,8 @@ static type2tc migrate_type0(const typet &type)
       explicit_alignment(type),
       python_aggregate_kind(type),
       type.find("bases").is_not_nil(),
-      struct_bases(type));
+      struct_bases(type),
+      max_field_alignment(type));
   }
 
   if (type.id() == typet::t_union)
@@ -427,7 +434,8 @@ static type2tc migrate_type0(const typet &type)
       pretty_names,
       name,
       type.get_bool("packed"),
-      explicit_alignment(type));
+      explicit_alignment(type),
+      max_field_alignment(type));
   }
 
   if (type.id() == typet::t_fixedbv)
@@ -3564,6 +3572,18 @@ static void restore_type_comments(
     t.cpp_type(cpp_type);
 }
 
+/// The layout attributes that struct_type2t and union_type2t both carry.
+template <class record_type2t>
+static void migrate_layout_attributes_back(const record_type2t &ref, typet &t)
+{
+  if (ref.packed)
+    t.set("packed", true);
+  if (ref.alignment != 0)
+    t.set("alignment", constant_exprt(ref.alignment, size_type()));
+  if (ref.max_field_alignment != 0)
+    t.set("max_field_alignment", ref.max_field_alignment);
+}
+
 static typet migrate_type_back_uncached(const type2tc &ref)
 {
   switch (ref->type_id)
@@ -3588,10 +3608,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
       ref2.member_pretty_names,
       ref2.member_base_names);
     thetype.set("tag", ref2.name);
-    if (ref2.packed)
-      thetype.set("packed", true);
-    if (ref2.alignment != 0)
-      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
+    migrate_layout_attributes_back(ref2, thetype);
     if (!ref2.python_aggregate.empty())
       set_python_aggregate_kind(thetype, ref2.python_aggregate);
     migrate_struct_bases_back(ref2, thetype);
@@ -3605,10 +3622,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     thetype.components() = migrate_components_back(
       ref2.members, ref2.member_names, ref2.member_pretty_names, {});
     thetype.set("tag", ref2.name);
-    if (ref2.packed)
-      thetype.set("packed", true);
-    if (ref2.alignment != 0)
-      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
+    migrate_layout_attributes_back(ref2, thetype);
     return thetype;
   }
   case type2t::code_id:
