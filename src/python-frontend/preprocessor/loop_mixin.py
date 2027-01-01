@@ -219,6 +219,7 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        node.body = self._take_targets(node, self._has_attribute_or_item) + node.body
         self._inline_generator_iterable(node)
         node.iter = self._with_dict_item_pairs(node.iter) or node.iter
         prefix = self._lower_nested_comprehensions(node)
@@ -226,6 +227,42 @@ class LoopMixin:
         if not prefix:
             return result
         return prefix + (result if isinstance(result, list) else [result])
+
+    @staticmethod
+    def _has_attribute_or_item(target):
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return any(LoopMixin._has_attribute_or_item(elt) for elt in target.elts)
+        return isinstance(target, (ast.Attribute, ast.Subscript))
+
+    def _take_targets(self, node, is_taken, whole=False):
+        """Replace the targets of a loop for which @p is_taken holds by names, and
+        return the assignments that start its body: `o.x = t` for `for o.x in s`,
+        which becomes `for t in s`. With @p whole, take a tuple as one target."""
+        one = whole or not isinstance(node.target, (ast.Tuple, ast.List))
+        targets = [node.target] if one else node.target.elts
+        assigns = []
+        for i, target in enumerate(targets):
+            if is_taken(target):
+                name = f"ESBMC_target_{self._next_unpack_tmp_id()}"
+                targets[i] = self.create_name_node(name, ast.Store(), target)
+                value = self.create_name_node(name, ast.Load(), target)
+                assigns.append(ast.copy_location(ast.Assign(targets=[target], value=value), node))
+        if one:
+            node.target = targets[0]
+        return assigns
+
+    def _leave_only_names(self, node, arity=None):
+        """Take the targets that a loop which binds a name, or a tuple of names, of
+        @p arity if given, would skip. Its body is visited already."""
+        targets = getattr(node.target, "elts", [])
+        whole = bool(targets) and arity not in (None, len(targets))
+        whole = whole or any(isinstance(target, ast.Starred) for target in targets)
+        body = []
+        for assign in self._take_targets(node, lambda target: not isinstance(target, ast.Name),
+                                         whole):
+            visited = self.visit(assign)
+            body.extend(visited if isinstance(visited, list) else [visited])
+        node.body = body + node.body
 
     def _inline_generator_iterable(self, node):
         """Rewrite `for x in (E for v in I if C)` to `for v in I: if C: x = E`,
@@ -2490,8 +2527,10 @@ class LoopMixin:
         return iter_var_name, setup + [iter_assign], element_type
 
     def _make_target_assign(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-            self, node, target, iter_var_name, index_var, element_type):
+            self, node, iter_var_name, index_var, element_type):
         """Build `target = iter_var[index]` plus any tuple/list unpacking assigns."""
+        self._leave_only_names(node)
+        target = node.target
         current = ast.Subscript(
             value=ast.Name(id=iter_var_name, ctx=ast.Load()),
             slice=ast.Name(id=index_var, ctx=ast.Load()),
@@ -2510,8 +2549,6 @@ class LoopMixin:
         out = [assign]
         if isinstance(target, (ast.Tuple, ast.List)):
             for i, elt in enumerate(target.elts):
-                if not isinstance(elt, ast.Name):
-                    continue
                 unpack = ast.Assign(
                     targets=[ast.Name(id=elt.id, ctx=ast.Store())],
                     value=ast.Subscript(value=ast.Name(id=name, ctx=ast.Load()),
@@ -2565,7 +2602,7 @@ class LoopMixin:
                                  comparators=[self.create_constant_node(0, node)])
         self.ensure_all_locations(while_cond, node)
 
-        body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
+        body = self._make_target_assign(node, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, -1))
         body.extend(node.body)
 
@@ -2593,7 +2630,7 @@ class LoopMixin:
         setup.append(self._create_length_assignment(node, iter_var_name, length_var))
         while_cond = self._create_while_condition(node, index_var, length_var)
 
-        body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
+        body = self._make_target_assign(node, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, 1))
 
         name = body[0].target.id
@@ -2654,6 +2691,7 @@ class LoopMixin:
         loop_id = self.iterable_loop_counter
         self.iterable_loop_counter += 1
         seqs = node.iter.args
+        self._leave_only_names(node, len(seqs))
         index_var = f"ESBMC_index_{loop_id}"
 
         # Over lists, each of zip's list iterators re-reads the length of the
@@ -2682,10 +2720,8 @@ class LoopMixin:
         body = []
         target = node.target
         targets = target.elts if isinstance(target, (ast.Tuple, ast.List)) else None
-        if targets is not None and len(targets) == len(iter_names):
+        if targets is not None:
             for tgt, nm, et in zip(targets, iter_names, elem_types):
-                if not isinstance(tgt, ast.Name):
-                    continue
                 cur = ast.Subscript(value=ast.Name(id=nm, ctx=ast.Load()),
                                     slice=ast.Name(id=index_var, ctx=ast.Load()),
                                     ctx=ast.Load())
@@ -2698,14 +2734,13 @@ class LoopMixin:
                 body.append(assign)
         else:
             # Single target variable receives a tuple of the parallel elements.
-            name = self._name_id_or_none(target) or "ESBMC_loop_var"
             elts = [
                 ast.Subscript(value=ast.Name(id=nm, ctx=ast.Load()),
                               slice=ast.Name(id=index_var, ctx=ast.Load()),
                               ctx=ast.Load()) for nm in iter_names
             ]
             tup = ast.Tuple(elts=elts, ctx=ast.Load())
-            assign = ast.AnnAssign(target=ast.Name(id=name, ctx=ast.Store()),
+            assign = ast.AnnAssign(target=ast.Name(id=target.id, ctx=ast.Store()),
                                    annotation=ast.Name(id="tuple", ctx=ast.Load()),
                                    value=tup,
                                    simple=1)
