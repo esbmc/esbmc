@@ -1854,13 +1854,6 @@ goto_programt code_contractst::generate_checking_wrapper(
 
     // 3b-i. Snapshot global variables
     auto globals = frame_enforcert::collect_global_variables(context);
-    // The enforcer reads a bare pointer target as naming its pointee, so a
-    // pointer global the clause names is left out here.
-    std::erase_if(globals, [&assigns_targets](const expr2tc &g) {
-      return is_pointer_type(g) &&
-             std::find(assigns_targets.begin(), assigns_targets.end(), g) !=
-               assigns_targets.end();
-    });
     log_debug(
       "contracts",
       "generate_checking_wrapper: snapshotting {} globals for assigns "

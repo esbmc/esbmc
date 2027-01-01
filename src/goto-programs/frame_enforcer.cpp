@@ -542,9 +542,11 @@ void frame_enforcert::enforce_frame_rule(
     const expr2tc &var = entry.original_expr;
     const expr2tc snap = frame_baseline(entry, mode);
 
-    // If directly assigned, skip — no constraint needed
-    const auto &direct = classified.direct_targets;
-    if (std::find(direct.begin(), direct.end(), var) != direct.end())
+    // If directly assigned, skip — no constraint needed. A pointer names
+    // itself as well as its pointee.
+    if (
+      std::find(explicit_assigns.begin(), explicit_assigns.end(), var) !=
+      explicit_assigns.end())
       continue;
 
     if (emit_array_elem_frame(dest, loc, mode, classified, var, snap))
