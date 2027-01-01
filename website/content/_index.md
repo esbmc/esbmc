@@ -4,8 +4,8 @@ toc: false
 ---
 
 {{< callout type="important" icon="sparkles" >}} **NEW:** see
-[What's New](/docs/whats-new) for the changes since ESBMC v9.0.1 and the
-highlights of the latest releases. {{< /callout >}}
+[What's New](/docs/whats-new) for the changes in the latest releases and on
+`master`. {{< /callout >}}
 
 {{< cards >}}
 {{< card link="https://dblp.org/pid/42/4311" title="Publications" icon="book-open" >}}
@@ -273,7 +273,7 @@ verification design space. The main differences are:
 | Aspect      | ESBMC                                                                                                                       | SPARK Ada                                                                                                                       |
 | ----------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | Strengths   | Push-button, multi-language, produces counterexample traces, handles C/C++ pointers, heap and threads                       | Strong functional-correctness guarantees, mature tooling for certification, sound by construction                               |
-| Limitations | Bounded by default; full proofs require _k_-induction convergence; counterexamples may be spurious if models are abstracted | Restricted language subset; effort-intensive contract authoring; weak support for dynamic aliasing and unstructured concurrency |
+| Limitations | Bounded by default; full proofs require a bound that covers every execution, or _k_-induction convergence; counterexamples may be spurious if models are abstracted | Restricted language subset; effort-intensive contract authoring; weak support for dynamic aliasing and unstructured concurrency |
 
 ### Recent Applications (2022-2024)
 

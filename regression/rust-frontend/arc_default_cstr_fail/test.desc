@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: a\.to_bytes_with_nul\(\)\.is_empty\(\)$
+^VERIFICATION FAILED$
