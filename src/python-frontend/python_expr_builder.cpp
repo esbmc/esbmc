@@ -354,7 +354,7 @@ exprt build_xor(const exprt &a, const exprt &b)
 // c:@__ESBMC_rounding_mode (0, round to nearest). Left as a plain add, the C
 // adjuster names the mode `__ESBMC_rounding_mode` (CPROVER_PREFIX), which no
 // assignment reaches, so the solver could pick any rounding.
-static expr2tc rounding_mode()
+expr2tc rounding_mode()
 {
   return symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
 }
