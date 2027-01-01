@@ -5782,7 +5782,11 @@ static bool nested_subscript_store(const nlohmann::json &node)
   if (node.is_object())
   {
     const std::string kind = node.value("_type", "");
-    if (kind == "Subscript" && node["ctx"].value("_type", "") == "Store")
+    // An annotation the frontend infers for a parameter has no ctx.
+    const auto ctx = node.find("ctx");
+    if (
+      kind == "Subscript" && ctx != node.end() &&
+      ctx->value("_type", "") == "Store")
       return node["value"].value("_type", "") != "Name";
   }
   if (node.is_structured())
