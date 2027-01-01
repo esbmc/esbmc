@@ -94,6 +94,13 @@ static void reject_complex_truth_value(const typet &type)
       "TypeError: the truth value of a complex number is not supported");
 }
 
+std::set<const nlohmann::json *>
+python_converter::boolops_tested_under(const nlohmann::json &unary)
+{
+  return unary["op"]["_type"] == "Not" ? boolops_tested_by(unary["operand"])
+                                       : tested_boolops_;
+}
+
 exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
 {
   typet type = current_element_type;
@@ -111,6 +118,8 @@ exprt python_converter::get_unary_operator_expr(const nlohmann::json &element)
   }
 
   // Get the operand expression
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_under(element));
   exprt unary_sub = get_expr(element["operand"]);
   convert_function_call_to_side_effect(unary_sub);
 

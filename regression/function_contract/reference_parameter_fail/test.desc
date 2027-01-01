@@ -1,0 +1,6 @@
+CORE
+main.cpp
+--enforce-contract set --function set --multi-property
+^  FAILED .*contract ensures$
+^  FAILED .*not in assigns clause.*$
+^VERIFICATION FAILED$

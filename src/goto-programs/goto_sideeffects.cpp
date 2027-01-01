@@ -2140,6 +2140,14 @@ static void convert_bool_bitfield_store(const exprt &lhs, exprt &rhs)
   rhs.make_typecast(rhs_type);
 }
 
+/// \p value is what an expression of type \p type was reduced to. A bit-field
+/// has a type of its own width, but the expression has the declared one.
+static void widen_bitfield_value(exprt &value, const typet &type)
+{
+  if (is_narrower_integer(value.type(), type))
+    value.make_typecast(type);
+}
+
 void goto_convertt::remove_assignment(
   exprt &expr,
   goto_programt &dest,
@@ -2217,6 +2225,7 @@ void goto_convertt::remove_assignment(
   if (result_is_used)
   {
     exprt lhs = skip_promotion(expr.op0(), expr.type());
+    widen_bitfield_value(lhs, expr.type());
     expr.swap(lhs);
   }
   else
@@ -2336,6 +2345,7 @@ void goto_convertt::remove_pre(
   {
     // revert to argument of pre-inc/pre-dec
     exprt tmp = expr.op0();
+    widen_bitfield_value(tmp, expr.type());
     expr.swap(tmp);
   }
   else
