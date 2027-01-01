@@ -430,6 +430,7 @@ public:
   /// into the empty dict, else str.
   typet key_type_or_default(const typet &key_type, const exprt &dict_expr);
   typet resolve_stored_key_type(const exprt &dict_expr);
+  typet recorded_number_key_type(const exprt &dict_expr) const;
 
   /**
    * @brief Handles dict.popitem() method calls.
