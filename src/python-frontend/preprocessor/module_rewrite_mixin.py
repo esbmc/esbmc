@@ -3,7 +3,7 @@ import copy
 from collections import Counter
 
 from preprocessor.arm_names import name_variables_per_arm
-from preprocessor.binding_sites import binding_sites, has_yield
+from preprocessor.binding_sites import binding_sites, has_yield, names_in
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
 from preprocessor.builtin_named_defs import rename_builtin_defs
@@ -91,7 +91,7 @@ def _rename_shadowed_classes(module):
     before anything reads it, as in `class C: ...` then `C = f`. Every read of
     `C` then means the new binding, which the converter would otherwise take
     for the class (#8343)."""
-    taken = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    taken = names_in(module)
     for i, stmt in enumerate(module.body):
         if not isinstance(stmt, ast.ClassDef):
             continue
