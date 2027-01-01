@@ -612,9 +612,11 @@ frame_enforcert::collect_global_variables(const contextt &context)
     if (!s.static_lifetime && !python_global)
       return;
 
-    // Skip internal ESBMC symbols
-    std::string sym_name = id2string(s.name);
-    if (sym_name.starts_with("__ESBMC_"))
+    // Skip internal ESBMC symbols. Some show only in the id that they are:
+    // a summarised loop uses c:@__ESBMC_array_loop$loop_element$1.
+    if (
+      id2string(s.name).starts_with("__ESBMC_") ||
+      id2string(s.id).contains("__ESBMC_"))
       return;
 
     // Build symbol expression
