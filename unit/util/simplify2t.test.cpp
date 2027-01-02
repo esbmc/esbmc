@@ -1686,7 +1686,8 @@ TEST_CASE(
   "[byte][simplify]")
 {
   const type2tc u8 = get_uint8_type();
-  const type2tc pair = array_type2tc(u8, constant_int2tc(size_type2(), 2), false);
+  const type2tc pair =
+    array_type2tc(u8, constant_int2tc(size_type2(), 2), false);
   const std::vector<irep_idt> names{"bytes", "count"};
   const type2tc table = struct_type2tc(
     std::vector<type2tc>{pair, u8}, names, names, "table", false);
