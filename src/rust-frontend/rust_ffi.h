@@ -243,6 +243,9 @@ enum class rust_opt : uint32_t
   // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
   // index.
   count_chars = 104,
+  // lhs, a thin pointer: asserted to point to the value of an Rc or Arc,
+  // `variant` bytes into an allocation of operands[0] bytes and alignment rhs,
+  // or, if it has no bytes, into a static of the other operands.
   rc_raw = 105,
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
