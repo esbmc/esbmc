@@ -471,7 +471,10 @@ static bool may_declare(const symbolt &declared, const symbolt &model)
     "vwarnx",
     "error",
     "error_at_line"};
-  if (!common_names.contains(id2string(model.name)))
+  // A local variable of a model may have one of these names as well.
+  if (
+    !model.get_type().is_code() ||
+    !common_names.contains(id2string(model.name)))
     return true;
   const code_typet &own = to_code_type(declared.get_type());
   const code_typet &type = to_code_type(model.get_type());
