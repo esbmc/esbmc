@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 28\b
+assertion failed: !table\.second\.1
+^VERIFICATION FAILED$

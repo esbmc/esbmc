@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++14 --memory-leak-check
+^  assertion closed == 3$
+^VERIFICATION FAILED$

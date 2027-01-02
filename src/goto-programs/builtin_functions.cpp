@@ -382,6 +382,17 @@ void goto_convertt::do_atomic_end(
   t->location = function.location();
 }
 
+/// Rust's global allocator aligns an object only as the request asks, so its
+/// calls of malloc and realloc end in the alignment. C's take none.
+static void set_requested_alignment(
+  exprt &allocation,
+  const exprt::operandst &arguments,
+  std::size_t position)
+{
+  if (config.language.lid == language_idt::RUST && arguments.size() > position)
+    allocation.add("alloc_alignment") = arguments[position];
+}
+
 void goto_convertt::do_mem(
   bool is_malloc,
   const exprt &lhs,
@@ -443,6 +454,7 @@ void goto_convertt::do_mem(
   new_expr.cmt_size(alloc_size);
   new_expr.cmt_type(alloc_type);
   new_expr.location() = location;
+  set_requested_alignment(new_expr, arguments, 1);
 
   goto_programt::targett t_n = dest.add_instruction(ASSIGN);
 
@@ -477,7 +489,7 @@ void goto_convertt::do_realloc(
   const exprt::operandst &arguments,
   goto_programt &dest)
 {
-  assert(arguments.size() == 2 && "realloc requires two arguments");
+  assert(arguments.size() >= 2 && "realloc requires two arguments");
 
   // `realloc(p, n);` with the result discarded still frees p on success.
   if (lhs.is_nil())
@@ -510,6 +522,7 @@ void goto_convertt::do_realloc(
   malloc_expr.cmt_size(alloc_size);
   malloc_expr.cmt_type(alloc_type);
   malloc_expr.location() = function.location();
+  set_requested_alignment(malloc_expr, arguments, 2);
 
   // Create regular realloc allocation
   exprt realloc_expr("sideeffect", lhs.type());
@@ -517,6 +530,7 @@ void goto_convertt::do_realloc(
   realloc_expr.copy_to_operands(arguments[0]);
   realloc_expr.cmt_size(arguments[1]);
   realloc_expr.location() = function.location();
+  set_requested_alignment(realloc_expr, arguments, 2);
 
   // realloc(NULL, size) is malloc(size). Symex runs both arms of a conditional,
   // so keep the malloc only for a literal NULL: symex_realloc already gives a

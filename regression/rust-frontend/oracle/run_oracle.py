@@ -550,6 +550,22 @@ KANI_UNWIND = {
     "to_string_map_pass": 8,
     "to_string_wide_fail": 8,
     "to_string_wide_pass": 8,
+    "slice_sort_by_cached_key_calls_fail": 5,
+    "slice_sort_by_cached_key_calls_pass": 5,
+    "slice_sort_by_cached_key_fail": 5,
+    "slice_sort_by_cached_key_overflow_fail": 5,
+    "slice_sort_by_cached_key_padding_fail": 5,
+    "slice_sort_by_cached_key_pass": 5,
+    "slice_sort_by_cached_key_unit_key_pass": 5,
+    "slice_sort_by_cached_key_wide_fail": 5,
+    "slice_sort_by_cached_key_wide_pass": 5,
+    "slice_sort_by_cached_key_zst_pass": 5,
+    "vec_sort_by_cached_key_boxes_fail": 5,
+    "vec_sort_by_cached_key_boxes_pass": 5,
+    "vec_sort_by_cached_key_drop_fail": 5,
+    "vec_sort_by_cached_key_drop_pass": 5,
+    "vec_sort_by_cached_key_string_fail": 5,
+    "vec_sort_by_cached_key_string_pass": 5,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)

@@ -56,9 +56,48 @@ pub fn assume(condition: bool) {
 
 /// States, right before a loop, what holds whenever control reaches its head.
 /// `--loop-invariant-check` proves it and then uses it in place of unwinding.
-/// Without such an option it has no effect.
+/// Without such an option ESBMC ignores it. Run natively, it is asserted.
 pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
     assert!(invariant());
+}
+
+/// Whether two pointers point into one object. The driver lowers the calls.
+#[doc(hidden)]
+#[inline(never)]
+pub fn same_object(_a: *const (), _b: *const ()) -> bool {
+    unimplemented!()
+}
+
+/// core's check that the ranges of `copy_nonoverlapping` and of a swap do not overlap.
+pub mod ranges {
+    // Two objects do not overlap. A pointer that is dangling or leaves its object is
+    // reported by the accesses that follow.
+    #[inline]
+    pub fn disjoint(a: *const (), b: *const (), size: usize, count: usize) -> bool {
+        let size = size.checked_mul(count).expect("the size overflows a usize");
+        !crate::same_object(a, b) || a.addr().abs_diff(b.addr()) >= size
+    }
+}
+
+/// States, at the start of a function, what its callers must ensure.
+/// `--enforce-contract` assumes it and `--replace-call-with-contract` checks it.
+/// Without such an option ESBMC ignores it. Run natively, it is asserted.
+pub fn requires<F: Fn() -> bool>(condition: F) {
+    assert!(condition());
+}
+
+/// States, at the start of a function, what holds of its result when it returns. The
+/// parameters have the values they were called with.
+pub fn ensures<R, F: Fn(&R) -> bool>(_condition: F) {}
+
+/// What the driver calls to evaluate the clauses of a contract.
+pub mod contract {
+    pub fn requires<F: Fn() -> bool>(condition: F) -> bool {
+        condition()
+    }
+    pub fn ensures<R, F: Fn(&R) -> bool>(condition: F, result: &R) -> bool {
+        condition(result)
+    }
 }
 
 /// The classes of a `char` after the last ASCII one, in place of core's lookups in its
