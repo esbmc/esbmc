@@ -2826,6 +2826,11 @@ exprt function_call_expr::handle_list_clear() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
+  if (
+    std::optional<exprt> error = converter_.raise_extra_arguments(
+      call_, list_symbol->is_set ? "set" : "list", 0))
+    return *error;
+
   // Find the list_clear C function
   const symbolt *clear_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_clear");
@@ -2873,6 +2878,13 @@ exprt function_call_expr::handle_list_pop() const
     if (!list_symbol)
       throw std::runtime_error("List variable not found: " + list_display_name);
   }
+
+  // set.pop() takes no index.
+  if (list_symbol->is_set)
+    if (
+      std::optional<exprt> error =
+        converter_.raise_extra_arguments(call_, "set", 0))
+      return *error;
 
   // Determine the index (default is -1 for last element)
   exprt index_expr;
@@ -3143,6 +3155,13 @@ bool function_call_expr::receiver_is_non_dict_object() const
 exprt function_call_expr::handle_dict_method() const
 {
   const std::string &method_name = function_id_.get_function();
+  // The other methods count their arguments themselves.
+  if (
+    method_name == "get" || method_name == "setdefault" || method_name == "pop")
+    if (
+      std::optional<exprt> error =
+        converter_.raise_extra_arguments(call_, "dict", 2))
+      return *error;
 
   // Resolve the dict to a symbol.
   // Named receivers look up by name;
