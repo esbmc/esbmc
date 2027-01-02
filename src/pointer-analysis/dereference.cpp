@@ -517,7 +517,7 @@ bool dereferencet::address_in_one_object(expr2tc &expr, const expr2tc &base)
   if (!is_pointer_type(base))
     return false;
   value_setst::valuest targets;
-  dereference_callback.get_value_set(base, targets);
+  dereference_callback.get_value_set(base, targets, may_fold_index(base));
   expr2tc object;
   bool may_be_null = false;
   for (const expr2tc &target : targets)
@@ -844,7 +844,7 @@ expr2tc dereferencet::dereference(
   // collect objects src may point to
   value_setst::valuest points_to_set;
 
-  dereference_callback.get_value_set(src, points_to_set);
+  dereference_callback.get_value_set(src, points_to_set, may_fold_index(src));
 
   // now build big case split
 

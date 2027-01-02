@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ ONE\.padded\.a \} != i$
+^VERIFICATION FAILED$
