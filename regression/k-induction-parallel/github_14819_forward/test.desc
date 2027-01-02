@@ -1,0 +1,7 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 8
+\A(?![\s\S]*Results:[\s\S]*Results:)
+^Forward condition process finished \(safety proven\)\.$
+\[main\.assertion\.1\]  line 6  unwinding assertion loop 2$[\s\S]*^Solution found by the forward condition; all states are reachable \(k = 4\)$
+^VERIFICATION SUCCESSFUL$

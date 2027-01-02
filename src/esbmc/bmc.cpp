@@ -188,6 +188,14 @@ static bool reports_multi_property_verdict(const optionst &options)
          !is_lone_proof_phase(options);
 }
 
+/// Whether this phase is a --k-induction-parallel proof. Only the parent knows
+/// whether the base case covers it, so the phase prints no table of its own.
+static bool is_parallel_proof_phase(const optionst &options)
+{
+  return options.get_bool_option("k-induction-parallel") &&
+         !options.get_bool_option("base-case");
+}
+
 /// Record the proof a solver's UNSAT earned \p property, unless
 /// withholds_proofs() says the phase cannot make one, in which case the claim
 /// stays undecided.
@@ -2719,7 +2727,9 @@ smt_resultt bmct::start_bmc()
   // always reported per phase, and keeps doing so where a phase decided
   // something -- except under a k-step strategy, which accumulates into one
   // table that the concluding phase, or the driver, prints once.
-  if (reports_final_verdict(res) || reports_multi_property_verdict(options))
+  if (
+    !is_parallel_proof_phase(options) &&
+    (reports_final_verdict(res) || reports_multi_property_verdict(options)))
   {
     report_property_verdicts(res);
     report_reported_properties();
