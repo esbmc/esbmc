@@ -9019,3 +9019,24 @@ programs over common constructs 24 were rejected; this one was chosen for how of
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row. Two texts of different lengths behind one `dyn` need `--incremental-bmc`, as for a `String` in one `Result` on master.
 - Next run: fields of type `bool`, `char`, enum, reference and `MaybeUninit` in a `union`, with the check of validity on reads; 6 of the probes stop at a `union`.
+
+## `bool` and `char` union fields increment
+
+Named next by the increment above. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures (new, 26): those in the matrix row, 24 with a verdict and 2 rejected. They replace `unsupported_union_bool` and `unsupported_union_struct_bool`.
+- GOTO (`union_bool_match_invalid_fail`): `ASSIGN b.byte=_2`, `ASSERT b.flag <= 1 // read of an invalid value`, `IF b.flag == 0 THEN GOTO 1`.
+  `union_struct_bool_invalid_fail` has `ASSERT b.flags.on <= 1` before the struct is read.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4610/4610, Z3 4.8.12 4581/4581; 29 are pinned to Bitwuzla.
+  `memrchr_rfind_pass` ran out of time under Bitwuzla on a loaded machine and passes alone in 58 s; its GOTO program is that of master's driver. Unit tests: 1044/1044. Built with LLVM 18.1.3.
+- Oracles: the native run agrees with 12 of 24, the 9 passing ones (6 on every input, `union_char_pass`, `_char_array_pass` and `union_struct_bool_pass` on boundary and 10000
+  random ones) and the 3 `_fail` ones that panic. The other 12 have undefined behaviour and no panic; Miri (nightly-2026-05-02, one input each) reports all 12, and nothing in
+  the 9. Kani 0.69.0 agrees with the same 12 of 24. With `-Z valid-value-checks -Z uninit-checks` it also fails `union_bool_ref_invalid_fail`, `union_char_uninit_fail` and
+  `union_struct_char_padding_fail` for the same reason; it has no check of a union's field read by name.
+- Mutation (both solvers): master's driver fails the 24. Without the check of a union's field 8 fail, with `char` taken as valid for any bits 2.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): each harness has the same outcome as with master's driver `d65a84ca9`: 358 (44.3%) lower,
+  the frontend rejects 18 (2.2%) and rustc 433 (53.5%). Conversion only. The 18 stop at a call (6, 2 of them `unsafe`), a `transmute` in the crate (3), a local's type (1), a comparison of `fn` pointers (2),
+  an argument of an `extern` function (2), a constant (2), an unsize coercion (1) and another expression (1).
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row.
+- Next run: enums without fields and `NonZero` in a `union`, which need the same check, or constants of union type.
