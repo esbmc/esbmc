@@ -3100,6 +3100,9 @@ void dereferencet::construct_struct_ref_from_const_offset_array(
     value = make_failed_symbol(type);
     return;
   }
+  // An access of a packed struct needs the struct's alignment, not its fields'.
+  if (structtype.packed && record_alignment(type, ns) == 1)
+    mode.unaligned = true;
   std::vector<expr2tc> fields;
   BigInt struct_offset = intref.value;
   for (const type2tc &target_type : structtype.members)

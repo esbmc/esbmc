@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion q.a == 1 && q.b == x \+ 1$
+^VERIFICATION FAILED$

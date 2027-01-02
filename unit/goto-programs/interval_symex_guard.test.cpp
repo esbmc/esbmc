@@ -308,3 +308,43 @@ TEST_CASE(
   tvt result = interval_domaint::eval_boolean_expression(geq, domain);
   CHECK(!result.is_true());
 }
+
+// ---------------------------------------------------------------------------
+// cast_integer_interval tests
+// ---------------------------------------------------------------------------
+
+TEST_CASE(
+  "A cast keeps the interval of its operand if it wraps to one range",
+  "[interval][typecast]")
+{
+  using intervalt = interval_domaint::integer_intervalt;
+  const auto range = [](int lower, int upper) {
+    intervalt result;
+    result.set_lower(lower);
+    result.set_upper(upper);
+    return result;
+  };
+  const auto cast =
+    [](const intervalt &from, const type2tc &type, const type2tc &to) {
+      const expr2tc e = typecast2tc(to, symbol2tc(type, irep_idt("test::x")));
+      return interval_domaint().cast_integer_interval(from, to_typecast2t(e));
+    };
+  const type2tc s32 = get_int32_type();
+  const type2tc u8 = get_uint8_type();
+  const type2tc s1 = signedbv_type2tc(1);
+  const type2tc boolean = get_bool_type();
+
+  CHECK(cast(range(3, 7), s32, u8) == range(3, 7));
+  CHECK(cast(range(256, 257), s32, u8) == range(0, 1));
+  CHECK(cast(range(-2, -1), s32, u8) == range(254, 255));
+  CHECK(cast(range(255, 256), s32, u8).is_top());
+
+  // The only values of a one-bit signed type are 0 and -1.
+  CHECK(cast(range(1, 1), s32, s1) == range(-1, -1));
+  CHECK(cast(range(0, 1), s32, s1).is_top());
+  CHECK(cast(range(1, 1), boolean, s1) == range(-1, -1));
+
+  CHECK(cast(range(0, 1), boolean, s32) == range(0, 1));
+  CHECK(cast(range(2, 3), boolean, s32).is_top());
+  CHECK(cast(intervalt(), s32, u8).is_top());
+}
