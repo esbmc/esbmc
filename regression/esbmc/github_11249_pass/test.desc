@@ -1,0 +1,4 @@
+CORE
+main.c
+--all-witnesses --z3 --max-witnesses 2
+^VERIFICATION SUCCESSFUL$

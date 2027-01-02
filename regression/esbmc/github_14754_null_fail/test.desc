@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion .*stdin->_IO_read_ptr.*$
+^VERIFICATION FAILED$

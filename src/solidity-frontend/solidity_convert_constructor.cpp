@@ -7,7 +7,7 @@
 /// ordering, and base contract constructor chaining for inheritance.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -16,6 +16,7 @@
 #include <util/arith/mp_arith.h>
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
+#include <util/symtab/replace_symbol.h>
 #include <fstream>
 
 // parse the explicit ctor, or add the implicit ctor
@@ -68,7 +69,8 @@ bool solidity_convertert::add_implicit_constructor(
   const std::string &contract_name)
 {
   log_debug("solidity", "\t@@@ Adding implicit constructor");
-  std::string name, id;
+  std::string name;
+  std::string id;
   name = contract_name;
 
   // do nothing if there is already an explicit or implicit ctor
@@ -80,7 +82,7 @@ bool solidity_convertert::add_implicit_constructor(
   // an implicit constructor is an void empty function
   code_typet type;
   typet tmp_rtn_type("constructor");
-  type.return_type() = tmp_rtn_type;
+  type.return_type() = std::move(tmp_rtn_type);
   type.member_name(prefix + contract_name);
   type.set("#inlined", true);
 
@@ -126,7 +128,7 @@ void solidity_convertert::convert_unboundcall_nondet(
 {
   if (
     new_expr.is_code() && new_expr.statement() == "function_call" &&
-    new_expr.operands().size() >= 1 &&
+    !new_expr.operands().empty() &&
     new_expr.op1().name() == "_ESBMC_Nondet_Extcall")
   {
     move_to_front_block(new_expr);
@@ -175,7 +177,7 @@ bool solidity_convertert::get_unbound_expr(
 
   locationt l;
   get_location_from_node(expr, l);
-  func_call.location() = l;
+  func_call.location() = std::move(l);
 
   // reentry check
   if (is_reentry_check)
@@ -205,7 +207,7 @@ bool solidity_convertert::get_unbound_expr(
   }
 
   move_to_front_block(func_call);
-  new_expr = func_call;
+  new_expr = std::move(func_call);
   return false;
 }
 
@@ -325,7 +327,7 @@ bool solidity_convertert::get_unbound_function(
     code_typet h_type;
     typet e_type = empty_typet();
     e_type.set("cpp_type", "void");
-    h_type.return_type() = e_type;
+    h_type.return_type() = std::move(e_type);
     std::string debug_modulename = get_modulename_from_path(absolute_path);
     get_default_symbol(
       new_symbol, debug_modulename, h_type, h_name, h_id, locationt());
@@ -344,7 +346,7 @@ bool solidity_convertert::get_unbound_function(
     h_sym = added_sym;
   }
 
-  sym = h_sym;
+  sym = std::move(h_sym);
   return false;
 }
 
@@ -385,30 +387,6 @@ bool solidity_convertert::move_initializer_to_ctor(
 {
   return move_initializer_to_ctor(
     based_contracts, current_contract, contract_name, false);
-}
-
-// move library initializer and bind-name initializer to main
-bool solidity_convertert::move_initializer_to_main(codet &func_body)
-{
-  side_effect_expr_function_callt call;
-  get_library_function_call_no_args(
-    "initialize", "c:@F@initialize", empty_typet(), locationt(), call);
-  convert_expression_to_code(call);
-  func_body.move_to_operands(call);
-
-  for (auto str : contractNamesList)
-  {
-    std::string fname, fid;
-    get_bind_cname_func_name(str, fname, fid);
-    if (context.find_symbol(fid) == nullptr)
-      return true;
-    exprt func = symbol_expr(*context.find_symbol(fid));
-    side_effect_expr_function_callt _call;
-    _call.function() = func;
-    convert_expression_to_code(_call);
-    func_body.move_to_operands(_call);
-  }
-  return false;
 }
 
 // convert the initialization of the state variable
@@ -459,6 +437,22 @@ bool solidity_convertert::move_initializer_to_ctor(
     return true;
   }
 
+  // The initializers were converted against the contract's own constructor.
+  // Any other constructor running them has its own `this`.
+  exprt own_this;
+  if (get_ctor_decl_this_ref(contract_name, own_this))
+    return true;
+  replace_symbolt own_to_base;
+  own_to_base.insert(own_this.identifier(), base);
+  const auto rebind_this = [&own_to_base](exprt expr) {
+    own_to_base.replace(expr);
+    return expr;
+  };
+
+  // A base constructor may be given a mapping of this contract, so the
+  // mappings, and the address they hold, are set before it is called.
+  exprt::operandst before_bases;
+
   // queue insert initialization of the state
   for (auto it = initializers.operands().rbegin();
        it != initializers.operands().rend();
@@ -478,17 +472,16 @@ bool solidity_convertert::move_initializer_to_ctor(
       if (!is_state)
       {
         // auxiliary local variable we created
-        exprt tmp = *it;
+        exprt tmp = rebind_this(*it);
         sym_value.operands().insert(sym_value.operands().begin(), tmp);
         continue;
       }
-      if (is_aux_ctor)
-      {
-        if (
-          comp.name().empty() ||
-          is_sol_builin_symbol(contract_name, comp.name().as_string()))
-          continue;
-      }
+      if (
+        (is_aux_ctor) &&
+        (comp.name().empty() ||
+         is_sol_builin_symbol(contract_name, comp.name().as_string())))
+
+        continue;
 
       exprt lhs = member_exprt(base, comp.name(), comp.type());
       if (context.find_symbol(comp.identifier()) == nullptr)
@@ -497,7 +490,7 @@ bool solidity_convertert::move_initializer_to_ctor(
         abort();
       }
       symbolt *symbol = context.find_symbol(comp.identifier());
-      exprt rhs = symbol->get_value();
+      exprt rhs = rebind_this(symbol->get_value());
       exprt _assign;
       if (
         get_sol_type(lhs.type()) == SolidityGrammar::SolType::STRING &&
@@ -520,24 +513,28 @@ bool solidity_convertert::move_initializer_to_ctor(
       }
       convert_expression_to_code(_assign);
 
-      // insert before the sym.value.operands
-      sym_value.operands().insert(sym_value.operands().begin(), _assign);
+      exprt::operandst &target =
+        comp.name() == "$address" ||
+            get_sol_type(comp.type()) == SolidityGrammar::SolType::MAPPING
+          ? before_bases
+          : sym_value.operands();
+      target.insert(target.begin(), _assign);
 
       // we might need to insert some expression
       // due to the convert_type_expr and get_string_assignment
-      if (ctor_frontBlockDecl.operands().size() != 0)
+      if (!ctor_frontBlockDecl.operands().empty())
       {
         for (auto &op : ctor_frontBlockDecl.operands())
         {
           convert_expression_to_code(op);
-          sym_value.operands().insert(sym_value.operands().begin(), op);
+          target.insert(target.begin(), op);
         }
         ctor_frontBlockDecl.clear();
       }
     }
     else
     {
-      exprt tmp = *it;
+      exprt tmp = rebind_this(*it);
       convert_expression_to_code(tmp);
       sym_value.operands().insert(sym_value.operands().begin(), tmp);
     }
@@ -548,6 +545,8 @@ bool solidity_convertert::move_initializer_to_ctor(
   if (move_inheritance_to_ctor(based_contracts, contract_name, ctor_id, sym))
     return true;
   sym_value = sym.get_value();
+  sym_value.operands().insert(
+    sym_value.operands().begin(), before_bases.begin(), before_bases.end());
 
   if (is_aux_ctor)
   {
@@ -1017,18 +1016,18 @@ bool solidity_convertert::get_implicit_ctor_ref(
   // to obtain the type info
   std::string id;
   id = get_implict_ctor_call_id(contract_name);
-  if (context.find_symbol(id) == nullptr)
-  {
-    if (add_implicit_constructor(contract_name))
-      return true;
-  }
+  if (
+    (context.find_symbol(id) == nullptr) &&
+    (add_implicit_constructor(contract_name)))
+
+    return true;
 
   exprt ctor = symbol_expr(*context.find_symbol(id));
   code_typet type;
   type.return_type() = symbol_typet(prefix + contract_name);
 
   side_effect_expr_function_callt call;
-  call.function() = ctor;
+  call.function() = std::move(ctor);
   call.set("constructor", 1);
   call.type() = type.return_type();
   call.location().file(absolute_path);

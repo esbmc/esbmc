@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --deadlock-check --unwind 2 --multi-property
+^VERIFICATION FAILED$
+^ *FAILED +\[rec\.assertion\.1\] +line +12 +recursion unwinding assertion$
+^ *PASSED +\[main\.assertion\.1\] +line +31 +assertion x == 5$

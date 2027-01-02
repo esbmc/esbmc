@@ -8,11 +8,11 @@
 #include <assert.h>
 #include "solidity_types.h"
 
-typedef struct BytesPool
-{
-  unsigned char *pool;
-  size_t pool_cursor;
-} BytesPool;
+/* No definition: its content is arbitrary, as msg.data and the data returned by
+ * a low-level call may lie anywhere in it. */
+__attribute__((
+  annotate("__ESBMC_inf_size"))) extern unsigned char sol_pool_data[1];
+BytesPool sol_bytes_pool = {sol_pool_data, 0};
 
 typedef struct BytesStatic
 {
@@ -173,6 +173,14 @@ __ESBMC_HIDE:;
   return b;
 }
 
+BytesStatic nondet_bytes_static(size_t len)
+{
+__ESBMC_HIDE:;
+  BytesStatic b;
+  b.length = len;
+  return b;
+}
+
 BytesDynamic bytes_dynamic_init_zero(size_t len, BytesPool *pool)
 {
 __ESBMC_HIDE:;
@@ -253,6 +261,29 @@ __ESBMC_HIDE:;
   }
   BytesDynamic b = {0};
   bytes_dynamic_init(&b, tmp, byte_len, pool);
+  return b;
+}
+
+unsigned char nondet_uchar();
+
+/* The result of abi.encode/encodePacked as bytes. The model knows the content
+ * only when a single value is encoded: its last len bytes. */
+BytesDynamic bytes_dynamic_from_abi(
+  uint256_t value,
+  bool is_exact,
+  size_t len,
+  BytesPool *pool)
+{
+__ESBMC_HIDE:;
+  BytesDynamic b = {0};
+  b.offset = pool->pool_cursor;
+  b.length = len;
+  b.capacity = len;
+  b.initialized = 1;
+  for (size_t i = 0; i < len; i++)
+    pool->pool[b.offset + i] =
+      is_exact ? (unsigned char)(value >> (8 * (len - 1 - i))) : nondet_uchar();
+  pool->pool_cursor += len;
   return b;
 }
 
@@ -375,6 +406,24 @@ __ESBMC_HIDE:;
     result = (result << 8) | pool->pool[b->offset + i];
   }
   result |= ((uint256_t)b->length) << 248;
+  return result;
+}
+
+/* The hash of abi.encode(x) is taken from x, not from its bytes. The salt, an
+ * arbitrary constant, keeps such a hash from being proved equal to or different
+ * from that of a bytes value. */
+uint256_t sol_hash_salt;
+
+/* The argument of a hash function. Up to 31 bytes, distinct values stay
+ * distinct; every further byte is folded in by a rotation. */
+uint256_t
+bytes_dynamic_to_hash_input(const BytesDynamic *b, const BytesPool *pool)
+{
+__ESBMC_HIDE:;
+  bytes_dynamic_init_check(b->initialized);
+  uint256_t result = b->length ^ sol_hash_salt;
+  for (size_t i = 0; i < b->length; i++)
+    result = ((result << 8) | (result >> 248)) ^ pool->pool[b->offset + i];
   return result;
 }
 
@@ -502,11 +551,4 @@ __ESBMC_HIDE:;
   {
     return bytes_static_extend_from_dynamic(src, new_len, pool);
   }
-}
-
-BytesPool bytes_pool_init(unsigned char *pool_data)
-{
-__ESBMC_HIDE:;
-  BytesPool pool = {pool_data, 0};
-  return pool;
 }

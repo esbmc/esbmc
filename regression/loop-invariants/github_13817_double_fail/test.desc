@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+dereference failure
+^VERIFICATION FAILED$

@@ -92,22 +92,64 @@ long long int strtoll(const char *__ESBMC_restrict str, char **__ESBMC_restrict 
 unsigned long int strtoul(const char *__ESBMC_restrict str, char **__ESBMC_restrict endptr, int base);
 unsigned long long int strtoull(const char *__ESBMC_restrict str, char **__ESBMC_restrict endptr, int base);
 
+#ifndef __APPLE__
+void *reallocarray(void *ptr, size_t nmemb, size_t size);
+#endif
+
 char * getenv(const char * name);
+
+#ifndef _WIN32
+/* POSIX.1-2008 */
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
+int putenv(char *text);
+char *realpath(
+  const char *__ESBMC_restrict path,
+  char *__ESBMC_restrict resolved);
+#endif
 
 void exit(int status);
 
 void abort(void);
 
+void _Exit(int status);
+
 int atexit(void (*function)(void));
+
+/* C11 7.22.4.3, 7.22.4.7 */
+int at_quick_exit(void (*function)(void));
+
+void quick_exit(int status);
 
 #define RAND_MAX        2147483647
 
 int rand(void);
 
+int rand_r(unsigned int *seedp);
+
 long random(void);
 
 void srandom(unsigned int seed);
 
+#if !defined(_WIN32) && (!defined(__STRICT_ANSI__) || defined(_GNU_SOURCE))
+double drand48(void);
+double erand48(unsigned short state[3]);
+long lrand48(void);
+long nrand48(unsigned short state[3]);
+long mrand48(void);
+long jrand48(unsigned short state[3]);
+void srand48(long seed);
+unsigned short *seed48(unsigned short state[3]);
+char *mktemp(char *name);
+int getsubopt(char **options, char *const *names, char **value);
+#endif
+
 void srand(unsigned int s);
+
+#ifndef _WIN32
+/* POSIX.1-2008 */
+int mkstemp(char *name);
+char *mkdtemp(char *name);
+#endif
 
 __ESBMC_C_CPP_END

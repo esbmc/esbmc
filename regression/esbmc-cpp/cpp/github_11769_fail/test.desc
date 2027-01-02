@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--no-pointer-check
+^VERIFICATION FAILED$
+^  assertion z == 0$

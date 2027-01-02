@@ -1,0 +1,5 @@
+CORE
+main.rs
+--ir
+Rust does not support option int-encoding
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

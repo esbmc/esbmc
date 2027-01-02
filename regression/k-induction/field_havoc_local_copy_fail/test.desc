@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+FAILED.*assertion state\.cfg == 0
+^VERIFICATION FAILED$

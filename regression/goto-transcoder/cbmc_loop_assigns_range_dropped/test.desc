@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary --loop-invariant-check --loop-frame-rule --unwind 6 --no-unwinding-assertions
+^VERIFICATION SUCCESSFUL$
+ignoring a loop assigns clause: a target is not an lvalue

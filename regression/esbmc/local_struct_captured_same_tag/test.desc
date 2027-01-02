@@ -1,0 +1,5 @@
+CORE
+main.c
+
+Conversion of unsupported clang expr: "CapturedStmt"
+^ERROR: CONVERSION ERROR$

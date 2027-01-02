@@ -15,7 +15,7 @@ class ASTUnit;
 class clang_c_languaget : public languaget
 {
 public:
-  virtual bool preprocess(const std::string &path, std::ostream &outstream);
+  bool preprocess(const std::string &path) override;
 
   bool parse(const std::string &path) override;
 
@@ -30,29 +30,13 @@ public:
 
   void show_parse(std::ostream &out) override;
 
-  // conversion from expression into string
-  bool from_expr(
-    const exprt &expr,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  // conversion from type into string
-  bool from_type(
-    const typet &type,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  unsigned default_flags(presentationt target) const override;
-
   languaget *new_language() const override
   {
     return new clang_c_languaget();
   }
 
   clang_c_languaget();
-  ~clang_c_languaget();
+  ~clang_c_languaget() override;
 
   /** @brief Registers the bundled clang headers with file_operations. */
   static void register_bundled();
@@ -61,6 +45,10 @@ protected:
   virtual std::string internal_additions();
 
   static const std::string &clang_resource_dir();
+
+  /// The SDK found at build time. A released macOS binary runs on machines that
+  /// keep it elsewhere, so there ask xcrun, whose own error names the remedy.
+  static const std::string &default_sysroot();
 
   // Force the file type, .c for the C frontend and .cpp for the C++ one
   virtual void force_file_type(std::vector<std::string> &compiler_args);
@@ -90,6 +78,9 @@ protected:
    * built into Clang where 5 can be adjusted by passing '--gcc-install-dir'
    * and '-stdlib', 6 is given via '-resource-dir', and 7 is optionally disabled
    * per '-nostdinc'; 8 is done via '-idirafter'.
+   *
+   * On macOS, when 3 is disabled, 5 goes before 4: libc++ requires its C
+   * headers to precede any C library's.
    *
    * Note: built-in paths are subject to --sysroot.
    */

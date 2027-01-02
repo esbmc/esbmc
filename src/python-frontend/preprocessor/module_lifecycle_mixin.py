@@ -1,8 +1,13 @@
 import ast
 
+from preprocessor.kwargs_forwarding import forward_init_kwargs
+from preprocessor.numpy_annotations import drop_ndarray_annotations
 from preprocessor.numpy_path_bindings import lower_numpy_path_bindings
 from preprocessor.numpy_returned_views import lower_numpy_returned_views
 from preprocessor.path_dependent_attributes import lower_path_dependent_attributes
+from preprocessor.receiver_classes import refuse_path_dependent_receivers
+from preprocessor.receiver_split import split_path_dependent_receivers
+from preprocessor.super_order import bind_super_by_object_order
 
 
 class ModuleLifecycleMixin:
@@ -52,8 +57,16 @@ class ModuleLifecycleMixin:
             if name in imported_names:
                 self._imported_vararg_specs.setdefault((name, arity), spec)
 
+    def _recheck_path_dependent_receivers(self, node):
+        """Split or refuse again once heirs have their own copies of a method:
+        a call the receiver check took to one shared definition may now reach
+        copies with different result types (#11149)."""
+        split_path_dependent_receivers(node, self.module_name)
+        refuse_path_dependent_receivers(node, self.module_name)
+
     def finalize_module(self, node):
         """Run generic_visit and inject helper nodes requested during traversal."""
+        bind_super_by_object_order(node)
         self._bind_classmethod_constructors(node)
         self._bind_overridden_method_calls(node)
         self._bind_class_alias_calls(node)
@@ -63,10 +76,14 @@ class ModuleLifecycleMixin:
             lower_path_dependent_attributes(node)
             lower_numpy_returned_views(node)
             lower_numpy_path_bindings(node)
-        self._copy_methods_into_heirs(node)
+            drop_ndarray_annotations(node)
+        if self._copy_methods_into_heirs(node):
+            self._recheck_path_dependent_receivers(node)
         self._builtin_shadow_names = self._scan_builtin_shadow_names(node)
         self._unobservable_builtin_keys = self._scan_unobservable_builtin_keys(node)
         self._closed_lambda_bindings = self._scan_closed_lambda_bindings(node)
+        if self.is_entry_module:
+            forward_init_kwargs(node)
         self._fix_constructor_varargs(node)
         self._fixed_length_starred = self._scan_fixed_length_starred(node)
         self._vararg_alias_calls = self._scan_vararg_alias_calls(node)
@@ -88,6 +105,11 @@ class ModuleLifecycleMixin:
                     self.ensure_all_locations(func)
                     ast.fix_missing_locations(func)
                 node.body = helper_functions + node.body
+
+            if self.range_getitem_helper_added:
+                helper = self._create_range_getitem_helper()
+                self.ensure_all_locations(helper)
+                node.body = [helper] + node.body
 
             if self._needs_dataclass_field_helper:
                 helper_class = self._build_dataclass_field_helper_class(node)

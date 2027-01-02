@@ -7,17 +7,9 @@
 
 configt config;
 
-assert_db &get_ssa_caching_db()
-{
-  // thread_local so each worker in --k-induction-parallel keeps its own
-  // cache. The main thread also gets one for sequential runs.
-  thread_local assert_db db;
-  return db;
-}
-
 void configt::ansi_ct::set_data_model(enum data_model dm)
 {
-  auto next = [m = static_cast<uint64_t>(dm)]() mutable {
+  auto next = [m = static_cast<uint64_t>(dm)] mutable {
     unsigned r = m & 0xff;
     m >>= 8;
     return r;
@@ -44,7 +36,7 @@ namespace
 struct eregex : std::regex
 {
   explicit eregex(std::string pat)
-    : std::regex(std::move(pat), std::regex_constants::extended)
+    : std::regex(pat, std::regex_constants::extended)
   {
   }
 };
@@ -118,6 +110,19 @@ std::string configt::triple::to_string() const
   return arch + "-" + vendor + "-" + os + (flavor.empty() ? "" : "-" + flavor);
 }
 
+/// The -f flags for the frontend: the -f values, then --funsigned-char and
+/// --fms-extensions as -f unsigned-char and -f ms-extensions.
+static std::list<std::string> frontend_forces(const cmdlinet &cmdline)
+{
+  std::list<std::string> forces;
+  if (cmdline.isset("force"))
+    forces = cmdline.get_values("force");
+  for (const char *flag : {"unsigned-char", "ms-extensions"})
+    if (cmdline.isset(("f" + std::string(flag)).c_str()))
+      forces.emplace_back(flag);
+  return forces;
+}
+
 bool configt::set(const cmdlinet &cmdline)
 {
   // Every positional argument, i.e. all input files. options["input-file"] only
@@ -148,8 +153,7 @@ bool configt::set(const cmdlinet &cmdline)
   if (cmdline.isset("idirafter"))
     ansi_c.idirafter_paths = cmdline.get_values("idirafter");
 
-  if (cmdline.isset("force"))
-    ansi_c.forces = cmdline.get_values("force");
+  ansi_c.forces = frontend_forces(cmdline);
 
   if (cmdline.isset("warning"))
     for (const std::string &w : cmdline.get_values("warning"))
@@ -214,7 +218,9 @@ bool configt::set(const cmdlinet &cmdline)
 #endif /* !def ESBMC_CHERI_CLANG */
 
   // this is the default
-  std::string arch = this_architecture(), os = this_operating_system(), flavor;
+  std::string arch = this_architecture();
+  std::string os = this_operating_system();
+  std::string flavor;
   int req_target = 0;
 
   if (cmdline.isset("i386-linux"))
@@ -336,6 +342,17 @@ bool configt::set(const cmdlinet &cmdline)
   return false;
 }
 
+/* The name configt::this_architecture gives a host its chain does not list:
+ * RISC-V, told apart by its register width, or "unknown" for something new.
+ * Kept out of that chain, which is already over the complexity gate. */
+#if defined(__riscv) && __riscv_xlen == 64
+#  define ESBMC_OTHER_HOST_ARCH "riscv64"
+#elifdef __riscv
+#  define ESBMC_OTHER_HOST_ARCH "riscv32"
+#else
+#  define ESBMC_OTHER_HOST_ARCH "unknown"
+#endif
+
 std::string configt::this_architecture()
 {
   std::string this_arch;
@@ -351,13 +368,13 @@ std::string configt::this_architecture()
   this_arch = "alpha";
 #elif __thumb__
 #  if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  this_arch = "thumbeb"
+  this_arch = "thumbeb";
 #  else
   this_arch = "thumb";
 #  endif
 #elif __aarch64__
 #  if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-  this_arch = "aarch64_be"
+  this_arch = "aarch64_be";
 #  else
   this_arch = "aarch64";
 #  endif
@@ -419,8 +436,7 @@ std::string configt::this_architecture()
 #elif _WIN32
   this_arch = "i386";
 #else
-  // something new and unknown!
-  this_arch = "unknown";
+  this_arch = ESBMC_OTHER_HOST_ARCH;
 #endif
 
   return this_arch;

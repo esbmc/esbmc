@@ -2,6 +2,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <set>
 #include <string>
 
 // Pure, state-free helpers extracted from python_annotation.h. Each
@@ -35,6 +36,19 @@ bool has_annotation(const nlohmann::json &node);
 // either at the top level or inside nested `body`/`orelse` blocks.
 bool has_return_none(const nlohmann::json &body);
 
+// True when `body` contains a `return` of a value other than None, at the
+// top level or inside nested `body`/`orelse` blocks.
+bool has_return_value(const nlohmann::json &body);
+
+// Whether no path through `block` reaches its end.
+bool never_falls_off(const nlohmann::json &block);
+
+// Appends `return None` to each function in `node` that has no return
+// annotation, returns a value and may fall off its end, as CPython returns None
+// there. An annotated function is left alone, so the converter still reports
+// its missing return.
+void return_none_on_fall_off(nlohmann::json &node);
+
 // Recursively reconstructs a dotted base name for an attribute /
 // subscript chain rooted at a Name node (e.g. `obj.attr[0]`).
 // Returns the empty string on unrecognised shapes.
@@ -52,5 +66,9 @@ std::string invert_substrings(const std::string &input);
 // or "Any" if the shape is unrecognised. Returns an empty string
 // when `args_node` is not an array of at least two entries.
 std::string infer_type_from_default_arg_shape(const nlohmann::json &args_node);
+
+// The type of `x and y` or `x or y` with operands of `types`: "int" when they
+// are bools and ints, else "bool".
+std::string boolop_numeric_type(const std::set<std::string> &types);
 
 } // namespace python_annotation_utils

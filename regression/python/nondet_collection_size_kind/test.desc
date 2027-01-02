@@ -1,0 +1,4 @@
+CORE
+main.py
+--nondet-collection-size 3 --k-induction
+^VERIFICATION SUCCESSFUL$

@@ -113,7 +113,8 @@ public:
     const BigInt &_alignment = 0,
     const irep_idt &_python_aggregate = irep_idt(),
     bool _has_bases = false,
-    const std::vector<irep_idt> &_bases = {})
+    const std::vector<irep_idt> &_bases = {},
+    unsigned int _max_field_alignment = 0)
     : type2t(struct_id),
       members(_members),
       member_names(memb_names),
@@ -124,6 +125,7 @@ public:
       has_bases(_has_bases),
       alignment(_alignment),
       python_aggregate(_python_aggregate),
+      max_field_alignment(_max_field_alignment),
       bases(_bases)
   {
     assert(
@@ -163,6 +165,10 @@ public:
   /// prefix (docs/roadmap/scope-python-irep2.md §10.4).
   irep_idt python_aggregate;
 
+  /// The n of a `#pragma pack(n)` with n > 1, in bytes; zero when absent.
+  /// Unreflected, like `alignment`.
+  unsigned int max_field_alignment;
+
   /// The class ids `bases` lists, as the C++ and Python frontends write it.
   /// Unreflected, like `alignment`. Carried because exception dispatch
   /// (exception_typeid.cpp) and base_type.cpp read the class hierarchy from it
@@ -178,10 +184,10 @@ public:
   /// Covers the deliberately unreflected members: `member_base_names` (a
   /// member's spelling is no part of the struct's identity), `alignment` (two
   /// records differing only in `alignas` must still compare equal),
-  /// `python_aggregate`, `has_bases` and `bases`.
+  /// `python_aggregate`, `has_bases`, `bases` and `max_field_alignment`.
   static constexpr std::size_t excluded_field_bytes =
-    2 * sizeof(std::vector<irep_idt>) + sizeof(BigInt) + sizeof(irep_idt) +
-    sizeof(bool);
+    (2 * sizeof(std::vector<irep_idt>)) + sizeof(BigInt) + sizeof(irep_idt) +
+    sizeof(bool) + sizeof(unsigned int);
   static std::string field_names[esbmct::num_type_fields];
 };
 
@@ -203,13 +209,17 @@ public:
     const std::vector<irep_idt> &memb_names,
     const std::vector<irep_idt> &memb_pretty_names,
     const irep_idt &_name,
-    bool _packed = false)
+    bool _packed = false,
+    const BigInt &_alignment = 0,
+    unsigned int _max_field_alignment = 0)
     : type2t(union_id),
       members(_members),
       member_names(memb_names),
       member_pretty_names(memb_pretty_names),
       name(_name),
-      packed(_packed)
+      packed(_packed),
+      alignment(_alignment),
+      max_field_alignment(_max_field_alignment)
   {
   }
   union_type2t(const union_type2t &ref) = default;
@@ -220,6 +230,12 @@ public:
   std::vector<irep_idt> member_pretty_names;
   irep_idt name;
   bool packed;
+  /// The `alignment` attribute in bytes: an explicit `alignas`, or what
+  /// add_padding recorded; zero when absent. Unreflected, like
+  /// struct_type2t::alignment.
+  BigInt alignment;
+  /// See struct_type2t::max_field_alignment.
+  unsigned int max_field_alignment;
 
   static constexpr auto fields = std::make_tuple(
     &union_type2t::members,
@@ -227,6 +243,8 @@ public:
     &union_type2t::member_pretty_names,
     &union_type2t::name,
     &union_type2t::packed);
+  static constexpr std::size_t excluded_field_bytes =
+    sizeof(BigInt) + sizeof(unsigned int);
   static std::string field_names[esbmct::num_type_fields];
 };
 
@@ -343,7 +361,8 @@ public:
     const std::vector<irep_idt> &exc_types = {},
     const irep_idt &ret_marker = irep_idt(),
     bool implicit_union_copy_move = false,
-    const std::vector<type2tc> &exc_decl = {})
+    const std::vector<type2tc> &exc_decl = {},
+    bool prototyped = false)
     : type2t(code_id),
       arguments(args),
       ret_type(ret),
@@ -355,7 +374,8 @@ public:
       exception_kind(exc_kind),
       return_marker(ret_marker),
       ellipsis(e),
-      implicit_union_copy_move(implicit_union_copy_move)
+      implicit_union_copy_move(implicit_union_copy_move),
+      prototyped(prototyped)
   {
     assert(args.size() == names.size());
     assert(base_names.empty() || base_names.size() == args.size());
@@ -398,6 +418,11 @@ public:
   irep_idt return_marker;
   bool ellipsis;
   bool implicit_union_copy_move;
+  /// Whether a C prototype declared the parameters, so that no parameters
+  /// means `(void)` rather than an unprototyped `()`. Unreflected: the two are
+  /// compatible types (C11 6.7.6.3p15). Read by the function-pointer call
+  /// check (#40); a type rebuilt without it keeps the permissive reading.
+  bool prototyped;
 
   static constexpr auto fields = std::make_tuple(
     &code_type2t::arguments,
@@ -405,18 +430,15 @@ public:
     &code_type2t::argument_names,
     &code_type2t::ellipsis);
   static constexpr std::size_t excluded_field_bytes =
-    2 * sizeof(std::vector<irep_idt>) + sizeof(std::vector<expr2tc>) +
-    sizeof(std::vector<type2tc>) + 2 * sizeof(irep_idt) + sizeof(bool);
+    (2 * sizeof(std::vector<irep_idt>)) + sizeof(std::vector<expr2tc>) +
+    sizeof(std::vector<type2tc>) + (2 * sizeof(irep_idt)) + (2 * sizeof(bool));
   static std::string field_names[esbmct::num_type_fields];
 };
 
-/** Array type.
- *  Comes with a subtype of the array and a size that might be constant, might
- *  be nondeterministic, might be infinite. These facts are recorded in the
- *  array_size and size_is_infinite fields.
+/** Array type. The size may be constant, nondeterministic or infinite.
  *
- *  If size_is_infinite is true, array_size will be null. If array_size is
- *  not a constant number, then it's a dynamically sized array.
+ *  If size_is_infinite is true, array_size is nil. Otherwise a non-constant
+ *  array_size means a dynamically sized array.
  */
 class array_type2t : public type2t
 {
@@ -432,12 +454,10 @@ public:
       array_size(size),
       size_is_infinite(inf)
   {
-    // Constant-fold the size expression so identical array types compare
-    // equal regardless of how their size was constructed. Skip the work
-    // when the size is already a constant_int (the common case from the
-    // frontend) — simplify() would just return nil for it but the walk
-    // still costs a few cycles. Long-term fix is to normalise sizes at
-    // the frontend / migration boundary instead.
+    // Fold the size so that identical array types compare equal however the
+    // size was built. A constant_int (the common case) needs no folding.
+    // Long-term, sizes should be normalised at the frontend / migration
+    // boundary instead.
     if (!is_nil_expr(size))
     {
       assert(
@@ -453,16 +473,13 @@ public:
   }
   array_type2t(const array_type2t &ref) = default;
 
-  virtual ~array_type2t() = default;
+  ~array_type2t() override = default;
 
   unsigned int get_width() const;
 
-  /** Common base for the two array-sizing exceptions thrown by
-   *  array_type2t::get_width (and friends). Lets callers `catch (const
-   *  array_size_excp &)` for unified handling, or one of the concrete
-   *  subclasses below when they need to distinguish infinite from
-   *  dynamic. Derives from std::exception so generic exception
-   *  machinery (e.g. catch(std::exception &)) sees them too. */
+  /** Common base of the two array-sizing exceptions below, thrown by
+   *  array_type2t::get_width and others. Catch a subclass to tell infinite
+   *  from dynamic sizes. */
   class array_size_excp : public std::exception
   {
   public:
@@ -692,11 +709,9 @@ public:
   static std::string field_names[esbmct::num_type_fields];
 };
 
-// Generate "is_<name>_type" predicates and "to_<name>_type" downcasts. The
-// downcasts route through irep2_checked_type_cast so a bad to_*_type throws
-// irep2_cast_error in every build mode rather than invoking undefined
-// behaviour under NDEBUG (the previous design redefined dynamic_cast as
-// static_cast in release).
+// Generate the is_<name>_type predicates and to_<name>_type downcasts. The
+// downcasts go through irep2_checked_type_cast, so a bad one throws
+// irep2_cast_error in every build mode.
 #define type_macros(name)                                                      \
   inline bool is_##name##_type(const expr2tc &e)                               \
   {                                                                            \
@@ -728,31 +743,28 @@ public:
 #undef IREP2_TYPE
 #undef type_macros
 
-// struct_type2t and union_type2t each own a 5-field block
-// (members / member_names / member_pretty_names / name / packed);
-// complex_type2t stores only its element type but the SMT tuple
-// lowering treats it as a (real, imag) 2-tuple of that type. The
-// helpers below give callers a uniform "tuple view" of all three
-// without forcing them to dispatch by hand: for struct/union they
-// copy the kind's stored vectors, for complex they synthesise the
-// 2-element view from the subtype. Return-by-value lets the helper
-// be uniform; callers bind to `const auto &x = ...` and rely on
-// temporary lifetime extension.
+// Uniform "tuple view" of struct_type2t, union_type2t and complex_type2t. For
+// struct/union the helpers copy the stored members / member_names / name /
+// packed; for complex, which stores only its element type, they synthesise the
+// (real, imag) pair the SMT tuple lowering uses. They return by value, so
+// callers can bind the result to a const reference.
 //
-// Small per-call copies in exchange for a single point of truth per
-// field. Direct mutation goes via the mutating overload below (or via
-// the concrete kind, e.g. `to_struct_type(t).members`).
+// To mutate, use the overload below or the concrete kind
+// (`to_struct_type(t).members`).
 std::vector<type2tc> struct_union_members(const type2tc &t);
 std::vector<irep_idt> struct_union_member_names(const type2tc &t);
 irep_idt struct_union_name(const type2tc &t);
 bool struct_union_packed(const type2tc &t);
 
-/** Mutating reference to a struct/union's members vector. Unlike the
- *  read-only overload this does NOT synthesise a view for complex_type
- *  (which has no members vector), so it is restricted to struct_id and
- *  union_id; passing anything else aborts. Detaches @p t first via the
- *  non-const `to_*_type` accessor, so the returned reference is safe to
- *  mutate. */
+/** The struct whose layout @p t has: @p t itself for a struct, and
+ *  `struct { T real, imag; }` for a `_Complex T`, which is laid out as T[2]
+ *  (C17 6.2.5p13). Unlike the views above it copies nothing for a struct. */
+type2tc struct_layout(const type2tc &t);
+
+/** Mutable reference to a struct/union's members. Throws irep2_cast_error on
+ *  any other type, including complex_type, which has no members vector. Goes
+ *  through the non-const `to_*_type` accessor, which detaches @p t, so the
+ *  reference is safe to mutate. */
 std::vector<type2tc> &struct_union_members(type2tc &t);
 
 /** Index of @p comp in struct/union/complex member_names, or nullopt

@@ -38,20 +38,47 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
   if (this->options.get_bool_option("ir-ieee"))
   {
     auto weak_enclosure_return =
-      [this, &real_result, &fbv_type, &rounding_mode](
-        const char *reason) -> smt_astt {
+      [this, &real_result, &fbv_type](const char *reason) -> smt_astt {
       log_warning(
         "using weak IEEE754 enclosure ({}), exp={}, frac={}",
         reason,
         fbv_type.exponent,
         fbv_type.fraction);
-      smt_sortt rs = mk_real_sort();
-      smt_astt ra_lo = mk_fresh(rs, "ra_lo_weak::", nullptr);
-      smt_astt ra_hi = mk_fresh(rs, "ra_hi_weak::", nullptr);
-      assert_ast(mk_le(ra_lo, real_result));
-      assert_ast(mk_le(real_result, ra_hi));
-      assert_ast(mk_le(ra_lo, ra_hi));
-      return mk_subnormal_flush(real_result, fbv_type, rounding_mode);
+      // In any rounding mode and format, |fl(r) - r| <= 2^-f * |r| +
+      // min_subnormal, and an r past the largest finite value rounds to that
+      // value or to infinity (#11956).
+      const BigInt bias = power(2, fbv_type.exponent - 1) - 1;
+      smt_astt eps_rel =
+        mk_smt_real("1/" + integer2string(power(2, fbv_type.fraction)));
+      smt_astt eps_abs = mk_smt_real(
+        "1/" + integer2string(power(2, bias - 1 + fbv_type.fraction)));
+      smt_astt max = mk_smt_real(integer2string(
+        (power(2, fbv_type.fraction + 1) - 1) *
+        power(2, bias - fbv_type.fraction)));
+      smt_astt zero = get_zero_real();
+      smt_astt neg_max = mk_sub(zero, max);
+      smt_astt inf = get_double_inf_sentinel();
+
+      smt_astt abs_r = mk_ite(
+        mk_lt(real_result, zero), mk_sub(zero, real_result), real_result);
+      smt_astt bound = mk_add(mk_mul(eps_rel, abs_r), eps_abs);
+      smt_astt rounded = mk_fresh(mk_real_sort(), "ra_weak::", nullptr);
+      assert_ast(mk_le(mk_sub(real_result, bound), rounded));
+      assert_ast(mk_le(rounded, mk_add(real_result, bound)));
+      smt_astt to_inf = mk_fresh(mk_bool_sort(), "ra_weak_inf::", nullptr);
+      smt_astt result = mk_ite(
+        mk_lt(max, real_result),
+        mk_ite(to_inf, inf, max),
+        mk_ite(
+          mk_lt(real_result, neg_max),
+          mk_ite(to_inf, mk_sub(zero, inf), neg_max),
+          mk_ite(
+            mk_lt(max, rounded),
+            max,
+            mk_ite(mk_lt(rounded, neg_max), neg_max, rounded))));
+      ir_ieee_api->store_neg_zero_pred(
+        result, mk_and(mk_eq(result, zero), mk_lt(real_result, zero)));
+      return result;
     };
 
     auto select_nearest_eps =
@@ -124,7 +151,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //
       // TODO: extend to non-standard FP formats beyond single and double.
 
-      smt_astt eps_rel = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_nearest_eps(eps_rel, eps_abs))
       {
         // TODO: theorem-driven bounds for non-standard formats are not yet
@@ -175,7 +203,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   epsilon
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_up, eps_abs;
+      smt_astt eps_up;
+      smt_astt eps_abs;
       if (!select_directed_eps(eps_up, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -221,7 +250,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   ROUND_TO_PLUS_INF; the bound shape is the mirror image.
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel_dir = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_directed_eps(eps_rel_dir, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -274,7 +304,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       //   epsilon
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel_dir = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel_dir = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_directed_eps(eps_rel_dir, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -339,7 +370,8 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
       // This is expected and correct -- the bound is identical.
 
       smt_sortt rs = mk_real_sort();
-      smt_astt eps_rel = nullptr, eps_abs = nullptr;
+      smt_astt eps_rel = nullptr;
+      smt_astt eps_abs = nullptr;
       if (!select_nearest_eps(eps_rel, eps_abs))
       {
         // Unsupported format: fall back to unconstrained weak enclosure.
@@ -388,7 +420,9 @@ smt_astt smt_solver_baset::apply_ieee754_semantics(
     auto double_spec = ieee_float_spect::double_precision();
     auto single_spec = ieee_float_spect::single_precision();
 
-    smt_astt min_normal, min_subnormal, max_normal;
+    smt_astt min_normal;
+    smt_astt min_subnormal;
+    smt_astt max_normal;
 
     // IEEE 754 double precision (64-bit): 11 exponent bits, 52 fraction bits
     if (exponent_bits == double_spec.e && fraction_bits == double_spec.f)
@@ -560,9 +594,8 @@ smt_astt smt_solver_baset::mk_subnormal_flush(
   //     always rounded up and away from zero -- only a negative result
   //     can flush to zero.
   //   RDN: mirror of RUP -- only a strictly positive result can flush.
-  //   Unrecognised/symbolic mode: fall back to the magnitude-only
-  //   threshold (may over-flush relative to the true mode, but keeps the
-  //   existing conservative behaviour for this fallback path).
+  //   No mode: no value lies strictly between zero and min_sub.
+  //   Symbolic mode: below min_sub, zero or the value itself (#11956).
   smt_astt half_min_sub = mk_div(min_sub, mk_smt_real("2.0"));
   smt_astt flush;
   if (smt_fp_rounding_utils::is_nearest_rounding_mode(rounding_mode))
@@ -575,8 +608,11 @@ smt_astt smt_solver_baset::mk_subnormal_flush(
     flush = mk_and(mk_lt(r, zero), mk_lt(abs_r, min_sub));
   else if (smt_fp_rounding_utils::is_round_to_minus_inf(rounding_mode))
     flush = mk_and(mk_gt(r, zero), mk_lt(abs_r, min_sub));
-  else
+  else if (is_nil_expr(rounding_mode))
     flush = mk_lt(abs_r, min_sub);
+  else
+    flush = mk_and(
+      mk_lt(abs_r, min_sub), mk_fresh(mk_bool_sort(), "ra_flush_zero::"));
 
   smt_astt result = mk_ite(flush, zero, r);
 
@@ -597,14 +633,6 @@ smt_astt smt_solver_baset::get_double_inf_sentinel()
   // This value satisfies |x| > max_normal, so isinf/isfinite predicates fire.
   static const std::string val =
     integer2string((power(2, 53) - 1) * power(2, 971) + 1);
-  return mk_smt_real(val);
-}
-
-smt_astt smt_solver_baset::get_single_inf_sentinel()
-{
-  // One above single max_normal: used to represent ±∞ in integer encoding.
-  static const std::string val =
-    integer2string((power(2, 24) - 1) * power(2, 104) + 1);
   return mk_smt_real(val);
 }
 
@@ -826,7 +854,7 @@ smt_astt smt_solver_baset::convert_signbit(const expr2tc &expr)
   const signbit2t &signbit = to_signbit2t(expr);
 
   // Extract the top bit
-  auto value = convert_ast(signbit.operand);
+  const auto *value = convert_ast(signbit.operand);
 
   smt_astt is_neg;
 
@@ -834,15 +862,14 @@ smt_astt smt_solver_baset::convert_signbit(const expr2tc &expr)
   {
     // In integer/real encoding mode, floating-point values are represented as
     // reals We can't extract bits, so check the sign mathematically
-    is_neg = mk_lt(value, mk_smt_real("0"));
-
-    // A value flushed to zero from a negative subnormal-range result, or
-    // a literal -0.0 constant, is IEEE 754 -0.0, but the real zero used
-    // to represent it carries no sign of its own; consult the tracked
-    // negative-zero predicate to recover it.
-    smt_astt neg_zero_pred = ir_ieee_api->get_neg_zero_pred(value);
-    if (neg_zero_pred)
-      is_neg = mk_or(is_neg, neg_zero_pred);
+    // The real zero standing for -0.0 carries no sign of its own; the
+    // tracked negative-zero predicate recovers it.
+    is_neg = ir_ieee_api->is_negative(value);
+    // IEEE 754-2019 6.3 does not specify the sign of a NaN, and x86 gives
+    // inf - inf a negative one.
+    if (smt_astt nan = ir_ieee_api->get_nan_pred(value))
+      is_neg =
+        mk_ite(nan, mk_fresh(mk_bool_sort(), "ir_ieee::nan_sign::"), is_neg);
   }
   else
   {

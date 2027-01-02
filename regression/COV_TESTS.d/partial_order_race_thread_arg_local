@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_race_thread_arg_local
+regression/esbmc-unix/partial_order_race_thread_arg_local_expired_fail
+regression/esbmc-unix/partial_order_race_thread_arg_local_fail
+regression/esbmc-unix/partial_order_race_thread_arg_local_ww
+regression/esbmc-unix/partial_order_race_thread_arg_local_ww_fail

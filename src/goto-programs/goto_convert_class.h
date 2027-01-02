@@ -22,10 +22,17 @@ public:
   /// Returns true iff @p expr is a direct reference to a C11 _Atomic variable.
   static bool is_atomic_symbol(const exprt &expr, const namespacet &ns);
 
+  /// Returns true iff @p expr is a C11 _Atomic variable, or an element, field
+  /// or pointee of _Atomic type, or lies in an _Atomic object.
+  static bool is_atomic_lvalue(const exprt &expr, const namespacet &ns);
+
   /// Returns true iff @p expr contains a direct read of any C11 _Atomic
   /// variable (does not recurse into address_of). Shared with the IREP2-native
   /// body dispatcher so it gates an assignment exactly as convert_assign does.
   static bool has_atomic_read(const exprt &expr, const namespacet &ns);
+
+  static bool is_atomic_symbol(const expr2tc &expr, const namespacet &ns);
+  static bool has_atomic_read(const expr2tc &expr, const namespacet &ns);
 
   goto_convertt(contextt &_context, optionst &_options)
     : context(_context),
@@ -49,15 +56,11 @@ protected:
   void new_name(symbolt &symbol);
 
   symbolt &new_tmp_symbol(const typet &type);
-  symbolt &new_cftest_symbol(const typet &type);
 
   //
   // side effect removal
   //
   void make_temp_symbol(exprt &expr, goto_programt &dest);
-
-  // this produces if(guard) dest;
-  void guard_program(const guard2tc &guard, goto_programt &dest);
 
   void remove_sideeffects(
     exprt &expr,
@@ -80,25 +83,39 @@ protected:
   // Recursively flatten a (possibly nested) &&/|| contract clause
   // (__ESBMC_requires / __ESBMC_ensures), hoisting side effects (e.g.
   // __ESBMC_old()) only at the leaves so no conjunct is dropped (#6298).
-  void flatten_contract_clause(exprt &clause, goto_programt &dest);
-
-  void address_of_replace_objects(exprt &expr, goto_programt &dest);
+  // With \p guard_effects, a leaf's side effects run only when no earlier
+  // operand of the enclosing &&/|| short-circuited, as a branch marked with
+  // guarded_effects_marker (#12290).
+  void flatten_contract_clause(
+    exprt &clause,
+    goto_programt &dest,
+    const exprt &skip_if = nil_exprt(),
+    bool guard_effects = false);
 
   bool rewrite_vla_decl(typet &var_type, goto_programt &dest);
   bool rewrite_vla_decl_size(exprt &size, goto_programt &dest);
+  void check_vla_pointee_bounds(
+    const typet &ptr_type,
+    const locationt &loc,
+    goto_programt &dest);
   void generate_dynamic_size_vla(
     exprt &var,
     const locationt &loc,
     goto_programt &dest,
     bool allow_zero_size = false);
 
-  bool has_sideeffect(const exprt &expr);
-  // IREP2 overload (W1, esbmc/esbmc#4715): native recursive scan for a
-  // sideeffect2t node, mirroring the legacy exprt overload above.
+  // IREP2 counterpart of has_side_effect() (W1, esbmc/esbmc#4715): a native
+  // recursive scan for a sideeffect2t node.
   bool has_sideeffect(const expr2tc &expr);
   /// True if lowering expr may create a temporary with a destructor.
   bool has_destructible_sideeffect(const exprt &expr);
   bool splits_and_condition(const exprt &cond);
+
+  static locationt short_circuit_operand(locationt location)
+  {
+    location.set_short_circuit_operand();
+    return location;
+  }
 
   // Used by remove_sideeffects() to process a quantifier body expression.
   // Recursively walks || and && sub-expressions without converting them to
@@ -148,7 +165,7 @@ protected:
   virtual void
   do_cpp_new(const exprt &lhs, const exprt &rhs, goto_programt &dest);
 
-  static void replace_new_object(const exprt &object, exprt &dest);
+  void replace_new_object(const exprt &object, exprt &dest) const;
 
   void cpp_new_at(
     const exprt &lhs,
@@ -214,6 +231,9 @@ protected:
   /// active, so the clause states nothing. Split out so the clause handling
   /// adds no branching to do_function_call_symbol.
   bool drop_inactive_contract_clause(bool is_clause) const;
+  bool is_unread_annotation(
+    const symbolt &function,
+    const exprt::operandst &arguments) const;
 
   virtual void do_function_call_symbol(
     const exprt &lhs,
@@ -231,16 +251,28 @@ protected:
   // conversion
   //
   void convert_block(const codet &code, goto_programt &dest);
+  /// The blocks converted so far, to number them for mark_longjmp_block.
+  unsigned block_count = 0;
   void convert_controlled(const codet &code, goto_programt &dest);
   void convert_decl(const codet &code, goto_programt &dest);
+  /// Schedules the 'dead' of a declared symbol for the end of the enclosing
+  /// block. A declaration marked "#unscoped" comes from a flow graph (Rust
+  /// MIR), whose blocks are not scopes: the body has its own 'dead' statements.
+  /// A GCC cleanup function the frontend recorded for the symbol runs first.
+  void end_lifetime_with_scope(
+    const symbol_exprt &symbol,
+    const locationt &decl_location);
   void discard_comma_operands(exprt &initializer, goto_programt &dest);
   void remove_comma_operand(exprt &operand, goto_programt &dest);
-  void destroy_comma_operand_temporaries(
+  void destroy_unextended_temporaries(
     std::size_t stack_size,
     const locationt &location,
     goto_programt &dest);
   /// Temporaries created by a comma's discarded operands.
   std::set<irep_idt> comma_operand_temporaries;
+  void note_call_temporaries(std::size_t stack_size);
+  /// Temporaries created for a function call's callee and arguments.
+  std::set<irep_idt> call_temporaries;
   void convert_decl_initializer(
     const exprt &var,
     exprt &initializer,
@@ -292,6 +324,10 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void convert_switch(const codet &code, goto_programt &dest);
+  void evaluate_unguarded_switch_value(
+    const exprt &value,
+    const locationt &location,
+    goto_programt &dest);
   void convert_break(const code_breakt &code, goto_programt &dest);
   void convert_return(const code_returnt &code, goto_programt &dest);
   void remove_return_value_sideeffects(exprt &value, goto_programt &dest);
@@ -354,6 +390,9 @@ protected:
   /// A destructor call on the destructor stack, possibly guarded by
   /// guard_arm_destructors; the other entries are DEADs.
   static bool is_destructor_entry(const codet &entry);
+  /// Whether a scope exit must run `entry`: a destructor, or a caught
+  /// marker's DEAD, where remove_exceptions destroys the exception object.
+  static bool runs_at_exit(const codet &entry);
   /// End a loop condition's temporaries, pushed since @p stack_size, on
   /// both edges of its @p branch, so each iteration's instance dies in that
   /// iteration (#9150): after @p branch, and ahead of the break target that
@@ -371,12 +410,17 @@ protected:
     const locationt &location,
     goto_programt &dest);
   void record_exception_unwind(goto_programt::instructiont &call);
+  void transfer_arguments(const expr2tc &code);
 
   //
   // Try-catch conversion
   //
 
   void convert_catch(const codet &code, goto_programt &dest);
+  void convert_cpp_handler(
+    const codet &block,
+    const irep_idt &exception_id,
+    goto_programt &dest);
   void convert_throw(const exprt &expr, goto_programt &dest);
 
   //
@@ -457,20 +501,6 @@ protected:
     {
       return_set = true;
       return_target = _return_target;
-    }
-
-    void set_throw(goto_programt::targett _throw_target)
-    {
-      throw_set = true;
-      throw_target = _throw_target;
-      throw_stack_size = destructor_stack.size();
-    }
-
-    void set_leave(goto_programt::targett _leave_target)
-    {
-      leave_set = true;
-      leave_target = _leave_target;
-      leave_stack_size = destructor_stack.size();
     }
   } targets;
 
@@ -621,6 +651,13 @@ protected:
 
   void rewrite_short_circuit_as_ternary(exprt &expr);
 
+  void do_esbmc_assert(
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest,
+    const std::string &base_name);
+
   // The same four hooks differ only in arity and in which argument carries the
   // failing expression; `expr_arg` names the latter.
   void do_assert_fail(
@@ -633,22 +670,12 @@ protected:
   bool keeps_skipped_assertions() const;
 
   // some built-in functions
-  void do_abort(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
   void do_atomic_begin(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
     goto_programt &dest);
   void do_atomic_end(
-    const exprt &lhs,
-    const exprt &rhs,
-    const exprt::operandst &arguments,
-    goto_programt &dest);
-  void do_create_thread(
     const exprt &lhs,
     const exprt &rhs,
     const exprt::operandst &arguments,
@@ -673,11 +700,18 @@ protected:
     const exprt &rhs,
     const exprt::operandst &arguments,
     goto_programt &dest);
-  void do_sync(
+  void do_loop_assigns(
     const exprt &lhs,
-    const exprt &rhs,
+    const exprt &function,
     const exprt::operandst &arguments,
     goto_programt &dest);
+
+  void do_loop_decreases(
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest);
+
   void do_exit(
     const exprt &lhs,
     const exprt &rhs,
@@ -689,6 +723,12 @@ protected:
     const exprt::operandst &arguments,
     goto_programt &dest,
     const std::string &bs_name);
+  bool do_operator_new_delete(
+    const std::string &base_name,
+    const exprt &lhs,
+    const exprt &function,
+    const exprt::operandst &arguments,
+    goto_programt &dest);
   void do_operator_new(
     const exprt &lhs,
     const exprt &function,
@@ -702,5 +742,8 @@ protected:
     goto_programt &dest);
   void get_alloc_size(typet &alloc_type, exprt &alloc_size);
 };
+
+/// True for a symbol, a dereference, or an index or member chain over one.
+bool is_lvalue(const exprt &expr);
 
 #endif

@@ -25,7 +25,7 @@ public:
   fixedbv_spect(const fixedbv_typet &type);
   fixedbv_spect(const fixedbv_type2t &type);
 
-  inline unsigned get_fraction_bits() const
+  unsigned get_fraction_bits() const
   {
     return width - integer_bits;
   }
@@ -49,6 +49,9 @@ public:
   void from_expr(const constant_exprt &expr);
   constant_exprt to_expr() const;
   void round(const fixedbv_spect &dest_spec);
+  /// Convert as the solver's fixedbv-to-fixedbv cast does: drop the low
+  /// fraction bits and wrap the integer part.
+  void truncate_to(const fixedbv_spect &dest_spec);
 
   std::string to_ansi_c_string() const
   {

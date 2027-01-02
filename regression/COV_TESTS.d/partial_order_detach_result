@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_detach_result
+regression/esbmc-unix/partial_order_detach_result_running_fail
+regression/esbmc-unix/partial_order_detach_result_sibling
+regression/esbmc-unix/partial_order_detach_result_sibling_fail
+regression/esbmc-unix/partial_order_c11_detach_result

@@ -1,0 +1,7 @@
+CORE
+main.cpp
+--condition-coverage
+^Reached Conditions:  4$
+^Total Conditions:  4$
+^Condition Coverage: 75%$
+^COVERAGE ANALYSIS COMPLETE$

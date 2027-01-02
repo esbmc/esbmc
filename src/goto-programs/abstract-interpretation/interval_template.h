@@ -674,7 +674,7 @@ public:
 
   /// This is just to check if a value has changed. This is not the same as an
   /// interval comparation!
-  bool inline has_changed(const interval_templatet<T> &i)
+  bool has_changed(const interval_templatet<T> &i)
   {
     if (empty())
       return false;
@@ -778,22 +778,6 @@ template <class T>
 bool operator!=(const interval_templatet<T> &a, const interval_templatet<T> &b)
 {
   return !(a == b);
-}
-
-template <class T>
-interval_templatet<T> upper_interval(const T &u)
-{
-  interval_templatet<T> i;
-  i.upper = u;
-  return i;
-}
-
-template <class T>
-interval_templatet<T> lower_interval(const T &l)
-{
-  interval_templatet<T> i;
-  i.lower = l;
-  return i;
 }
 
 template <class T>

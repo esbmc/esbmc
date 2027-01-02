@@ -1,11 +1,16 @@
+#include <python-frontend/model_path.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <filesystem>
 #include <python-frontend/symbol_id.h>
 #include <util/arith/arith_tools.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 
 #include <algorithm>
+#include <climits>
 #include <functional>
 #include <optional>
 #include <regex>
@@ -80,7 +85,8 @@ void python_converter::update_symbol(const exprt &expr) const
         // Convert binary string to integer. binary2integer accepts any width,
         // so we don't lose precision on bignum constants emitted by the
         // --ir-gated ** widening for #1964 Part 2 / #4642.
-        const bool is_signed = expr_type.is_signedbv();
+        const bool is_signed =
+          is_signedbv_type(python_expr::scalar_probe_type(expr_type));
         const BigInt int_val = binary2integer(binary_value_str, is_signed);
 
         // Create a new constant expression with the converted value and type.
@@ -111,7 +117,8 @@ void python_converter::update_symbol(const exprt &expr) const
 static std::pair<std::string, std::string>
 from_import_binding(const nlohmann::json &ast, const std::string &bound)
 {
-  std::pair<std::string, std::string> binding, wildcard;
+  std::pair<std::string, std::string> binding;
+  std::pair<std::string, std::string> wildcard;
 
   for (const auto &stmt : ast["body"])
   {
@@ -173,6 +180,20 @@ python_converter::find_imported_class_module(
   return found;
 }
 
+bool python_converter::class_defines_method(
+  const std::string &class_name,
+  const std::string &method_name) const
+{
+  if (!json_utils::is_class(class_name, *ast_json))
+    return false;
+  if (!json_utils::find_class((*ast_json)["body"], class_name).is_null())
+    return json_utils::class_defines_method(
+      (*ast_json)["body"], class_name, method_name);
+  const nlohmann::json *module = find_imported_class_module(class_name).first;
+  return module && json_utils::class_defines_method(
+                     (*module)["body"], class_name, method_name);
+}
+
 symbolt *python_converter::find_function_in_imported_base_classes(
   const std::string &class_name,
   const std::string &method_name,
@@ -227,8 +248,7 @@ symbolt *python_converter::find_method_in_imported_base(
       base_class_node["value"]["id"].get<std::string>());
   // A class this file defines itself shadows an import of the same name;
   // reaching into the module would bind the method off an unrelated class.
-  else if (
-    json_utils::find_class((*ast_json)["body"], base_class) == nlohmann::json())
+  else if (json_utils::find_class((*ast_json)["body"], base_class).empty())
   {
     const auto binding = from_import_binding(*ast_json, base_class);
     module_path = binding.first;
@@ -388,6 +408,55 @@ const nlohmann::json *python_converter::sole_binding(
   return found;
 }
 
+/// Whether @p node stores into or deletes an attribute named @p name, as
+/// `m.name = f` does when it rebinds a global of module `m`.
+static bool
+writes_attribute(const nlohmann::json &node, const std::string &name)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "Attribute" &&
+    node.value("attr", "") == name &&
+    node.value("ctx", nlohmann::json::object()).value("_type", "") != "Load")
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+           return writes_attribute(c, name);
+         });
+}
+
+const symbolt *python_converter::module_alias_target(const symbolt &alias) const
+{
+  const exprt &value = alias.get_value();
+  if (!value.is_address_of() || !value.op0().is_symbol())
+    return nullptr;
+  const std::string file =
+    ::symbol_id::from_string(alias.id.as_string()).get_filename();
+  const auto module = std::find_if(
+    module_ast_pool_.begin(), module_ast_pool_.end(), [&](const auto &m) {
+      return m.second.value("filename", "") == file;
+    });
+  if (module == module_ast_pool_.end())
+    return nullptr;
+
+  const std::string name = alias.name.as_string();
+  const nlohmann::json &body = module->second["body"];
+  const auto binds = [&](const nlohmann::json &stmt) {
+    return may_bind_name(stmt, name, true);
+  };
+  const auto binding = std::find_if(body.begin(), body.end(), binds);
+  if (
+    binding == body.end() || binding->value("_type", "") != "Assign" ||
+    std::any_of(std::next(binding), body.end(), binds))
+    return nullptr;
+  for (const nlohmann::json *module_body : reachable_module_bodies())
+    if (writes_attribute(*module_body, name))
+      return nullptr;
+
+  const symbolt *target = symbol_table_.find_symbol(value.op0().identifier());
+  return target && is_code_type(migrate_symbol_type(*target)) ? target
+                                                              : nullptr;
+}
+
 using scope_bindings = python_converter::scope_bindings;
 
 static bool names_contain(const nlohmann::json &names, const std::string &name)
@@ -453,7 +522,7 @@ static void collect_scope_bindings(
     "GeneratorExp"};
   // A bare annotation (`m: int`) records a type and binds nothing.
   if (
-    own_scopes.count(type) ||
+    own_scopes.contains(type) ||
     (type == "AnnAssign" && node.value("value", nlohmann::json()).is_null()))
     return;
   for (const auto &child : node)
@@ -497,7 +566,7 @@ static bool deferred_at(const nlohmann::json &node, std::pair<int, int> at)
   static const std::set<std::string> deferring = {
     "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda", "GeneratorExp"};
   if (
-    node.is_object() && deferring.count(node.value("_type", "")) &&
+    node.is_object() && deferring.contains(node.value("_type", "")) &&
     source_position(node, false) <= at && at <= source_position(node, true))
     return true;
   return node.is_structured() &&
@@ -626,7 +695,10 @@ bool python_converter::is_module_receiver(
   const nlohmann::json &receiver,
   const nlohmann::json &use) const
 {
-  return is_imported_module(module_name) && !name_shadows_module(receiver, use);
+  // A class may share its module's name: the result of `datetime(...)` is an
+  // instance, not the module (#13926).
+  return receiver.value("_type", "") != "Call" &&
+         is_imported_module(module_name) && !name_shadows_module(receiver, use);
 }
 
 const nlohmann::json *python_converter::sole_method_def(
@@ -774,7 +846,7 @@ python_converter::subclasses(const std::string &class_name) const
     grew = false;
     for (const nlohmann::json *cls : classes)
       for (const auto &base : (*cls)["bases"])
-        grew |= family.count(base.value("id", "")) &&
+        grew |= family.contains(base.value("id", "")) &&
                 family.insert((*cls)["name"].get<std::string>()).second;
   }
   return family;
@@ -802,19 +874,26 @@ std::optional<std::string> python_converter::family_method_owner(
   return owner;
 }
 
+std::optional<std::string> python_converter::resolve_in_mro(
+  const std::string &cls,
+  const std::string &name) const
+{
+  if (const auto mro = class_mro(cls))
+    for (const std::string &c : *mro)
+      if (class_binds_name(c, name))
+        return c;
+  return std::nullopt;
+}
+
 std::optional<std::string> python_converter::bound_method_id(
   const std::string &owner,
-  const std::string &m) const
+  const std::string &m,
+  const std::string &reader) const
 {
-  const auto resolve = [&](const std::string &cls) {
-    std::optional<std::string> found;
-    if (const auto mro = class_mro(cls))
-      for (auto c = mro->begin(); c != mro->end() && !found; ++c)
-        if (class_binds_name(*c, m))
-          found = *c;
-    return found;
+  const auto resolve = [&](const std::string &cls, const std::string &name) {
+    return resolve_in_mro(cls, name);
   };
-  const std::optional<std::string> defining = resolve(owner);
+  const std::optional<std::string> defining = resolve(owner, m);
   if (!defining)
     return std::nullopt;
 
@@ -830,10 +909,12 @@ std::optional<std::string> python_converter::bound_method_id(
     return std::nullopt;
 
   // `self.m` binds the method the object's own class resolves, so every
-  // subclass must resolve it to the same one.
+  // subclass that runs @p reader must resolve it to the same one. One with
+  // its own copy of @p reader (#10366) does not run this one.
   const std::set<std::string> family = subclasses(owner);
+  const std::optional<std::string> runs = resolve(owner, reader);
   if (std::any_of(family.begin(), family.end(), [&](const std::string &cls) {
-        return resolve(cls) != defining;
+        return resolve(cls, reader) == runs && resolve(cls, m) != defining;
       }))
     return std::nullopt;
 
@@ -866,7 +947,9 @@ std::optional<std::pair<bool, std::string>> python_converter::stored_function(
     target["value"].value("id", "") != self ||
     may_bind_name((*method)["body"], self, true))
     return std::nullopt;
-  if (const auto id = bound_method_id(owner, name))
+  if (
+    const auto id =
+      bound_method_id(owner, name, (*method)["name"].get<std::string>()))
     return std::make_pair(true, *id);
   return std::nullopt;
 }
@@ -887,7 +970,7 @@ static bool names_attribute_hook(const nlohmann::json &node)
     for (const char *key : {"id", "attr", "name"})
       if (
         node.contains(key) && node[key].is_string() &&
-        hooks.count(node[key].get<std::string>()))
+        hooks.contains(node[key].get<std::string>()))
         return true;
   return false;
 }
@@ -915,15 +998,40 @@ attribute_store_target(const nlohmann::json &node, const std::string &type)
 
 void python_converter::record_function_store(
   const std::string &attr,
-  const std::pair<bool, std::string> &stored)
+  const std::pair<bool, std::string> &stored,
+  const std::string &owner,
+  const nlohmann::json *method)
 {
   auto &held = attribute_functions_[ast_json]
-                 ->try_emplace(attr, attribute_functions{stored.first, {}})
+                 ->try_emplace(attr, attribute_functions{stored.first, {}, {}})
                  .first->second;
   if (held && held->bound == stored.first)
+  {
     held->ids.push_back(stored.second);
+    held->stores.emplace_back(
+      owner, method ? (*method)["name"].get<std::string>() : "");
+  }
   else
     held.reset();
+}
+
+std::vector<std::string> python_converter::held_ids(
+  const attribute_functions &held,
+  const std::string &receiver) const
+{
+  const std::set<std::string> family = subclasses(receiver);
+  std::vector<std::string> ids;
+  for (std::size_t i = 0; i < held.ids.size(); ++i)
+  {
+    const auto &[owner, method] = held.stores[i];
+    if (
+      method.empty() ||
+      std::any_of(family.begin(), family.end(), [&](const std::string &cls) {
+        return resolve_in_mro(cls, method) == owner;
+      }))
+      ids.push_back(held.ids[i]);
+  }
+  return ids.empty() ? held.ids : ids;
 }
 
 void python_converter::collect_attribute_stores(
@@ -933,24 +1041,36 @@ void python_converter::collect_attribute_stores(
 {
   auto &module = attribute_functions_[ast_json];
   if (!module || names_attribute_hook(node))
-    return module.reset();
+  {
+    module.reset();
+    return;
+  }
   const std::string type = node.is_object() ? node.value("_type", "") : "";
   if (type == "Attribute" && may_store(node))
     (*module)[node["attr"].get<std::string>()].reset();
 
   if (type == "ClassDef")
-    return collect_attribute_stores(
+  {
+    collect_attribute_stores(
       node["body"], node["name"].get<std::string>(), nullptr);
+    return;
+  }
   // A def nested in a method sees the method's own `self`.
   if (type == "FunctionDef" && !method)
-    return collect_attribute_stores(node["body"], owner, &node);
+  {
+    collect_attribute_stores(node["body"], owner, &node);
+    return;
+  }
 
   if (const nlohmann::json *target = attribute_store_target(node, type))
     if (
       const auto stored =
         stored_function(*target, node["value"], owner, method))
-      return record_function_store(
-        (*target)["attr"].get<std::string>(), *stored);
+    {
+      record_function_store(
+        (*target)["attr"].get<std::string>(), *stored, owner, method);
+      return;
+    }
 
   if (node.is_structured())
     for (const auto &child : node)
@@ -980,7 +1100,7 @@ symbolt *python_converter::find_function_in_base_classes(
   // Find class node in the AST
   auto class_node = json_utils::find_class((*ast_json)["body"], class_name);
 
-  if (class_node == nlohmann::json())
+  if (class_node.empty())
     return nullptr;
 
   // Name of the callee under the current class: for a constructor it is the
@@ -1060,7 +1180,7 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   scope.set_object("");
   const std::string prefix = scope.to_string();
   if (
-    id.size() > prefix.size() && id.compare(0, prefix.size(), prefix) == 0 &&
+    id.size() > prefix.size() && id.starts_with(prefix) &&
     id[prefix.size()] == '@')
     return id.substr(prefix.size() + 1);
 
@@ -1071,8 +1191,8 @@ import_lookup_name(const std::string &id, const ::symbol_id &parsed)
   return parsed.get_object();
 }
 
-/// The imports of the module being converted, top-level ones first and then
-/// those directly inside its functions. `from pkg import mod` names pkg's own
+/// The imports of the module being converted, in json_utils::for_each_import's
+/// order. `from pkg import mod` names pkg's own
 /// file, so each submodule it binds follows it as an import of that
 /// submodule's file, held in @p submodules (#8375).
 std::vector<const nlohmann::json *>
@@ -1100,15 +1220,7 @@ python_converter::import_nodes(std::deque<nlohmann::json> &submodules) const
     }
   };
 
-  const nlohmann::json &body = (*ast_json)["body"];
-  for (const auto &node : body)
-    add(node);
-  for (const auto &node : body)
-    if (
-      node["_type"] == "FunctionDef" && node.contains("body") &&
-      node["body"].is_array())
-      for (const auto &stmt : node["body"])
-        add(stmt);
+  json_utils::for_each_import((*ast_json)["body"], add);
   return imports;
 }
 
@@ -1122,17 +1234,11 @@ bool python_converter::import_hides_builtin(
   const std::string &name) const
 {
   const std::string module_file = import["full_path"].get<std::string>();
-  const std::string numpy_model = "/models/numpy.py";
-  return import["_type"] == "Import" &&
-         symbol_id.find("/models/") == std::string::npos &&
+  return import["_type"] == "Import" && !model_path::in_models(symbol_id) &&
          symbol_table_.find_symbol(
            "py:/esbmc-vfs/python/models/builtins.py@F@" + name) &&
-         module_file.size() >= numpy_model.size() &&
-         module_file.compare(
-           module_file.size() - numpy_model.size(),
-           numpy_model.size(),
-           numpy_model) == 0 &&
-         symbol_id.rfind("py:" + module_file + "@", 0) != 0;
+         model_path::is_model(module_file, "numpy.py") &&
+         !symbol_id.starts_with("py:" + module_file + "@");
 }
 
 // The name the import statement `obj` binds `lookup_name` to in its module:
@@ -1156,11 +1262,11 @@ imported_module_name(const nlohmann::json &obj, const std::string &lookup_name)
   for (const auto &name : obj["names"])
   {
     const std::string &n = name["name"].get<std::string>();
-    if ((n == "*" && !module_dunder) || n == lookup_name)
+    // `from m import f as h` binds h, not f (#13183).
+    const bool aliased = name.contains("asname") && !name["asname"].is_null();
+    if ((n == "*" && !module_dunder) || (n == lookup_name && !aliased))
       return lookup_name;
-    if (
-      name.contains("asname") && !name["asname"].is_null() &&
-      name["asname"].get<std::string>() == lookup_name)
+    if (aliased && name["asname"].get<std::string>() == lookup_name)
       return n;
   }
   return std::nullopt;
@@ -1211,6 +1317,37 @@ symbolt *python_converter::find_symbol_in_module(
   return symbol_table_.find_symbol(imported_sid.to_string().c_str());
 }
 
+// `m.f` where m binds f by `from lib import f` reads lib's f (#13081). A
+// chain of such modules is followed, at most once through each module.
+symbolt *python_converter::find_reexported_symbol(
+  const std::string &symbol_id,
+  const std::string &module_file,
+  const std::string &name) const
+{
+  std::string file = module_file;
+  std::string defined = name;
+  for (std::size_t hops = 0; hops < module_ast_pool_.size(); ++hops)
+  {
+    const auto module = std::find_if(
+      module_ast_pool_.begin(), module_ast_pool_.end(), [&file](const auto &m) {
+        return m.second.value("filename", "") == file;
+      });
+    if (module == module_ast_pool_.end())
+      return nullptr;
+    const auto [origin, origin_name] =
+      from_import_binding(module->second, defined);
+    if (origin.empty() || origin == file)
+      return nullptr;
+    if (
+      symbolt *symbol =
+        find_symbol_in_module(symbol_id, origin, name, origin_name))
+      return symbol;
+    file = origin;
+    defined = origin_name;
+  }
+  return nullptr;
+}
+
 // The symbol `symbol_id` names in the module the import statement `obj`
 // imports, as `lookup_name`; nullptr when it does not import it.
 symbolt *python_converter::find_symbol_in_import(
@@ -1228,15 +1365,16 @@ symbolt *python_converter::find_symbol_in_import(
     return nullptr;
   symbolt *found = find_symbol_in_module(
     symbol_id, obj["full_path"].get<std::string>(), lookup_name, *name);
-  // `import m` of a user module binds only `m`, so none of m's variables
-  // is a bare name here (#9725).
+  // `import m` of a user module binds only `m`, so none of m's variables or
+  // functions is a bare name here (#9725, #9804). Its classes and their
+  // methods are still found, as `m.C` is resolved through them.
   const bool plain_user_import =
     obj["_type"] == "Import" &&
-    obj["full_path"].get<std::string>().find("/models/") == std::string::npos;
-  return found && plain_user_import && !found->get_type().is_code() &&
-             !found->is_type
-           ? nullptr
-           : found;
+    !model_path::in_models(obj["full_path"].get<std::string>());
+  const bool module_member =
+    found && !found->is_type &&
+    ::symbol_id::from_string(found->id.as_string()).get_class().empty();
+  return plain_user_import && module_member ? nullptr : found;
 }
 
 symbolt *
@@ -1290,11 +1428,11 @@ python_converter::find_nested_function_symbol(const std::string &name) const
     ::symbol_id nested_func_sid(current_python_file, "", scope + "@F@" + name);
     if (
       symbolt *nested_func_symbol =
-        symbol_table_.find_symbol(nested_func_sid.to_string()))
-    {
-      if (nested_func_symbol->get_type().is_code())
-        return nested_func_symbol;
-    }
+        symbol_table_.find_symbol(nested_func_sid.to_string());
+      nested_func_symbol &&
+      (is_code_type(migrate_symbol_type(*nested_func_symbol))))
+
+      return nested_func_symbol;
 
     const std::size_t sep = scope.rfind("@F@");
     if (sep == std::string::npos)
@@ -1343,7 +1481,9 @@ python_converter::find_symbol_through_module(const std::string &sym_id) const
   if (!file.empty() && file != current_python_file && at != std::string::npos)
   {
     const std::string name = sym_id.substr(at + 1);
-    return find_symbol_in_module(sym_id, file, name, name);
+    if (symbolt *symbol = find_symbol_in_module(sym_id, file, name, name))
+      return symbol;
+    return find_reexported_symbol(sym_id, file, name);
   }
 
   // Every module has its own __name__ and __file__, which no import rebinds.
@@ -1357,12 +1497,11 @@ python_converter::find_symbol_through_module(const std::string &sym_id) const
   symbolt *imported = find_imported_symbol(sym_id);
   // `from m import x` followed by `x = 2` rebinds x in this module (#9725).
   if (
-    imported && !imported->get_type().is_code() && ast_json &&
+    imported && !is_code_type(migrate_symbol_type(*imported)) && ast_json &&
     module_level_binds(*ast_json, sym_id.substr(sym_id.rfind('@') + 1)))
     return nullptr;
   if (
-    imported &&
-    imported->id.as_string().find("/models/") != std::string::npos &&
+    imported && model_path::in_models(imported->id.as_string()) &&
     symbol_table_.find_symbol(sym_id))
     return nullptr;
   return imported;
@@ -1382,7 +1521,12 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
   std::string obj = (pos == std::string::npos) ? "" : sym_id.substr(pos + 1);
   nested_sym_id.set_object(obj);
 
-  for (int i = scope_stack_.size(); i >= 0; --i)
+  // A `global` name is the module's, never an enclosing function's local of
+  // the same name (#13739), so it walks no enclosing scope.
+  const int depth = is_global_variable(nested_sym_id)
+                      ? 0
+                      : static_cast<int>(scope_stack_.size());
+  for (int i = depth; i >= 0; --i)
   {
     // Build id prefix from module + outer scopes
     for (int j = 0; j < i; ++j)
@@ -1412,7 +1556,7 @@ symbolt *python_converter::find_symbol(const std::string &sym_id) const
 /// -- and resolving that would accept a module the program never imported.
 symbolt *python_converter::find_model_symbol(const std::string &sym_id) const
 {
-  if (is_loading_models || sym_id.rfind("py:", 0) != 0)
+  if (is_loading_models || !sym_id.starts_with("py:"))
     return nullptr;
 
   const std::size_t at = sym_id.find('@');
@@ -1439,7 +1583,7 @@ symbolt *python_converter::find_symbol_in_global_scope(
     sid.erase(class_start_pos, func_start_pos - class_start_pos);
 
   func_start_pos = sid.find("@F@");
-  std::size_t func_end_pos = sid.rfind("@");
+  std::size_t func_end_pos = sid.rfind('@');
 
   // Remove function name from symbol
   if (func_start_pos != std::string::npos)
@@ -1450,7 +1594,7 @@ symbolt *python_converter::find_symbol_in_global_scope(
 
 bool python_converter::is_imported_module(const std::string &module_name) const
 {
-  if (imported_modules.find(module_name) != imported_modules.end())
+  if (imported_modules.contains(module_name))
     return true;
 
   // A module never imports itself, so its own name is not a module reference
@@ -1464,6 +1608,44 @@ bool python_converter::is_imported_module(const std::string &module_name) const
   return json_utils::is_module(module_name, *ast_json);
 }
 
+// `from pkg import sub` binds a module only when `pkg` does not bind `sub`
+// itself and `pkg.sub` was collected from its own file, as submodule_imports
+// decides; otherwise it binds a member such as `from random import random`.
+bool python_converter::names_module_object(const std::string &name, int line)
+  const
+{
+  if (json_utils::count_name_bindings(*ast_json, name) != 1)
+    return false;
+  for (const auto &stmt : (*ast_json)["body"])
+  {
+    const std::string kind = stmt.value("_type", "");
+    if (
+      (kind != "Import" && kind != "ImportFrom") ||
+      stmt.value("end_lineno", INT_MAX) >= line)
+      continue;
+    for (const auto &alias : stmt["names"])
+    {
+      const std::string member = alias["name"];
+      const auto &asname = alias["asname"];
+      if ((asname.is_string() ? asname.get<std::string>() : member) != name)
+        continue;
+      if (kind == "Import")
+        return true;
+      if (!stmt["module"].is_string())
+        return false;
+      const auto package = module_ast_pool_.find(stmt["module"]);
+      if (
+        package == module_ast_pool_.end() ||
+        json_utils::count_name_bindings(package->second, member))
+        return false;
+      const std::string file = module_file(package->first + "." + member);
+      return !file.empty() &&
+             file != package->second.value("filename", std::string());
+    }
+  }
+  return false;
+}
+
 /// Stem of the file being converted, i.e. the module name it would be imported
 /// under.
 std::string python_converter::current_module_name() const
@@ -1475,7 +1657,7 @@ std::string python_converter::current_ast_scope() const
 {
   if (
     current_class_name_.empty() || current_func_name_.empty() ||
-    current_func_name_.find("@C@") != std::string::npos)
+    current_func_name_.contains("@C@"))
     return current_func_name_;
 
   const std::string outer =

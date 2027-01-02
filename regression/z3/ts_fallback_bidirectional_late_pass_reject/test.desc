@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --ts-pdr --ts-fallback bidirectional --restrict-check
+^ERROR: --ts-fallback bidirectional cannot be combined with --restrict-check$

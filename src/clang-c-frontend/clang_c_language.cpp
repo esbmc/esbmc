@@ -4,18 +4,22 @@ CC_DIAGNOSTIC_PUSH()
 CC_DIAGNOSTIC_IGNORE_LLVM_CHECKS()
 #include <clang/Basic/TargetInfo.h>
 #include <clang/Basic/Version.inc>
+#include <clang/AST/StmtCXX.h>
 #include <clang/Frontend/ASTUnit.h>
+#include <clang/Lex/Lexer.h>
 CC_DIAGNOSTIC_POP()
 
 #include <AST/build_ast.h>
-#include <clang-c-frontend/c_preprocess.h>
 #include <boost/filesystem.hpp>
+#include <climits>
+#include <cstdio>
+#include <cstring>
 #include <c2goto/cprover_library.h>
 #include <clang-c-frontend/clang_c_adjust.h>
 #include <clang-c-frontend/clang_c_convert.h>
 #include <clang-c-frontend/clang_c_language.h>
 #include <clang-c-frontend/clang_c_main.h>
-#include <util/lang/c_expr2string.h>
+#include <set>
 #include <sstream>
 #include <util/lang/c_link.h>
 
@@ -40,8 +44,8 @@ void clang_c_languaget::build_include_args(
 {
   if (config.options.get_bool_option("nostdinc"))
   {
-    compiler_args.push_back("-nostdinc");
-    compiler_args.push_back("-ibuiltininc");
+    compiler_args.emplace_back("-nostdinc");
+    compiler_args.emplace_back("-ibuiltininc");
   }
 
   for (auto const &inc : config.ansi_c.include_paths)
@@ -50,17 +54,17 @@ void clang_c_languaget::build_include_args(
   const std::string *libc_headers = internal_libc_header_dir();
   if (libc_headers)
   {
-    compiler_args.push_back("-isystem");
+    compiler_args.emplace_back("-isystem");
     compiler_args.push_back(*libc_headers);
-    compiler_args.push_back("-Wno-implicit-function-declaration");
+    compiler_args.emplace_back("-Wno-implicit-function-declaration");
   }
 
-  compiler_args.push_back("-resource-dir");
+  compiler_args.emplace_back("-resource-dir");
   compiler_args.push_back(clang_resource_dir());
 
   for (const auto &dir : config.ansi_c.idirafter_paths)
   {
-    compiler_args.push_back("-idirafter");
+    compiler_args.emplace_back("-idirafter");
     compiler_args.push_back(dir);
   }
 }
@@ -79,6 +83,26 @@ static void add_byte_order_macros(std::vector<std::string> &compiler_args)
   compiler_args.emplace_back(big ? "-U__LITTLE_ENDIAN__" : "-U__BIG_ENDIAN__");
   compiler_args.emplace_back(
     big ? "-D__BIG_ENDIAN__=1" : "-D__LITTLE_ENDIAN__=1");
+}
+
+const std::string &clang_c_languaget::default_sysroot()
+{
+  static const std::string sysroot = [] {
+    std::string path = ESBMC_C2GOTO_SYSROOT;
+#ifdef __APPLE__
+    if (boost::filesystem::is_directory(path))
+      return path;
+    if (FILE *out = popen("xcrun --sdk macosx --show-sdk-path", "r"))
+    {
+      char line[PATH_MAX];
+      if (fgets(line, sizeof(line), out))
+        path.assign(line, strcspn(line, "\n"));
+      pclose(out);
+    }
+#endif
+    return path;
+  }();
+  return sysroot;
 }
 
 void clang_c_languaget::build_compiler_args(
@@ -229,11 +253,11 @@ void clang_c_languaget::build_compiler_args(
   if (!sysroot.empty())
     compiler_args.push_back("--sysroot=" + sysroot);
   else
-    compiler_args.emplace_back("--sysroot=" ESBMC_C2GOTO_SYSROOT);
+    compiler_args.push_back("--sysroot=" + default_sysroot());
 
   for (const auto &inc : config.ansi_c.include_files)
   {
-    compiler_args.push_back("-include");
+    compiler_args.emplace_back("-include");
     compiler_args.push_back(inc);
   }
 
@@ -242,7 +266,6 @@ void clang_c_languaget::build_compiler_args(
 
   for (auto const &inc : config.ansi_c.warnings)
     compiler_args.push_back("-W" + inc);
-
 
   // Lets a source tree tell an ESBMC run from an ordinary compile, and gates
   // include/esbmc.h so including it anywhere else is an error rather than a
@@ -254,12 +277,12 @@ void clang_c_languaget::build_compiler_args(
 
   if (config.ansi_c.target.is_macos())
   {
-    compiler_args.push_back("-D_EXTERNALIZE_CTYPE_INLINES_");
-    compiler_args.push_back("-D_DONT_USE_CTYPE_INLINE_");
-    compiler_args.push_back("-D_SECURE__STRING_H_");
-    compiler_args.push_back("-U__BLOCKS__");
-    compiler_args.push_back("-Wno-nullability-completeness");
-    compiler_args.push_back("-Wno-deprecated-register");
+    compiler_args.emplace_back("-D_EXTERNALIZE_CTYPE_INLINES_");
+    compiler_args.emplace_back("-D_DONT_USE_CTYPE_INLINE_");
+    compiler_args.emplace_back("-D_SECURE__STRING_H_");
+    compiler_args.emplace_back("-U__BLOCKS__");
+    compiler_args.emplace_back("-Wno-nullability-completeness");
+    compiler_args.emplace_back("-Wno-deprecated-register");
     /*
      * The float ABI on macOS is 'softfp', but for AArch64 clang defaults
      * to armv4t in 32-bit mode and the default for that is the incompatible
@@ -269,28 +292,28 @@ void clang_c_languaget::build_compiler_args(
     {
       compiler_args.emplace_back("-arch");
       compiler_args.emplace_back("armv6");
-      compiler_args.push_back("-mfloat-abi=softfp");
+      compiler_args.emplace_back("-mfloat-abi=softfp");
     }
   }
 
   if (config.ansi_c.target.is_windows_abi())
   {
-    compiler_args.push_back("-D_INC_TIME_INL");
-    compiler_args.push_back("-D__CRT__NO_INLINE");
-    compiler_args.push_back("-D_USE_MATH_DEFINES");
-    compiler_args.push_back("-Wno-implicit-function-declaration");
+    compiler_args.emplace_back("-D_INC_TIME_INL");
+    compiler_args.emplace_back("-D__CRT__NO_INLINE");
+    compiler_args.emplace_back("-D_USE_MATH_DEFINES");
+    compiler_args.emplace_back("-Wno-implicit-function-declaration");
   }
 
   if (config.options.get_bool_option("sv-comp"))
   {
-    compiler_args.push_back("-D__ESBMC_SVCOMP");
+    compiler_args.emplace_back("-D__ESBMC_SVCOMP");
     // No longer show compiler warnings for SV-COMP
-    compiler_args.push_back("-w");
-    compiler_args.push_back("-Wno-incompatible-function-pointer-types");
+    compiler_args.emplace_back("-w");
+    compiler_args.emplace_back("-Wno-incompatible-function-pointer-types");
   }
 
   // Increase maximum bracket depth
-  compiler_args.push_back("-fbracket-depth=1024");
+  compiler_args.emplace_back("-fbracket-depth=1024");
 
   // Suppress -Wunknown-attributes: GCC-preprocessed files carry a bunch of
   // __leaf__ etc. attributes that we don't care about
@@ -306,6 +329,11 @@ void clang_c_languaget::build_compiler_args(
   // a mainstream toolchain compiles. ESBMC models the conversion in its
   // typecast logic, so downgrading the diagnostic does not affect semantics.
   compiler_args.emplace_back("-Wno-int-conversion");
+
+  // AArch64 caps _BitInt at 128 bits; lift it to x86-64's limit, which the
+  // Python models need (#13297).
+  compiler_args.emplace_back("-Xclang");
+  compiler_args.emplace_back("-fexperimental-max-bitint-width=8388608");
 
   /* put custom options at the end of the cmdline such that they can override
    * whatever defaults we put in before. */
@@ -323,8 +351,8 @@ void clang_c_languaget::force_file_type(std::vector<std::string> &compiler_args)
   // Force clang see all files as .c
   // This forces the preprocessor to be called even in preprocessed files
   // which allow us to perform transformations using -D
-  compiler_args.push_back("-x");
-  compiler_args.push_back("c");
+  compiler_args.emplace_back("-x");
+  compiler_args.emplace_back("c");
 
   // C language standard
   assert(config.language.lid == language_idt::C);
@@ -340,8 +368,11 @@ write_witness_tmp(const std::string &content)
   auto tmp = file_operations::create_tmp_file("esbmc-witness.%%%%-%%%%.c");
   if (!tmp.file())
     return std::nullopt;
-  std::fwrite(content.c_str(), 1, content.size(), tmp.file());
-  std::fflush(tmp.file());
+  if (
+    std::fwrite(content.c_str(), 1, content.size(), tmp.file()) !=
+      content.size() ||
+    std::fflush(tmp.file()) != 0)
+    return std::nullopt;
   return tmp;
 }
 
@@ -405,14 +436,226 @@ static void parse_witness_constraints(std::vector<waypoint> &waypoints)
   }
 }
 
+static const clang::Stmt *
+witness_terminal_statement(const clang::Stmt *statement)
+{
+  while (true)
+  {
+    if (const auto *branch = llvm::dyn_cast<clang::IfStmt>(statement))
+      statement = branch->getElse() ? branch->getElse() : branch->getThen();
+    else if (const auto *loop = llvm::dyn_cast<clang::WhileStmt>(statement))
+      statement = loop->getBody();
+    else if (const auto *loop = llvm::dyn_cast<clang::ForStmt>(statement))
+      statement = loop->getBody();
+    else if (
+      const auto *loop = llvm::dyn_cast<clang::CXXForRangeStmt>(statement))
+      statement = loop->getBody();
+    else if (
+      const auto *selection = llvm::dyn_cast<clang::SwitchStmt>(statement))
+      statement = selection->getBody();
+    else if (const auto *label = llvm::dyn_cast<clang::LabelStmt>(statement))
+      statement = label->getSubStmt();
+    else if (const auto *label = llvm::dyn_cast<clang::SwitchCase>(statement))
+      statement = label->getSubStmt();
+    else if (
+      const auto *attribute = llvm::dyn_cast<clang::AttributedStmt>(statement))
+      statement = attribute->getSubStmt();
+    else
+      break;
+  }
+  return statement;
+}
+
+static clang::SourceLocation witness_statement_end(
+  const clang::Stmt *statement,
+  const clang::SourceManager &source_manager,
+  const clang::LangOptions &language)
+{
+  statement = witness_terminal_statement(statement);
+  const auto end = statement->getEndLoc();
+  if (
+    end.isInvalid() || end.isMacroID() ||
+    !source_manager.isWrittenInMainFile(end))
+    return {};
+  if (llvm::isa<clang::CompoundStmt, clang::CXXTryStmt>(statement))
+    return clang::Lexer::getLocForEndOfToken(end, 0, source_manager, language);
+  if (!llvm::isa<
+        clang::Expr,
+        clang::DeclStmt,
+        clang::NullStmt,
+        clang::ReturnStmt,
+        clang::BreakStmt,
+        clang::ContinueStmt,
+        clang::GotoStmt,
+        clang::IndirectGotoStmt,
+        clang::DoStmt,
+        clang::GCCAsmStmt>(statement))
+    return {};
+  clang::Token token;
+  if (clang::Lexer::getRawToken(end, token, source_manager, language))
+    return {};
+  if (token.is(clang::tok::semi))
+    return clang::Lexer::getLocForEndOfToken(end, 0, source_manager, language);
+  return clang::Lexer::findLocationAfterToken(
+    end, clang::tok::semi, source_manager, language, false);
+}
+
+static bool
+is_witness_control_body(const clang::Stmt *statement, const clang::Stmt *parent)
+{
+  if (const auto *branch = llvm::dyn_cast_or_null<clang::IfStmt>(parent))
+    return statement == branch->getThen() || statement == branch->getElse();
+  if (const auto *loop = llvm::dyn_cast_or_null<clang::WhileStmt>(parent))
+    return statement == loop->getBody();
+  if (const auto *loop = llvm::dyn_cast_or_null<clang::DoStmt>(parent))
+    return statement == loop->getBody();
+  if (const auto *loop = llvm::dyn_cast_or_null<clang::ForStmt>(parent))
+    return statement == loop->getBody();
+  if (const auto *loop = llvm::dyn_cast_or_null<clang::CXXForRangeStmt>(parent))
+    return statement == loop->getBody();
+  return false;
+}
+
+class witness_body_locatort
+{
+public:
+  witness_body_locatort(
+    const clang::ASTContext &context,
+    const std::vector<invariant> &invariants)
+    : context(context), source_manager(context.getSourceManager())
+  {
+    for (const auto &inv : invariants)
+      pending.insert(static_cast<size_t>(inv.line.to_int64()));
+  }
+
+  std::optional<std::map<size_t, size_t>> locate()
+  {
+    visit_declarations(context.getTranslationUnitDecl());
+    if (!pending.empty())
+      return std::nullopt;
+    return body_ends;
+  }
+
+private:
+  const clang::ASTContext &context;
+  const clang::SourceManager &source_manager;
+  std::set<size_t> pending;
+  std::map<size_t, size_t> body_ends;
+
+  void record_site(
+    const clang::Stmt *statement,
+    const clang::Stmt *parent,
+    size_t line)
+  {
+    const auto begin = statement->getBeginLoc();
+    const bool wrap = is_witness_control_body(statement, parent);
+    const bool block =
+      parent && llvm::isa<clang::CompoundStmt>(parent) &&
+      parent->getBeginLoc().isFileID() &&
+      source_manager.isWrittenInMainFile(parent->getBeginLoc());
+    if (!block && !wrap)
+      return;
+    const auto prefix =
+      source_manager.getBufferData(source_manager.getMainFileID())
+        .take_front(source_manager.getFileOffset(begin));
+    if (!prefix.substr(prefix.rfind('\n') + 1).trim().empty())
+      return;
+    const auto end = wrap ? witness_statement_end(
+                              statement, source_manager, context.getLangOpts())
+                          : begin;
+    if (end.isInvalid())
+      return;
+    if (wrap)
+      body_ends.emplace(line, source_manager.getFileOffset(end));
+    pending.erase(line);
+  }
+
+  void visit_statement(const clang::Stmt *statement, const clang::Stmt *parent)
+  {
+    if (!statement || pending.empty())
+      return;
+    const auto begin = statement->getBeginLoc();
+    if (begin.isFileID() && source_manager.isWrittenInMainFile(begin))
+    {
+      const size_t line = source_manager.getSpellingLineNumber(begin);
+      if (
+        pending.contains(line) &&
+        !llvm::isa<clang::LabelStmt, clang::SwitchCase, clang::AttributedStmt>(
+          statement))
+        record_site(statement, parent, line);
+    }
+    for (const auto *child : statement->children())
+      visit_statement(child, statement);
+  }
+
+  void visit_declarations(const clang::DeclContext *declarations)
+  {
+    for (const auto *declaration : declarations->decls())
+    {
+      if (pending.empty())
+        return;
+      const auto location =
+        source_manager.getExpansionLoc(declaration->getLocation());
+      if (location.isValid() && !source_manager.isWrittenInMainFile(location))
+        continue;
+      if (
+        const auto *function = llvm::dyn_cast<clang::FunctionDecl>(declaration))
+        visit_statement(function->getBody(), nullptr);
+      if (const auto *nested = llvm::dyn_cast<clang::DeclContext>(declaration))
+        visit_declarations(nested);
+    }
+  }
+};
+
+static std::optional<std::map<size_t, size_t>> witness_body_ends(
+  const std::string &intrinsics,
+  const std::vector<std::string> &compiler_args,
+  const std::vector<invariant> &invariants)
+{
+  auto ast = buildASTs(intrinsics, compiler_args);
+  if (ast_failed(ast))
+    return std::nullopt;
+  return witness_body_locatort(ast->getASTContext(), invariants).locate();
+}
+
+static std::optional<file_operations::tmp_file> inject_correctness_witness(
+  const std::string &intrinsics,
+  const std::string &actual_path,
+  const std::string &path,
+  std::vector<std::string> &compiler_args,
+  const std::vector<invariant> &invariants)
+{
+  auto body_ends = witness_body_ends(intrinsics, compiler_args, invariants);
+  if (!body_ends)
+  {
+    log_error(
+      "Cannot safely locate witness injection sites in the original AST");
+    return std::nullopt;
+  }
+  std::string content = yaml_parser::build_injected_source(
+    actual_path, path, invariants, *body_ends);
+  if (content.empty())
+  {
+    log_error("Failed to build injected source for '{}'", path);
+    return std::nullopt;
+  }
+  auto injected = write_witness_tmp(content);
+  if (!injected)
+  {
+    log_error("Failed to write injected source for '{}'", path);
+    return std::nullopt;
+  }
+  compiler_args.insert(
+    compiler_args.end() - 1,
+    {"-Xclang",
+     "-remap-file",
+     "-Xclang",
+     actual_path + ";" + injected->path()});
+  return injected;
+}
+
 bool clang_c_languaget::parse(const std::string &path)
 {
-  // preprocessing
-
-  std::ostringstream o_preprocessed;
-  if (preprocess(path, o_preprocessed))
-    return true;
-
   // Transform GCC nested functions (if any) into standard C
   std::optional<file_operations::tmp_file> nested_transformed;
   if (config.options.get_bool_option("gcc-nested-functions"))
@@ -420,21 +663,24 @@ bool clang_c_languaget::parse(const std::string &path)
   const std::string &actual_path =
     nested_transformed ? nested_transformed->path() : path;
 
+  std::vector<std::string> new_compiler_args = compiler_args("clang-tool");
+  new_compiler_args.push_back(actual_path);
+  std::string intrinsics = internal_additions();
+
   // Inject witness intrinsic calls so that Clang parses them naturally.
   // #line directives after each injection preserve original line numbers.
   std::optional<file_operations::tmp_file> witness_injected;
+  std::optional<file_operations::tmp_file> correctness_injected;
   if (config.options.get_bool_option("validate-correctness-witness"))
   {
     const std::string witness_path = config.options.get_option("witness");
     auto invariants = yaml_parser::read_invariants(witness_path);
     if (!invariants.empty())
     {
-      std::string content =
-        yaml_parser::build_injected_source(actual_path, path, invariants);
-      if (content.empty())
-        log_warning("Failed to build injected source for '{}'", path);
-      else
-        witness_injected = write_witness_tmp(content);
+      correctness_injected = inject_correctness_witness(
+        intrinsics, actual_path, path, new_compiler_args, invariants);
+      if (!correctness_injected)
+        return true;
     }
   }
   else if (config.options.get_bool_option("validate-violation-witness"))
@@ -451,9 +697,7 @@ bool clang_c_languaget::parse(const std::string &path)
   const std::string &compile_path =
     witness_injected ? witness_injected->path() : actual_path;
 
-  // Get compiler arguments and add the file path
-  std::vector<std::string> new_compiler_args = compiler_args("clang-tool");
-  new_compiler_args.push_back(compile_path);
+  new_compiler_args.back() = compile_path;
 
   if (FILE *f = messaget::state.target("clang", VerbosityLevel::Debug))
   {
@@ -462,9 +706,6 @@ bool clang_c_languaget::parse(const std::string &path)
       fprintf(f, " '%s'", s.c_str());
     fprintf(f, "\n");
   }
-
-  // Get intrinsics
-  std::string intrinsics = internal_additions();
 
   // Generate ASTUnit and add to our vector
   auto newAST = buildASTs(intrinsics, new_compiler_args);
@@ -565,9 +806,12 @@ void clang_c_languaget::show_parse(std::ostream &)
   AST->getASTContext().getTranslationUnitDecl()->dump();
 }
 
-bool clang_c_languaget::preprocess(const std::string &, std::ostream &)
+bool clang_c_languaget::preprocess(const std::string &path)
 {
-  return false;
+  std::vector<std::string> args = compiler_args("clang-tool");
+  args.emplace_back("-E");
+  args.push_back(path);
+  return print_preprocessed(args);
 }
 
 bool clang_c_languaget::final(contextt &context)
@@ -584,6 +828,7 @@ std::string clang_c_languaget::internal_additions()
 # 1 "esbmc_intrinsics.h" 1
 void __ESBMC_assume(_Bool);
 void __ESBMC_assert(_Bool, const char *);
+void __ESBMC_witness_assert(_Bool, const char *);
 void __ESBMC_cover(_Bool);
 _Bool __ESBMC_same_object(const void *, const void *);
 void __ESBMC_yield();
@@ -684,6 +929,8 @@ int nondet_int();
 unsigned int nondet_uint();
 long nondet_long();
 unsigned long nondet_ulong();
+long long nondet_longlong();
+unsigned long long nondet_ulonglong();
 short nondet_short();
 unsigned short nondet_ushort();
 char nondet_char();
@@ -698,6 +945,8 @@ int __VERIFIER_nondet_int();
 unsigned int __VERIFIER_nondet_uint();
 long __VERIFIER_nondet_long();
 unsigned long __VERIFIER_nondet_ulong();
+long long __VERIFIER_nondet_longlong();
+unsigned long long __VERIFIER_nondet_ulonglong();
 short __VERIFIER_nondet_short();
 unsigned short __VERIFIER_nondet_ushort();
 char __VERIFIER_nondet_char();
@@ -748,6 +997,12 @@ _Bool __ESBMC_exists(void*, _Bool);
  */
 void __ESBMC_loop_invariant(_Bool);
 
+/* __ESBMC_loop_decreases(e): a variant of the loop that follows. Under
+ * --loop-invariant-check every iteration must start with e >= 0 (for a
+ * signed e) and end with e smaller.
+ */
+void __ESBMC_loop_decreases(long long);
+
 // Violation-witness: seg_idx identifies the segment; constraint is the assumption.
 void __ESBMC_witness_assume(int, _Bool);
 
@@ -766,8 +1021,20 @@ void __ESBMC_loop_assigns_impl(const void *, ...);
 #define __ESBMC_loop_assigns_3(a,b,c) __ESBMC_loop_assigns_impl(&(a),&(b),&(c))
 #define __ESBMC_loop_assigns_4(a,b,c,d) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_loop_assigns_5(a,b,c,d,e) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e))
-#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,N,...) __ESBMC_loop_assigns_##N
-#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_loop_assigns_6(a,b,c,d,e,f) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
+#define __ESBMC_loop_assigns_7(a,b,c,d,e,f,g) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_loop_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_loop_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_loop_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_loop_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_loop_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_loop_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_loop_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_loop_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_loop_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_loop_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_loop_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_loop_assigns takes at most 16 targets")
+#define __ESBMC_loop_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_loop_assigns_##N
+#define __ESBMC_loop_assigns(...) __ESBMC_loop_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
 
 #define __builtin_object_size(ptr, type) \
     __ESBMC_builtin_object_size(ptr, type)
@@ -783,7 +1050,11 @@ void __ESBMC_unroll(int);
  * Active contract enforcement only kicks in with --enforce-contract etc. */
 void __ESBMC_requires(_Bool);
 void __ESBMC_ensures(_Bool);
+/* C++ declares it on lookup with the enclosing function's return type
+ * (build_ast.cpp). */
+#ifndef __cplusplus
 int __ESBMC_return_value;
+#endif
 /* Cumulative stack bits charged to contract-replaced (summarised) callees.
  * When a contract clause constrains it, each --replace-call-with-contract site
  * adds the callee's real frame size, the same per-local bit count ESBMC charges
@@ -810,8 +1081,19 @@ void __ESBMC_assigns_impl(const void *, ...);
 #define __ESBMC_assigns_4(a,b,c,d) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d))
 #define __ESBMC_assigns_5(a,b,c,d,e) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e))
 #define __ESBMC_assigns_6(a,b,c,d,e,f) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f))
-#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,N,...) __ESBMC_assigns_##N
-#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,6,5,4,3,2,1,0)(__VA_ARGS__)
+#define __ESBMC_assigns_7(a,b,c,d,e,f,g) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g))
+#define __ESBMC_assigns_8(a,b,c,d,e,f,g,h) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h))
+#define __ESBMC_assigns_9(a,b,c,d,e,f,g,h,i) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i))
+#define __ESBMC_assigns_10(a,b,c,d,e,f,g,h,i,j) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j))
+#define __ESBMC_assigns_11(a,b,c,d,e,f,g,h,i,j,k) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k))
+#define __ESBMC_assigns_12(a,b,c,d,e,f,g,h,i,j,k,l) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l))
+#define __ESBMC_assigns_13(a,b,c,d,e,f,g,h,i,j,k,l,m) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m))
+#define __ESBMC_assigns_14(a,b,c,d,e,f,g,h,i,j,k,l,m,n) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n))
+#define __ESBMC_assigns_15(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o))
+#define __ESBMC_assigns_16(a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p) __ESBMC_assigns_impl(&(a),&(b),&(c),&(d),&(e),&(f),&(g),&(h),&(i),&(j),&(k),&(l),&(m),&(n),&(o),&(p))
+#define __ESBMC_assigns_TOO_MANY(...) _Static_assert(0, "__ESBMC_assigns takes at most 16 targets")
+#define __ESBMC_assigns_N(_0,_1,_2,_3,_4,_5,_6,_7,_8,_9,_10,_11,_12,_13,_14,_15,_16,_17,_18,_19,_20,_21,_22,_23,_24,_25,_26,_27,_28,_29,_30,_31,_32,_33,_34,_35,_36,_37,_38,_39,_40,_41,_42,_43,_44,_45,_46,_47,_48,_49,_50,_51,_52,_53,_54,_55,_56,_57,_58,_59,_60,_61,_62,_63,_64,N,...) __ESBMC_assigns_##N
+#define __ESBMC_assigns(...) __ESBMC_assigns_N(~,##__VA_ARGS__,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,TOO_MANY,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1,0)(__VA_ARGS__)
     )";
 
   if (config.ansi_c.cheri)
@@ -837,39 +1119,4 @@ struct cap_info __ESBMC_cheri_info[1];
   }
 
   return intrinsics;
-}
-
-bool clang_c_languaget::from_expr(
-  const exprt &expr,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_expr2string(expr, ns, flags);
-  return false;
-}
-
-bool clang_c_languaget::from_type(
-  const typet &type,
-  std::string &code,
-  const namespacet &ns,
-  unsigned flags)
-{
-  code = c_type2string(type, ns, flags);
-  return false;
-}
-
-unsigned clang_c_languaget::default_flags(presentationt target) const
-{
-  unsigned f = 0;
-  switch (target)
-  {
-  case presentationt::HUMAN:
-    f |= c_expr2stringt::SHORT_ZERO_COMPOUNDS;
-    break;
-  case presentationt::WITNESS:
-    f |= c_expr2stringt::UNIQUE_FLOAT_REPR;
-    break;
-  }
-  return f;
 }

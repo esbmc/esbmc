@@ -1,0 +1,5 @@
+CORE
+main.c
+--all-witnesses
+cannot tell which elements of .* the program reads
+^VERIFICATION FAILED$

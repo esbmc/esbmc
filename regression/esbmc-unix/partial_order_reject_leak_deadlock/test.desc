@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --memory-leak-check --deadlock-check
+^ERROR: --partial-order --memory-leak-check cannot be combined with --deadlock-check$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

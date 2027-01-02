@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 10 function rust::main$
+assertion failed: x == 5
+^VERIFICATION FAILED$

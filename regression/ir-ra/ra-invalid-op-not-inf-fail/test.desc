@@ -1,0 +1,5 @@
+THOROUGH
+main.c
+--ir-ieee --z3
+^  FAILED .* line +18  sqrt\(inf\) is inf$
+^VERIFICATION FAILED$

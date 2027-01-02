@@ -1,5 +1,8 @@
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <irep2/irep2_utils.h>
 #include <irep2/irep2_type.h>
 #include <util/arith/arith_tools.h>
@@ -9,14 +12,19 @@
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/irep/migrate.h>
+#include <util/irep/pad_names.h>
 #include <util/irep/std_types.h>
 #include <util/expr/type_byte_size.h>
+#include <util/symtab/symbol.h>
 
 namespace
 {
 struct type_sizet
 {
   const namespacet *ns;
+  /* Set once the walk follows a symbol type through `ns`: a size computed
+   * without that is a function of the type alone and can be memoized. */
+  bool followed_symbol = false;
 
   explicit type_sizet(const namespacet *ns) : ns(ns)
   {
@@ -24,35 +32,91 @@ struct type_sizet
   type_sizet(const type_sizet &) = delete;
   type_sizet &operator=(const type_sizet &) = delete;
 
-  BigInt member_offset_bits(const type2tc &type, const irep_idt &member) const;
-  BigInt size_bits(const type2tc &type) const;
-  expr2tc size_bits_expr(const type2tc &type) const;
-  expr2tc pointer_offset_bits(const expr2tc &expr) const;
+  BigInt member_offset_bits(const type2tc &type, const irep_idt &member);
+  BigInt size_bits(const type2tc &type);
+  expr2tc size_bits_expr(const type2tc &type);
+  expr2tc pointer_offset_bits(const expr2tc &expr);
+  expr2tc pointer_offset_bytes(const expr2tc &expr);
+  expr2tc index_offset_bytes(const index2t &index);
+  BigInt record_size_bits(const type2tc &type);
+  expr2tc record_size_bits_expr(const type2tc &type);
 };
+
+/* A dereference sizes the whole pointed-to object on every access, so without
+ * this a field access costs time linear in the record's width (#7521). */
+thread_local std::unordered_map<type2tc, BigInt, type2_hash> record_sizes;
+
+/* Equal record types are often distinct nodes, and a hit in record_sizes then
+ * compares every member: Θ(M) per lookup of an M-member struct. Each entry
+ * holds its node, so the address is not reused while the entry exists. */
+thread_local std::unordered_map<const type2t *, std::pair<type2tc, BigInt>>
+  record_sizes_by_node;
+
+const BigInt *cached_record_size(const type2tc &type)
+{
+  if (
+    auto it = record_sizes_by_node.find(type.get());
+    it != record_sizes_by_node.end())
+    return &it->second.second;
+  auto it = record_sizes.find(type);
+  if (it == record_sizes.end())
+    return nullptr;
+  return &record_sizes_by_node.emplace(type.get(), std::pair{type, it->second})
+            .first->second.second;
+}
+
+/* The offsets of a struct's members, filled in member order up to the furthest
+ * one asked for. Without it a walk over all M members costs Θ(M²). */
+struct member_offset_table
+{
+  std::unordered_map<irep_idt, BigInt, std::hash<irep_idt>> by_name;
+  size_t done = 0;
+  BigInt next = 0;
+};
+thread_local std::unordered_map<type2tc, member_offset_table, type2_hash>
+  member_offset_tables;
 } // namespace
 
-BigInt type_sizet::member_offset_bits(
-  const type2tc &type,
-  const irep_idt &member) const
+BigInt
+type_sizet::member_offset_bits(const type2tc &type, const irep_idt &member)
 {
-  BigInt result = 0;
+  if (is_complex_type(type))
+    return member_offset_bits(struct_layout(type), member);
 
   // empty union generate an array
   if (!is_struct_type(type))
-    return result;
+    return 0;
 
-  unsigned idx = 0;
+  member_offset_table &table = member_offset_tables[type];
+  if (auto hit = table.by_name.find(member); hit != table.by_name.end())
+    return hit->second;
+
+  const bool followed_outer = followed_symbol;
+  followed_symbol = false;
+
+  // A repeated name takes the offset of its first occurrence, and the size of
+  // the member asked for is never computed.
   const struct_type2t &thetype = to_struct_type(type);
-  for (auto const &it : thetype.members)
+  std::optional<BigInt> result;
+  while (table.done < thetype.members.size() && !result)
   {
-    if (thetype.member_names[idx] == member.as_string())
-      break;
-
-    result += size_bits(it);
-    idx++;
+    const irep_idt &name = thetype.member_names[table.done];
+    table.by_name.emplace(name, table.next);
+    if (name == member)
+      result = table.next;
+    else
+    {
+      table.next += size_bits(thetype.members[table.done]);
+      table.done++;
+    }
   }
+  if (!result)
+    result = table.next;
 
-  return result;
+  if (followed_symbol)
+    member_offset_tables.erase(type);
+  followed_symbol |= followed_outer;
+  return *result;
 }
 
 BigInt member_offset_bits(
@@ -95,6 +159,15 @@ aggregate_memberst aggregate_members(const type2tc &type)
  * leave them dangling at the end of the full expression. */
 aggregate_memberst aggregate_members(type2tc &&) = delete;
 
+/* With any_pointer, a pointer of another pointee type holds the same address
+ * as a pointer `target`, so it names the same object (#10889). */
+bool names_target(const type2tc &type, const type2tc &target, bool any_pointer)
+{
+  if (type == target)
+    return true;
+  return any_pointer && is_pointer_type(type) && is_pointer_type(target);
+}
+
 /* A member of no constant size ends the descent, keeping the paths already
  * found: it is the last member, since C11 6.7.2.1p18 puts a flexible array
  * member last and 6.7.2.1p9 bars a variably modified member outright, so no
@@ -106,6 +179,7 @@ void collect_paths_at_offset(
   const BigInt &offset,
   const type2tc &target,
   const namespacet &ns,
+  bool any_pointer,
   const std::string &prefix,
   std::vector<std::string> &dest)
 {
@@ -113,7 +187,7 @@ void collect_paths_at_offset(
    * or a typedef'd aggregate silently loses its path. */
   const type2tc type = ns.follow(type_in);
 
-  if (offset == 0 && type == target)
+  if (offset == 0 && names_target(type, target, any_pointer))
   {
     dest.push_back(prefix);
     return;
@@ -133,7 +207,7 @@ void collect_paths_at_offset(
     }
     if (esize > 0)
       collect_paths_at_offset(
-        subtype, offset % esize, target, ns, prefix + "[]", dest);
+        subtype, offset % esize, target, ns, any_pointer, prefix + "[]", dest);
     return;
   }
 
@@ -162,6 +236,7 @@ void collect_paths_at_offset(
         (offset_bits - start_bits) / 8,
         target,
         ns,
+        any_pointer,
         prefix + "." + agg.names[i].as_string(),
         dest);
     if (!agg.overlaid)
@@ -205,10 +280,11 @@ std::vector<std::string> member_paths_at_offset(
   const type2tc &type,
   const BigInt &offset,
   const type2tc &target,
-  const namespacet &ns)
+  const namespacet &ns,
+  bool any_pointer)
 {
   std::vector<std::string> paths;
-  collect_paths_at_offset(type, offset, target, ns, "", paths);
+  collect_paths_at_offset(type, offset, target, ns, any_pointer, "", paths);
   return paths;
 }
 
@@ -237,7 +313,24 @@ BigInt type_byte_size_default(
   }
 }
 
-BigInt type_sizet::size_bits(const type2tc &type) const
+/// A _BitInt(N) with N not a multiple of the byte width occupies the smallest
+/// power-of-two byte count holding N bits (#9351).
+static BigInt padded_bv_bits(const BigInt &bits)
+{
+  if (bits % 8 == 0)
+    return bits;
+  BigInt bytes = 1;
+  while (bits > bytes * 8)
+    bytes *= 2;
+  return bytes * 8;
+}
+
+static BigInt array_element_bits(const type2tc &sub, const BigInt &bits)
+{
+  return is_bv_type(sub) ? padded_bv_bits(bits) : bits;
+}
+
+BigInt type_sizet::size_bits(const type2tc &type)
 {
   switch (type->type_id)
   {
@@ -251,13 +344,19 @@ BigInt type_sizet::size_bits(const type2tc &type) const
 
   case type2t::symbol_id:
     if (ns)
+    {
+      followed_symbol = true;
       return size_bits(ns->follow(type));
+    }
     log_error("Symbolic type id in size_typet::size_bits\n{}", *type);
     abort();
 
   case type2t::cpp_name_id:
     if (ns)
+    {
+      followed_symbol = true;
       return size_bits(ns->follow(type));
+    }
     log_error("Symbolic C++ type id in size_typet::size_bits\n{}", *type);
     abort();
 
@@ -283,38 +382,71 @@ BigInt type_sizet::size_bits(const type2tc &type) const
     if (!is_constant_int2t(arrsize))
       throw array_type2t::dyn_sized_array_excp(arrsize);
 
-    BigInt subsize = size_bits(array_or_vector_subtype(type));
+    const type2tc &subtype = array_or_vector_subtype(type);
+    BigInt subsize = array_element_bits(subtype, size_bits(subtype));
     const constant_int2t &arrsize_int = to_constant_int2t(arrsize);
     return subsize * arrsize_int.value;
   }
 
   case type2t::struct_id:
-  {
-    // Sum the sizes of all members. Inter-member and trailing padding
-    // (for word-boundary and array-of-struct alignment; see C89 6.3.3.4) is
-    // inserted by the frontend as explicit padding members, so summing
-    // member sizes already accounts for it.
-    BigInt accumulated_size = 0;
-    for (auto const &it : to_struct_type(type).members)
-      accumulated_size += size_bits(it);
-
-    return accumulated_size;
-  }
-
   case type2t::union_id:
-  {
-    // Very simple: the largest field size, rounded up to a word boundary for
-    // array allocation alignment.
-    BigInt max_size = 0;
-    for (auto const &it : to_union_type(type).members)
-      max_size = std::max(max_size, size_bits(it));
-    return max_size;
-  }
+    return record_size_bits(type);
 
   default:
     log_error("Unrecognised type in size_typet::size_bits:\n{}", *type);
     abort();
   }
+}
+
+BigInt type_sizet::record_size_bits(const type2tc &type)
+{
+  if (const BigInt *size = cached_record_size(type))
+    return *size;
+
+  const bool followed_outer = followed_symbol;
+  followed_symbol = false;
+
+  BigInt size = 0;
+  if (is_struct_type(type))
+  {
+    // Sum the sizes of all members. Inter-member and trailing padding
+    // (for word-boundary and array-of-struct alignment; see C89 6.3.3.4) is
+    // inserted by the frontend as explicit padding members, so summing
+    // member sizes already accounts for it.
+    for (auto const &it : to_struct_type(type).members)
+      size += size_bits(it);
+  }
+  else
+  {
+    // Very simple: the largest field size, rounded up to a word boundary for
+    // array allocation alignment.
+    for (auto const &it : to_union_type(type).members)
+      size = std::max(size, size_bits(it));
+  }
+
+  if (!followed_symbol)
+    record_sizes.emplace(type, size);
+  followed_symbol |= followed_outer;
+  return size;
+}
+
+bool is_flat_integer_struct(const type2tc &type, const namespacet &ns)
+{
+  const type2tc followed = ns.follow(type);
+  if (!is_struct_type(followed))
+    return false;
+
+  const std::vector<type2tc> &members = to_struct_type(followed).members;
+  if (members.empty())
+    return false;
+
+  return std::all_of(members.begin(), members.end(), [&ns](const type2tc &m) {
+    const type2tc member = ns.follow(m);
+    if (is_pointer_type(member))
+      return true;
+    return (is_signedbv_type(member) || is_unsignedbv_type(member)) &&
+           member->get_width() % config.ansi_c.char_width == 0;
+  });
 }
 
 BigInt type_byte_size_bits(const type2tc &type, const namespacet *ns)
@@ -325,6 +457,8 @@ BigInt type_byte_size_bits(const type2tc &type, const namespacet *ns)
 BigInt type_byte_size(const type2tc &type, const namespacet *ns)
 {
   BigInt bits = type_byte_size_bits(type, ns);
+  if (is_bv_type(type))
+    bits = padded_bv_bits(bits);
 
   return (bits + 7) / 8;
 }
@@ -334,7 +468,7 @@ static expr2tc bitsize(BigInt n)
   return constant_int2tc(bitsize_type2(), std::move(n));
 }
 
-expr2tc type_sizet::size_bits_expr(const type2tc &type) const
+expr2tc type_sizet::size_bits_expr(const type2tc &type)
 {
   /* The structure of this function is the same as that of
    * size_bits(). We don't call that and just handle the exception
@@ -353,13 +487,19 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type) const
 
   case type2t::symbol_id:
     if (ns)
+    {
+      followed_symbol = true;
       return size_bits_expr(ns->follow(type));
+    }
     log_error("Symbolic type id in type_size_t::size_bits_expr\n{}", *type);
     abort();
 
   case type2t::cpp_name_id:
     if (ns)
+    {
+      followed_symbol = true;
       return size_bits_expr(ns->follow(type));
+    }
     log_error("Symbolic C++ type id in type_size_t::size_bits_expr\n{}", *type);
     abort();
 
@@ -381,8 +521,12 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type) const
     expr2tc arrsize = array_or_vector_size(type);
     simplify(arrsize);
 
-    expr2tc subsize = size_bits_expr(array_or_vector_subtype(type));
+    const type2tc &subtype = array_or_vector_subtype(type);
+    expr2tc subsize = size_bits_expr(subtype);
     simplify(subsize);
+    if (is_constant_int2t(subsize))
+      subsize =
+        bitsize(array_element_bits(subtype, to_constant_int2t(subsize).value));
 
     if (is_constant_int2t(arrsize) && is_constant_int2t(subsize))
       return bitsize(
@@ -395,6 +539,30 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type) const
   }
 
   case type2t::struct_id:
+  case type2t::union_id:
+  {
+    if (const BigInt *size = cached_record_size(type))
+      return bitsize(*size);
+
+    const bool followed_outer = followed_symbol;
+    followed_symbol = false;
+    expr2tc size = record_size_bits_expr(type);
+    if (!followed_symbol && is_constant_int2t(size))
+      record_sizes.emplace(type, to_constant_int2t(size).value);
+    followed_symbol |= followed_outer;
+    return size;
+  }
+
+  default:
+    log_error("Unrecognised type in type_size_t::size_bits_expr:\n{}", *type);
+    abort();
+  }
+}
+
+expr2tc type_sizet::record_size_bits_expr(const type2tc &type)
+{
+  type2tc t = bitsize_type2();
+  if (is_struct_type(type))
   {
     // Sum the sizes of all members. Inter-member and trailing padding
     // (for word-boundary and array-of-struct alignment; see C89 6.3.3.4) is
@@ -402,7 +570,6 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type) const
     // member sizes already accounts for it.
     BigInt acc_cnst = 0;
     expr2tc acc_dyn;
-    type2tc t = bitsize_type2();
     for (const type2tc &member : to_struct_type(type).members)
     {
       expr2tc s = size_bits_expr(member);
@@ -423,38 +590,29 @@ expr2tc type_sizet::size_bits_expr(const type2tc &type) const
     return add2tc(t, bitsize(acc_cnst), acc_dyn);
   }
 
-  case type2t::union_id:
+  // Very simple: the largest field size, rounded up to a word boundary for
+  // array allocation alignment.
+  BigInt max_cnst = 0;
+  expr2tc max_dyn;
+  for (const type2tc &elem : to_union_type(type).members)
   {
-    // Very simple: the largest field size, rounded up to a word boundary for
-    // array allocation alignment.
-    BigInt max_cnst = 0;
-    expr2tc max_dyn;
-    type2tc t = bitsize_type2();
-    for (const type2tc &elem : to_union_type(type).members)
-    {
-      expr2tc s = size_bits_expr(elem);
-      if (is_constant_int2t(s))
-        max_cnst = std::max(max_cnst, to_constant_int2t(s).value);
-      else if (max_dyn)
-        max_dyn = if2tc(t, greaterthan2tc(max_dyn, s), max_dyn, s);
-      else
-        max_dyn = s;
-    }
-
-    if (!max_dyn)
-      return bitsize(max_cnst);
-
-    if (max_cnst == 0)
-      return max_dyn;
-
-    expr2tc c = bitsize(max_cnst);
-    return if2tc(t, greaterthan2tc(max_dyn, c), max_dyn, c);
+    expr2tc s = size_bits_expr(elem);
+    if (is_constant_int2t(s))
+      max_cnst = std::max(max_cnst, to_constant_int2t(s).value);
+    else if (max_dyn)
+      max_dyn = if2tc(t, greaterthan2tc(max_dyn, s), max_dyn, s);
+    else
+      max_dyn = s;
   }
 
-  default:
-    log_error("Unrecognised type in type_size_t::size_bits_expr:\n{}", *type);
-    abort();
-  }
+  if (!max_dyn)
+    return bitsize(max_cnst);
+
+  if (max_cnst == 0)
+    return max_dyn;
+
+  expr2tc c = bitsize(max_cnst);
+  return if2tc(t, greaterthan2tc(max_dyn, c), max_dyn, c);
 }
 
 expr2tc type_byte_size_bits_expr(const type2tc &type, const namespacet *ns)
@@ -472,7 +630,7 @@ expr2tc type_byte_size_expr(const type2tc &type, const namespacet *ns)
   return typecast2tc(t, div2tc(s, add2tc(s, n, bitsize(7)), bitsize(8)));
 }
 
-expr2tc type_sizet::pointer_offset_bits(const expr2tc &expr) const
+expr2tc type_sizet::pointer_offset_bits(const expr2tc &expr)
 {
   if (is_symbol2t(expr))
     return bitsize(0);
@@ -523,15 +681,7 @@ expr2tc type_sizet::pointer_offset_bits(const expr2tc &expr) const
   {
     const member2t &memb = to_member2t(expr);
 
-    BigInt result;
-    if (is_struct_type(memb.source_value->type))
-    {
-      result = member_offset_bits(memb.source_value->type, memb.member);
-    }
-    else
-    {
-      result = 0; // Union offsets are always 0.
-    }
+    BigInt result = member_offset_bits(memb.source_value->type, memb.member);
 
     // Also accumulate any pointer offset in the source object.
     expr2tc res_expr = bitsize(result);
@@ -579,8 +729,87 @@ expr2tc compute_pointer_offset_bits(const expr2tc &expr, const namespacet *ns)
   return type_sizet(ns).pointer_offset_bits(expr);
 }
 
+/* As pointer_offset_bits(), but in bytes at the width of size_t; nil when a
+ * step is not a constant whole number of bytes (a bit-field, a sub-byte or
+ * variable-sized element). The same sum computed in bits and divided by 8 is
+ * equal modulo 2^width, but costs a wider multiplier and a divider (#9226). */
+expr2tc type_sizet::pointer_offset_bytes(const expr2tc &expr)
+{
+  const type2tc t = size_type2();
+
+  if (is_index2t(expr))
+    return index_offset_bytes(to_index2t(expr));
+
+  if (is_member2t(expr))
+  {
+    const member2t &memb = to_member2t(expr);
+    BigInt bits = member_offset_bits(memb.source_value->type, memb.member);
+    if (bits % 8 != 0)
+      return expr2tc();
+
+    const expr2tc base = pointer_offset_bytes(memb.source_value);
+    if (is_nil_expr(base))
+      return base;
+    return add2tc(t, constant_int2tc(t, bits / 8), base);
+  }
+
+  if (is_typecast2t(expr))
+    return pointer_offset_bytes(to_typecast2t(expr).from);
+
+  if (
+    is_symbol2t(expr) || is_constant_expr(expr) || is_dynamic_object2t(expr) ||
+    is_dereference2t(expr))
+    return gen_zero(t);
+
+  return expr2tc();
+}
+
+expr2tc type_sizet::index_offset_bytes(const index2t &index)
+{
+  if (!is_array_or_vector_type(index.source_value))
+    return expr2tc();
+
+  const expr2tc elem_bits =
+    size_bits_expr(array_or_vector_subtype(index.source_value->type));
+  if (
+    !is_constant_int2t(elem_bits) ||
+    to_constant_int2t(elem_bits).value % 8 != 0)
+    return expr2tc();
+
+  const expr2tc base = pointer_offset_bytes(index.source_value);
+  if (is_nil_expr(base))
+    return base;
+
+  const type2tc t = size_type2();
+  const expr2tc elem =
+    constant_int2tc(t, to_constant_int2t(elem_bits).value / 8);
+  const expr2tc idx =
+    index.index->type == t ? index.index : typecast2tc(t, index.index);
+  return add2tc(t, mul2tc(t, elem, idx), base);
+}
+
+static bool has_symbolic_index(const expr2tc &expr)
+{
+  if (is_index2t(expr))
+    return !is_constant_int2t(to_index2t(expr).index) ||
+           has_symbolic_index(to_index2t(expr).source_value);
+  if (is_member2t(expr))
+    return has_symbolic_index(to_member2t(expr).source_value);
+  if (is_typecast2t(expr))
+    return has_symbolic_index(to_typecast2t(expr).from);
+  return false;
+}
+
 expr2tc compute_pointer_offset(const expr2tc &expr, const namespacet *ns)
 {
+  /* Only an offset with a symbolic index takes the byte form: moving
+   * constant offsets too made Z3 12x slower on realloc14 and github_9375. */
+  if (has_symbolic_index(expr))
+    if (
+      expr2tc bytes = type_sizet(ns).pointer_offset_bytes(expr);
+      !is_nil_expr(bytes))
+      return bytes;
+
   expr2tc bits = compute_pointer_offset_bits(expr, ns);
   expr2tc bytes = div2tc(bits->type, bits, bitsize(8));
   return typecast2tc(size_type2(), bytes);
@@ -629,18 +858,17 @@ static bool aligns_as_subtype(const typet &type)
 
 /// An 8-byte or wider scalar takes the target's ABI alignment when the C
 /// frontend recorded one, which may be below its size (i386, #8694).
-static BigInt abi_scalar_alignment(const typet &type, const BigInt &natural)
+static BigInt scalar_alignment(const type2tc &type)
 {
   const configt::ansi_ct &c = config.ansi_c;
-  const unsigned width = atoi(type.width().as_string().c_str());
+  const BigInt natural = type_byte_size(type);
+  const unsigned width = type->get_width();
   unsigned abi = 0;
-  if (type.id() == typet::t_floatbv)
+  if (is_floatbv_type(type))
     abi = width == c.double_width        ? c.double_align
           : width == c.long_double_width ? c.long_double_align
                                          : 0;
-  else if (
-    (type.id() == typet::t_signedbv || type.id() == typet::t_unsignedbv) &&
-    width == c.long_long_int_width)
+  else if (is_bv_type(type) && width == c.long_long_int_width)
     abi = c.long_long_align;
   return abi != 0 && abi < natural ? BigInt(abi) : natural;
 }
@@ -683,11 +911,8 @@ BigInt alignment(const typet &type, const namespacet &ns)
 {
   // we need to consider a number of different cases:
   // - alignment specified in the source, which will be recorded in
-  // "alignment"
-  // - alignment induced by packing ("The alignment of a member will
-  // be on a boundary that is either a multiple of n or a multiple of
-  // the size of the member, whichever is smaller."); both
-  // "alignment" and "packed" will be set
+  // "alignment"; it holds for a "packed" type too, whose members alone are
+  // packed
   // - natural alignment, when neither "alignment" nor "packed"
   // are set
   // - dense packing with only "packed" set.
@@ -703,11 +928,9 @@ BigInt alignment(const typet &type, const namespacet &ns)
   if (given_alignment.is_not_nil())
     to_integer(given_alignment, a_int);
 
-  // alignment but no packing
-  if (a_int > 0 && !type.get_bool("packed"))
+  if (a_int > 0)
     return a_int;
-  // no alignment, packing
-  else if (a_int == 0 && type.get_bool("packed"))
+  if (type.get_bool("packed"))
     return 1;
 
   // compute default
@@ -728,37 +951,99 @@ BigInt alignment(const typet &type, const namespacet &ns)
     type.id() == typet::t_unsignedbv || type.id() == typet::t_signedbv ||
     type.id() == typet::t_fixedbv || type.id() == typet::t_floatbv ||
     type.id() == typet::t_bool || type.id() == typet::t_pointer)
-  {
-    type2tc thetype = migrate_type(type);
-    result = type_byte_size(thetype);
-    result = abi_scalar_alignment(type, result);
-  }
+    result = scalar_alignment(migrate_type(type));
   else if (type.id() == typet::t_symbol)
     result = alignment(ns.follow(type), ns);
   else
     result = 1;
 
-  // if an alignment had been provided and packing was requested, take
-  // the smallest alignment
-  if (a_int > 0 && a_int < result)
-    result = a_int;
-
   return result;
+}
+
+/// raises_record_alignment() for an IREP2 member, which has only its name to
+/// tell: an integer field without one is an unnamed bit-field. A lambda's
+/// capture is not, but its record has an explicit alignment.
+static bool raises_record_alignment(const type2tc &type, const irep_idt &name)
+{
+  const std::string &n = name.as_string();
+  return !is_padding_name(n) &&
+         (config.ansi_c.unnamed_bitfield_aligns || !is_bv_type(type) ||
+          !has_prefix(n, anon_field_prefix));
+}
+
+/// The alignment of a struct or union: its explicit one, which `packed` keeps,
+/// or the largest of its members'.
+template <class record_type2t>
+static BigInt record_alignment(const record_type2t &type, const namespacet &ns)
+{
+  if (type.alignment > 0)
+    return type.alignment;
+
+  BigInt result = 1;
+  if (!type.packed)
+    for (std::size_t i = 0; i < type.members.size(); i++)
+      if (raises_record_alignment(type.members[i], type.member_names[i]))
+        result = std::max(result, alignment(type.members[i], ns));
+  return result;
+}
+
+BigInt alignment(const type2tc &type, const namespacet &ns)
+{
+  switch (type->type_id)
+  {
+  case type2t::array_id:
+    return alignment(to_array_type(type).subtype, ns);
+  case type2t::complex_id:
+    return alignment(to_complex_type(type).subtype, ns);
+  case type2t::struct_id:
+    return record_alignment(to_struct_type(type), ns);
+  case type2t::union_id:
+    return record_alignment(to_union_type(type), ns);
+  case type2t::symbol_id:
+    return alignment(ns.follow(type), ns);
+  case type2t::bool_id:
+  case type2t::unsignedbv_id:
+  case type2t::signedbv_id:
+  case type2t::fixedbv_id:
+  case type2t::floatbv_id:
+  case type2t::pointer_id:
+    return scalar_alignment(type);
+  default:
+    return 1;
+  }
 }
 
 /* Whether a type opts out of alignment entirely: `packed` and `#pragma
  * pack(n)` both leave members at offsets their own types do not require, and
  * the dereference check honours that (dereferencet::is_aligned_member). The
  * recursion mirrors alignment()'s: ns.follow() resolves symbol types only, so
- * an array of packed structs has to be reached through its subtype. */
+ * an array of packed structs has to be reached through its subtype. A type
+ * marked `#exact_alignment` promises alignment() only: Rust aligns a [u8; 16]
+ * to 1, where a C ABI may align it to its size (#13032). */
 static bool declines_alignment(const typet &type, const namespacet &ns)
 {
   const typet &t = ns.follow(type);
+
+  if (t.get_bool("#exact_alignment"))
+    return true;
 
   if (t.is_array())
     return declines_alignment(t.subtype(), ns);
 
   return t.get_bool("packed") || !t.get_string("max_field_alignment").empty();
+}
+
+static bool declines_alignment(const type2tc &type, const namespacet &ns)
+{
+  const type2tc t = ns.follow(type);
+
+  if (is_array_type(t))
+    return declines_alignment(to_array_type(t).subtype, ns);
+  if (is_struct_type(t))
+    return to_struct_type(t).packed ||
+           to_struct_type(t).max_field_alignment != 0;
+  return is_union_type(t) &&
+         (to_union_type(t).packed || to_union_type(t).max_field_alignment != 0);
 }
 
 /* The largest power-of-two alignment an access to an object of this size can
@@ -789,15 +1074,93 @@ bool is_power_of_two(const BigInt &v)
   return p == v;
 }
 
-BigInt object_base_alignment(
+template <class T>
+static BigInt
+base_alignment(const T &type, const expr2tc &size, const namespacet &ns)
+{
+  const BigInt a = alignment(type, ns);
+  return declines_alignment(type, ns) ? a
+                                      : std::max(a, base_alignment_bump(size));
+}
+
+#ifndef NDEBUG
+/// Whether migrate_type() drops something alignment() reads from `type`: an
+/// alignment set on anything but a record, or what tells a _BitInt and a
+/// bit-field from a plain integer.
+static bool migration_loses_alignment(const typet &type, const namespacet &ns)
+{
+  const typet &t = ns.follow(type);
+  const auto is_record = [](const typet &t) {
+    return t.id() == typet::t_struct || t.id() == typet::t_union;
+  };
+
+  if (
+    type.get_bool("#exact_alignment") || t.get_bool("#extint") ||
+    t.get_bool("#bitfield") ||
+    (type.find("alignment").is_not_nil() && !is_record(type)))
+    return true;
+  if (aligns_as_subtype(t))
+    return migration_loses_alignment(t.subtype(), ns);
+  if (!is_record(t) || t.get_bool("packed") || t.find("alignment").is_not_nil())
+    return false;
+
+  const auto &members = to_struct_union_type(t).components();
+  return std::any_of(members.begin(), members.end(), [&ns](const auto &c) {
+    return has_prefix(c.get_name().as_string(), anon_field_prefix) ||
+           migration_loses_alignment(c.type(), ns);
+  });
+}
+
+static bool irep2_alignment_agrees(
   const typet &type,
   const expr2tc &size,
   const namespacet &ns)
 {
-  const BigInt a = alignment(type, ns);
+  // Check a type once: migrate_type() returns a new node on each call, and the
+  // cache of migrate_type_back() keeps every one, gigabytes for a wide struct.
+  static thread_local std::unordered_set<typet, irep_full_hash, irep_full_eq>
+    checked;
+  const typet &followed = ns.follow(type);
+  if (checked.count(followed) || migration_loses_alignment(type, ns))
+    return true;
 
-  if (declines_alignment(type, ns))
-    return a;
+  const type2tc type2 = migrate_type(type);
+  const bool agrees =
+    alignment(type2, ns) == alignment(migrate_type_back(type2), ns) &&
+    base_alignment(type2, size, ns) == base_alignment(type, size, ns);
+  if (agrees)
+    checked.insert(followed);
+  return agrees;
+}
+#endif
 
-  return std::max(a, base_alignment_bump(size));
+BigInt object_base_alignment(
+  const symbolt &object,
+  const expr2tc &size,
+  const namespacet &ns)
+{
+  const typet &type = object.get_type();
+  assert(irep2_alignment_agrees(type, size, ns));
+  return base_alignment(type, size, ns);
+}
+
+BigInt object_base_alignment(
+  const type2tc &type,
+  const expr2tc &size,
+  const namespacet &ns)
+{
+  return base_alignment(type, size, ns);
+}
+
+void raise_to_allocated_alignment(
+  typet &type,
+  const type2tc &type2,
+  const namespacet &ns)
+{
+  if (!declines_alignment(type, ns))
+    return;
+
+  const BigInt a = base_alignment_bump(type_byte_size_expr(type2, &ns));
+  if (alignment(type, ns) < a)
+    type.set("alignment", constant_exprt(a, size_type()));
 }

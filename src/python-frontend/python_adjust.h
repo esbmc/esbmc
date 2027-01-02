@@ -55,8 +55,7 @@ public:
   /// recursing its member types and inserting alignment padding. Padding
   /// reuses the legacy `add_padding` through the type round-trip
   /// (`migrate_type_back` → `add_padding` → `migrate_type`) — lossless for
-  /// every type the Python frontend emits (a packed *union* would drop its
-  /// packed flag, but the converter emits no unions) — so the layout is
+  /// every type the Python frontend emits — so the layout is
   /// byte-identical to the legacy pass by construction (risk RV-adj5). A
   /// non-macro tag reference deliberately stays by-name, exactly as the
   /// legacy pass leaves it (parity subtlety RV-adj6); IREP2 has no incomplete

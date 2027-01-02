@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-slice --smt-formula-only --output -
+\A(?![\s\S]*int_to_ptr)[\s\S]*\(check-sat\)

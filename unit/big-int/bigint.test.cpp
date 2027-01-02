@@ -278,7 +278,10 @@ TEST_CASE("arbitrary precision integers", "[core][big-int][bigint]")
       const std::string op = number_tst[i];
       REQUIRE(!op.empty());
 
-      BigInt a, b, r, er;
+      BigInt a;
+      BigInt b;
+      BigInt r;
+      BigInt er;
       REQUIRE(read(number_tst[i + 1], a));
       REQUIRE(read(number_tst[i + 2], b));
       REQUIRE(read(number_tst[i + 3], er));
@@ -362,7 +365,8 @@ SCENARIO(
     {
       BigInt x = pow2(c.n);
       BigInt y(c.divisor);
-      BigInt q, r;
+      BigInt q;
+      BigInt r;
       BigInt::div(x, y, q, r);
 
       THEN("the division invariant q*y + r == x holds with 0 <= r < y")
@@ -382,11 +386,34 @@ SCENARIO(
   {
     BigInt x = pow2(100);
     BigInt y(3);
-    BigInt q, r;
+    BigInt q;
+    BigInt r;
     BigInt::div(x, y, q, r);
     THEN("the remainder is 1")
     {
       REQUIRE(r.compare(1) == 0);
     }
   }
+}
+
+// #12188: 0 times a one-digit negative number was a negative zero, which
+// compares less than 0, so an interval [0 * -1, 0 * -1] excluded 0.
+TEST_CASE("zero times a negative number is zero", "[core][big-int][bigint]")
+{
+  const BigInt negatives[] = {
+    BigInt(-1), BigInt(-7), BigInt("-123456789012345678901234567890")};
+  for (const BigInt &y : negatives)
+  {
+    BigInt x(0);
+    x *= y;
+    REQUIRE(x.is_zero());
+    REQUIRE(x.is_positive());
+    REQUIRE(x.compare(0) == 0);
+    REQUIRE((BigInt(0) * y).compare(BigInt(0)) == 0);
+  }
+
+  BigInt z(0);
+  z *= BigInt::llong_t(-5);
+  REQUIRE(z.is_positive());
+  REQUIRE(z.compare(0) == 0);
 }

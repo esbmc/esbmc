@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --check-vacuity --k-induction
+^\s+PASSED\s+\[main\.assertion\.1\]\s+line\s+20\s+late$
+^VERIFICATION SUCCESSFUL$

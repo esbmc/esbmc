@@ -1,0 +1,5 @@
+CORE
+main.c
+--list-solvers
+^Available solvers: \S
+(?s)\A(?!.*^Available solvers:[^\n]*\b(\w+)\b[^\n]*\b\1\b)

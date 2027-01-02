@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ SHARED \} == before$
+^VERIFICATION FAILED$

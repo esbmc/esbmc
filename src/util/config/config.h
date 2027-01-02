@@ -6,7 +6,6 @@
 #include <util/config/options.h>
 #include <langapi/mode.h>
 #include <util/base/compiler_defs.h>
-#include <util/ssa/cache_defs.h>
 
 /// C standard version, ordered so that comparisons work naturally.
 enum class c_stdt
@@ -131,6 +130,10 @@ public:
     bool char_is_unsigned;
     bool use_fixed_for_float;
     bool reserve_first_page = false;
+    /* Whether the program may change memory in ways its IR does not show: a
+     * volatile read, inline assembly, a GOTO binary, which records neither, or
+     * a call that a GOTO pass replaced without all of its writes. */
+    bool has_hidden_writes = false;
 
     enum cheri_flavor
     {
@@ -203,16 +206,5 @@ public:
 };
 
 extern configt config;
-
-/// Per-thread SSA assertion cache.
-///
-/// Was a member of configt and therefore process-global; the
-/// thread-based parallel k-induction (BC, FC, IS running concurrently)
-/// hit it as a soundness bug — BC marking an assertion as discharged
-/// would let IS reach a vacuous UNSAT, declaring safety on programs
-/// with real bugs (issue surfaced on regression/k-induction-parallel/
-/// linear_search_bug). The fork-based parallel previously side-stepped
-/// this via process isolation.
-assert_db &get_ssa_caching_db();
 
 #endif

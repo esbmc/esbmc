@@ -7,7 +7,7 @@
 /// calls with argument conversion and this-pointer injection.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -20,6 +20,20 @@
 #include <util/message/message.h>
 #include <fstream>
 #include <limits>
+
+// x.f(...) and this.f(...), with or without {value: ...}
+static bool is_external_call(const nlohmann::json &call)
+{
+  if (!call.contains("expression"))
+    return false;
+  const nlohmann::json *callee = &call["expression"];
+  if (callee->value("nodeType", "") == "FunctionCallOptions")
+    callee = &(*callee)["expression"];
+  return callee->value("nodeType", "") == "MemberAccess" &&
+         (*callee)["expression"]["typeDescriptions"]["typeIdentifier"]
+           .get<std::string>()
+           .starts_with("t_contract$");
+}
 
 bool solidity_convertert::get_library_function_call(
   const nlohmann::json &decl_ref,
@@ -113,14 +127,16 @@ bool solidity_convertert::get_library_function_call(
         std::string tid =
           arg.value()["typeDescriptions"].value("typeIdentifier", "");
         if (
-          tid.compare(0, 7, "t_type$") == 0 ||
-          tid.compare(0, 23, "t_function_declaration_") == 0)
+          tid.starts_with("t_type$") ||
+          tid.starts_with("t_function_declaration_"))
           continue;
       }
 
       exprt single_arg;
+      const nlohmann::json *param_decl = nullptr;
       if (itr != itr_end && (*itr).contains("typeDescriptions"))
       {
+        param_decl = &*itr;
         param = (*itr)["typeDescriptions"];
         ++itr;
       }
@@ -130,6 +146,10 @@ bool solidity_convertert::get_library_function_call(
         param = arg.value()["typeDescriptions"];
 
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(*param_decl, arg.value(), false, single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -202,11 +222,10 @@ bool solidity_convertert::get_non_library_function_call(
       if (get_func_decl_this_ref(*current_functionDecl, this_object))
         return true;
     }
-    else if (!caller.empty())
-    {
-      if (get_ctor_decl_this_ref(caller, this_object))
-        return true;
-    }
+    else if ((!caller.empty()) && (get_ctor_decl_this_ref(caller, this_object)))
+
+      return true;
+
     // otherwise, it's the auxiliary function we defined //e.g. call,
     // delegatecall...
 
@@ -224,10 +243,12 @@ bool solidity_convertert::get_non_library_function_call(
 
     for (const auto &arg : caller["arguments"].items())
     {
+      const nlohmann::json *param_decl = nullptr;
       if (itr != param_nodes.end())
       {
         if ((*itr).contains("typeDescriptions"))
         {
+          param_decl = &*itr;
           param = (*itr)["typeDescriptions"];
         }
         ++itr;
@@ -235,6 +256,11 @@ bool solidity_convertert::get_non_library_function_call(
 
       exprt single_arg;
       if (get_expr(arg.value(), param, single_arg))
+        return true;
+      if (
+        param_decl &&
+        convert_array_argument(
+          *param_decl, arg.value(), is_external_call(caller), single_arg))
         return true;
 
       call.arguments().push_back(single_arg);
@@ -272,25 +298,24 @@ void solidity_convertert::extract_new_contracts()
   process_node = [&](const nlohmann::json &node) {
     if (node.is_object())
     {
-      if (node.contains("nodeType") && node["nodeType"] == "NewExpression")
+      if (
+        (node.contains("nodeType") && node["nodeType"] == "NewExpression") &&
+        (node.contains("typeName")))
+
       {
-        if (node.contains("typeName"))
+        typet new_type;
+        if (
+          get_type_description(node["typeName"]["typeDescriptions"], new_type))
         {
-          typet new_type;
-          if (
-            get_type_description(
-              node["typeName"]["typeDescriptions"], new_type))
-          {
-            log_error("failed to obtain typeDescriptions");
-            abort();
-          }
-          if (get_sol_type(new_type) == SolidityGrammar::SolType::CONTRACT)
-          {
-            std::string contract_name = get_sol_contract(new_type);
-            newContractSet.insert(contract_name);
-          }
+          log_error("failed to obtain typeDescriptions");
+          abort();
         }
-      }
+        if (get_sol_type(new_type) == SolidityGrammar::SolType::CONTRACT)
+        {
+          std::string contract_name = get_sol_contract(new_type);
+          newContractSet.insert(contract_name);
+        }
+        }
 
       for (const auto &item : node.items())
       {
@@ -363,12 +388,12 @@ bool solidity_convertert::assign_nondet_contract_name(
   if (length > 1)
   {
     // remove non-contract
-    for (auto non_cname : nonContractNamesList)
+    for (const auto &non_cname : nonContractNamesList)
     {
       if (non_cname == _cname)
         // we don't remove itself
         continue;
-      if (cname_set.count(non_cname) != 0)
+      if (cname_set.contains(non_cname))
         cname_set.erase(non_cname);
     }
     // update length
@@ -398,7 +423,8 @@ bool solidity_convertert::assign_nondet_contract_name(
     uint_type());
 
   // convert this string array (e.g. {"base", "derive"}) to a symbol
-  std::string aux_name, aux_id;
+  std::string aux_name;
+  std::string aux_id;
   aux_name = "$" + _cname + "_bind_cname_list";
   aux_id = "sol:@C@" + _cname + "@" + aux_name;
 
@@ -413,7 +439,7 @@ bool solidity_convertert::assign_nondet_contract_name(
   _call.arguments().push_back(sym);
   _call.arguments().push_back(size_expr);
 
-  new_expr = _call;
+  new_expr = std::move(_call);
   return false;
 }
 
@@ -466,6 +492,35 @@ bool solidity_convertert::assign_param_nondet(
           locationt(),
           nondet_str);
         call.arguments().push_back(nondet_str);
+      }
+      else if (is_static_array_by_reference(t) && p_node.contains("typeName"))
+      {
+        exprt bytes;
+        get_size_of_expr(t, bytes);
+        side_effect_expr_function_callt nondet_array;
+        get_library_function_call_no_args(
+          "_ESBMC_nondet_array",
+          "c:@F@_ESBMC_nondet_array",
+          pointer_typet(empty_typet()),
+          locationt(),
+          nondet_array);
+        nondet_array.arguments().push_back(bytes);
+        c_implicit_typecast(nondet_array, gen_pointer_type(t.subtype()), ns);
+        call.arguments().push_back(nondet_array);
+      }
+      else if (is_bytesN_type(t))
+      {
+        // arbitrary bytes, but the length is part of the type
+        side_effect_expr_function_callt nondet_bytes;
+        get_library_function_call_no_args(
+          "nondet_bytes_static",
+          "c:@F@nondet_bytes_static",
+          t,
+          locationt(),
+          nondet_bytes);
+        nondet_bytes.arguments().push_back(
+          from_integer(std::stoul(get_sol_bytesn_size(t)), size_type()));
+        call.arguments().push_back(nondet_bytes);
       }
       else
         call.arguments().push_back(static_cast<const exprt &>(get_nil_irep()));
@@ -634,12 +689,12 @@ bool solidity_convertert::get_high_level_member_access(
   if (cname_set.size() > 1)
   {
     // remove non-contract
-    for (auto non_cname : nonContractNamesList)
+    for (const auto &non_cname : nonContractNamesList)
     {
       if (non_cname == _cname)
         // we don't remove itself
         continue;
-      if (cname_set.count(non_cname) != 0)
+      if (cname_set.contains(non_cname))
         cname_set.erase(non_cname);
     }
   }
@@ -679,9 +734,9 @@ bool solidity_convertert::get_high_level_member_access(
           cname, cur_this_expr, front_block, back_block))
         return true;
 
-      for (auto op : front_block.operands())
+      for (const auto &op : front_block.operands())
         move_to_front_block(op);
-      for (auto op : back_block.operands())
+      for (const auto &op : back_block.operands())
         move_to_back_block(op);
     }
 
@@ -784,7 +839,8 @@ bool solidity_convertert::get_high_level_member_access(
   exprt tmp;
   if (!is_return_void)
   {
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     aux_name =
       "$return_" + base.name().as_string() + "_" + member.name().as_string();
     aux_id = "sol:@" + aux_name + std::to_string(aux_counter++);
@@ -806,7 +862,7 @@ bool solidity_convertert::get_high_level_member_access(
 
   // rhs
   // @str: contract name
-  for (auto str : cname_set)
+  for (const auto &str : cname_set)
   {
     // strcmp（_ESBMC_NODET_cont_name, Base)
     exprt cname_string;
@@ -824,8 +880,11 @@ bool solidity_convertert::get_high_level_member_access(
     exprt memcall;
     exprt rhs;
 
-    exprt _base;
-    get_static_contract_instance_ref(str, _base);
+    // An object bound to its own declared type is the callee itself, e.g. the
+    // result of `new D(2)`; any other binding goes to the static instance.
+    exprt _base = new_base;
+    if (str != _cname)
+      get_static_contract_instance_ref(str, _base);
 
     // ?fix address?. e.g.
     // B target = B(_addr); // previously
@@ -859,7 +918,7 @@ bool solidity_convertert::get_high_level_member_access(
     {
       assert(!member.name().empty());
 
-      if (inheritanceMap[_cname].count(str))
+      if (inheritanceMap[_cname].contains(str))
         memcall = member_exprt(_base, member.name(), member.type());
       else
       {
@@ -942,7 +1001,7 @@ bool solidity_convertert::get_high_level_member_access(
   if (!is_return_void)
   {
     code_returnt _ret;
-    _ret.return_value() = tmp;
+    _ret.return_value() = std::move(tmp);
     func_body.move_to_operands(_ret);
   }
 
@@ -952,12 +1011,12 @@ bool solidity_convertert::get_high_level_member_access(
   side_effect_expr_function_callt _call;
   _call.function() = symbol_expr(added_fsymbol);
   _call.type() = ft.return_type();
-  _call.location() = l;
+  _call.location() = std::move(l);
   // bank_withdraw(this, this->target)
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
 
-  new_expr = _call;
+  new_expr = std::move(_call);
 
   log_debug("solidity", "\tSuccessfully modelled member access.");
   return false;
@@ -1004,27 +1063,27 @@ bool solidity_convertert::get_bound_low_level_call(
   // abi.encodeWithSignature(...) payload, we can dispatch by signature
   // directly and bypass the generic $call#0 helper. Falls through on any
   // shape we don't recognise.
-  if (mem_name == "call")
-  {
-    if (!try_get_signature_dispatched_call(expr, *func_call, base, new_expr))
-      return false;
-  }
+  if (
+    (mem_name == "call") &&
+    (!try_get_signature_dispatched_call(expr, *func_call, base, new_expr)))
+
+    return false;
 
   // Delegate-shadow fast path: .delegatecall(abi.encodeWithSignature(...))
   // with a literal signature and caller/target state-var compatibility.
   // Falls through to the generic $delegatecall#0 helper on failure.
-  if (mem_name == "delegatecall")
-  {
-    if (!try_get_delegate_shadow_call(expr, *func_call, base, new_expr))
-      return false;
-  }
+  if (
+    (mem_name == "delegatecall") &&
+    (!try_get_delegate_shadow_call(expr, *func_call, base, new_expr)))
+
+    return false;
 
   exprt arg = nil_exprt();
   assert((*func_call).contains("arguments"));
 
-  if ((*func_call)["arguments"].size() > 0)
+  if (!(*func_call)["arguments"].empty())
   {
-    auto &arguments = (*func_call)["arguments"][0];
+    const auto &arguments = (*func_call)["arguments"][0];
     if (get_expr(arguments, expr["argumentTypes"][0], arg))
       return true;
   }
@@ -1134,7 +1193,7 @@ bool solidity_convertert::get_low_level_member_accsss(
     call.arguments().push_back(addr);
     call.arguments().push_back(arg);
 
-    new_expr = call;
+    new_expr = std::move(call);
   }
   else if (mem_name == "send")
   {
@@ -1149,7 +1208,7 @@ bool solidity_convertert::get_low_level_member_accsss(
     call.arguments().push_back(addr);
     call.arguments().push_back(arg);
 
-    new_expr = call;
+    new_expr = std::move(call);
   }
   else if (mem_name == "staticcall")
   {
@@ -1251,7 +1310,7 @@ bool solidity_convertert::get_bind_cname_expr(
   }
 
   bind_cname_expr = member_exprt(lvar, "_ESBMC_bind_cname", string_t);
-  bind_cname_expr.location() = l;
+  bind_cname_expr.location() = std::move(l);
   return false;
 }
 
@@ -1266,7 +1325,7 @@ void solidity_convertert::get_new_object(const typet &t, exprt &this_object)
 
   exprt temporary = exprt("new_object");
   temporary.type() = t;
-  this_object = temporary;
+  this_object = std::move(temporary);
 }
 
 // ======================================================================
@@ -1308,7 +1367,7 @@ solidity_convertert::build_canonical_signature(const nlohmann::json &func_def)
   for (const auto &p : params)
   {
     if (!first)
-      sig += ",";
+      sig += ',';
     first = false;
     if (!p.contains("typeDescriptions"))
       return "";
@@ -1317,7 +1376,7 @@ solidity_convertert::build_canonical_signature(const nlohmann::json &func_def)
       return "";
     sig += strip_spaces(td["typeString"].get<std::string>());
   }
-  sig += ")";
+  sig += ')';
   return sig;
 }
 
@@ -1587,7 +1646,7 @@ bool solidity_convertert::get_typed_call_definition(
   // signature, emit a dispatch arm.
   for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != caller_cname)
+    if (nonContractNamesList.contains(str) && str != caller_cname)
       continue;
     const nlohmann::json &decl_ref =
       find_function_by_signature(str, target_sig);
@@ -1624,11 +1683,8 @@ bool solidity_convertert::get_typed_call_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // condition: _addr == ins.$address
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt cond = exprt("=", bool_t);
-    cond.operands().push_back(addr_expr);
-    cond.operands().push_back(mem_addr);
+    // condition: _addr holds a contract of type str
+    exprt cond = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(cond, then);
@@ -1791,7 +1847,7 @@ void solidity_convertert::rewrite_returns_for_delegate_shadow(
     {
       exprt rv = node.op0();
       if (rv.type() != ret_lvalue.type())
-        solidity_gen_typecast(ns, rv, ret_lvalue.type());
+        c_implicit_typecast(rv, ret_lvalue.type(), ns);
       exprt assign = side_effect_exprt("assign", ret_lvalue.type());
       assign.copy_to_operands(ret_lvalue, rv);
       convert_expression_to_code(assign);
@@ -1799,7 +1855,7 @@ void solidity_convertert::rewrite_returns_for_delegate_shadow(
     }
     code_gotot g(end_label);
     blk.copy_to_operands(g);
-    node = blk;
+    node = std::move(blk);
     return;
   }
 
@@ -1936,7 +1992,7 @@ bool solidity_convertert::try_inline_delegate_shadow_helper_call(
   bool body_err = get_block(fdecl["body"], converted_helper_body);
 
   delegate_shadow_target_return_params = saved_ret_params;
-  delegate_shadow_param_remap = saved_remap;
+  delegate_shadow_param_remap = std::move(saved_remap);
 
   if (body_err)
     return true;
@@ -1958,7 +2014,7 @@ bool solidity_convertert::try_inline_delegate_shadow_helper_call(
   // $dl_hret. For void helpers, any caller context is an ExpressionStatement
   // where the result is discarded; use a skip-shaped value.
   if (helper_has_ret)
-    new_expr = ret_lvalue;
+    new_expr = std::move(ret_lvalue);
   else
     new_expr = code_skipt();
 
@@ -2001,7 +2057,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
   for (const auto &str : contractNamesList)
   {
     // Skip interface/abstract unless it's the caller itself.
-    if (nonContractNamesList.count(str) != 0 && str != caller_cname)
+    if (nonContractNamesList.contains(str) && str != caller_cname)
       continue;
     const nlohmann::json &decl_ref =
       find_function_by_signature(str, target_sig);
@@ -2140,7 +2196,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
     // are left to the fallback path for now.
     exprt ret_lvalue = nil_exprt();
     std::string end_label = "$dl_end$" + std::to_string(slot) + "$" +
-                            std::to_string(&cand - &candidates[0]);
+                            std::to_string(&cand - candidates.data());
     {
       const auto &ret_params_node =
         (*cand.func_decl).value("returnParameters", nlohmann::json::object());
@@ -2155,7 +2211,7 @@ bool solidity_convertert::try_get_delegate_shadow_call(
           return true;
         }
         std::string rname = "$dl_ret$" + std::to_string(slot) + "$" +
-                            std::to_string(&cand - &candidates[0]);
+                            std::to_string(&cand - candidates.data());
         std::string rid = "sol:@C@" + caller_cname + "@F@" + rname + "#0";
         symbolt rs;
         get_default_symbol(rs, debug_modulename, rt, rname, rid, loc);
@@ -2193,13 +2249,10 @@ bool solidity_convertert::try_get_delegate_shadow_call(
     convert_expression_to_code(assign_succ);
     then.move_to_operands(assign_succ);
 
-    // Guard: _addr == _ESBMC_Object_cand.$address
+    // Guard: _addr holds a contract of type cand
     exprt static_ins;
     get_static_contract_instance_ref(cand.cname, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt cond = exprt("=", bool_t);
-    cond.operands().push_back(base);
-    cond.operands().push_back(mem_addr);
+    exprt cond = get_dispatch_guard(base, cand.cname, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(cond, then);
@@ -2401,10 +2454,10 @@ bool solidity_convertert::get_call_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))
@@ -2460,13 +2513,10 @@ bool solidity_convertert::get_call_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);
@@ -2581,6 +2631,27 @@ bool solidity_convertert::model_transaction(
   convert_expression_to_code(front_block);
   convert_expression_to_code(back_block);
   return false;
+}
+
+// _ESBMC_is_contract_at(_addr, _ESBMC_Object_x.$address, "x")
+exprt solidity_convertert::get_dispatch_guard(
+  const exprt &addr,
+  const std::string &cname,
+  const exprt &static_ins)
+{
+  exprt cname_expr;
+  get_cname_expr(cname, cname_expr);
+  side_effect_expr_function_callt guard;
+  get_library_function_call_no_args(
+    "_ESBMC_is_contract_at",
+    "c:@F@_ESBMC_is_contract_at",
+    bool_t,
+    locationt(),
+    guard);
+  guard.arguments().push_back(addr);
+  guard.arguments().push_back(member_exprt(static_ins, "$address", addr_t));
+  guard.arguments().push_back(cname_expr);
+  return guard;
 }
 
 // `call(address _addr, uint _val)`
@@ -2708,10 +2779,10 @@ bool solidity_convertert::get_call_value_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Here, we only consider if there is receive and fallback function
     // as the call with signature should be directly modelled.
@@ -2732,14 +2803,10 @@ bool solidity_convertert::get_call_value_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addrp_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -2937,10 +3004,10 @@ bool solidity_convertert::get_transfer_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Check if this contract has a payable receive or fallback function.
     // Balance updates always happen; the receive/fallback call is optional.
@@ -2957,14 +3024,10 @@ bool solidity_convertert::get_transfer_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addrp_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -3183,10 +3246,10 @@ bool solidity_convertert::get_send_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
     // Check if this contract has a payable receive or fallback function.
     // Balance updates always happen; the receive/fallback call is optional.
@@ -3203,14 +3266,10 @@ bool solidity_convertert::get_send_definition(
 
     code_blockt then;
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     // msg_value = _val;
     exprt assign_val = side_effect_exprt("assign", val_expr.type());
@@ -3385,9 +3444,9 @@ bool solidity_convertert::get_staticcall_definition(
   old_sender_decl.operands().push_back(msg_sender);
   func_body.move_to_operands(old_sender_decl);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))
@@ -3459,11 +3518,8 @@ bool solidity_convertert::get_staticcall_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    // _addr holds a contract of type str
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);
@@ -3530,9 +3586,9 @@ bool solidity_convertert::get_delegatecall_definition(
 
   exprt addr_expr = symbol_expr(addr_added_symbol);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     if (!has_callable_func(str))
@@ -3574,13 +3630,10 @@ bool solidity_convertert::get_delegatecall_definition(
     ret_true.return_value() = true_exprt();
     then.move_to_operands(ret_true);
 
-    // _addr == _ESBMC_Object_str.$address
+    // _addr holds a contract of type str
     exprt static_ins;
     get_static_contract_instance_ref(str, static_ins);
-    exprt mem_addr = member_exprt(static_ins, "$address", addr_t);
-    exprt _equal = exprt("=", bool_t);
-    _equal.operands().push_back(addr_expr);
-    _equal.operands().push_back(mem_addr);
+    exprt _equal = get_dispatch_guard(addr_expr, str, static_ins);
 
     codet if_expr("ifthenelse");
     if_expr.copy_to_operands(_equal, then);
@@ -3602,7 +3655,9 @@ std::string solidity_convertert::get_library_param_id(
   const std::string &param_name,
   int param_ast_id)
 {
-  return "sol:@C@" + lib_cname + "@F@" + func_name + "@" + param_name + "#" +
+  // a free function has no enclosing contract
+  const std::string scope = lib_cname.empty() ? "sol:" : "sol:@C@" + lib_cname;
+  return scope + "@F@" + func_name + "@" + param_name + "#" +
          std::to_string(param_ast_id);
 }
 
@@ -3635,87 +3690,114 @@ std::string solidity_convertert::find_contract_name_for_id(int func_id)
   return "";
 }
 
+// Whether `super.f(...)`, with f resolved to ref by solc, may call member.
+bool solidity_convertert::is_super_candidate(
+  const nlohmann::json &member,
+  const nlohmann::json &ref)
+{
+  return member["nodeType"] == "FunctionDefinition" &&
+         member["name"] == ref["name"] && member.contains("body") &&
+         member["visibility"] != "external" &&
+         is_same_virtual_function(member, ref);
+}
+
+// `super` is the next contract after the one the call is written in, in the
+// linearization of the contract being converted. solc's referencedDeclaration
+// is relative to the contract the call is written in, so it only gives the
+// name and the parameters.
+int solidity_convertert::resolve_super_function(
+  const nlohmann::json &member_access)
+{
+  const int ref_id = member_access["referencedDeclaration"].get<int>();
+  const int access_id = member_access["id"].get<int>();
+
+  // The members written in the contract itself, not those merged into it.
+  std::vector<std::vector<const nlohmann::json *>> linearized_members;
+  const nlohmann::json *ref = nullptr;
+  size_t next = 0;
+  for (int contract_id : linearizedBaseList[current_baseContractName])
+  {
+    auto &members = linearized_members.emplace_back();
+    const nlohmann::json &contract =
+      find_node_by_id(src_ast_json["nodes"], contract_id);
+    for (const auto &member : contract["nodes"])
+    {
+      if (member.contains("is_inherited") || !member.contains("id"))
+        continue;
+      members.push_back(&member);
+      if (member["id"] == ref_id)
+        ref = &member;
+      if (!find_node_by_id(member, access_id).empty())
+        next = linearized_members.size();
+    }
+  }
+  if (!ref || next == 0)
+    return -1;
+
+  for (; next < linearized_members.size(); ++next)
+    for (const nlohmann::json *member : linearized_members[next])
+      if (is_super_candidate(*member, *ref))
+        return (*member)["id"].get<int>();
+  return -1;
+}
+
+// The copy of the function a super.method access refers to that
+// merge_inheritance_ast put into the contract being converted.
+const nlohmann::json &
+solidity_convertert::find_super_function(const nlohmann::json &member_access)
+{
+  const int func_id = resolve_super_function(member_access);
+  for (const auto &contract : src_ast_json["nodes"])
+  {
+    if (
+      contract["nodeType"] != "ContractDefinition" ||
+      contract["name"] != current_baseContractName)
+      continue;
+
+    for (const char *members : {"nodes", "superFunctions"})
+      if (contract.contains(members))
+        for (const auto &func : contract[members])
+          if (func.contains("id") && func["id"] == func_id)
+            return func;
+  }
+
+  log_error(
+    "super call: cannot find the base function {} for contract {}",
+    member_access["memberName"].get<std::string>(),
+    current_baseContractName);
+  return empty_json;
+}
+
 // Handle a super.method() call.
-// The Solidity compiler has already resolved which base function to call via
-// C3 linearization; member_access["referencedDeclaration"] is that function's
-// id. We bypass the override map and call the base function directly on 'this'.
 bool solidity_convertert::get_super_function_call(
   const nlohmann::json &member_access,
   const nlohmann::json &call_expr,
   exprt &new_expr)
 {
-  assert(member_access.contains("referencedDeclaration"));
-  int func_id = member_access["referencedDeclaration"].get<int>();
-
-  log_debug("solidity", "\t@@@ super call: resolving func_id={}", func_id);
-
-  // Strategy: prefer the merged copy of the base function that was folded into
-  // the derived contract (it carries the correct Derived* this type), unless
-  // the override map redirected the lookup to a different function (meaning the
-  // derived contract overrides this function).  In the override case we fall
-  // back to the original definition in the base contract and insert a typecast.
+  const nlohmann::json &func = find_super_function(member_access);
+  if (func.empty())
+    return true;
+  superCalls.emplace(current_baseContractName, func);
 
   side_effect_expr_function_callt call;
+  if (get_non_library_function_call(func, call_expr, call))
+    return true;
+  new_expr = std::move(call);
+  return false;
+}
 
-  // 1. Direct lookup in the current (derived) contract scope.
-  const nlohmann::json &direct = find_decl_ref(func_id);
-  if (
-    !direct.empty() && direct.contains("id") &&
-    direct["id"].get<int>() == func_id)
+// Convert the functions that `super` calls refer to, unless the contract's own
+// members already included them. A converted body may itself contain further
+// `super` calls.
+bool solidity_convertert::convert_super_functions()
+{
+  while (!superCalls.empty())
   {
-    // Found the exact node (merged copy inside the derived contract).
-    // Its 'this' parameter already matches the derived contract type — no cast.
-    if (get_non_library_function_call(direct, call_expr, call))
+    auto [cname, func] = superCalls.front();
+    superCalls.pop();
+    ScopeGuard<std::string> guard(current_baseContractName, cname);
+    if (get_function_definition(func))
       return true;
   }
-  else
-  {
-    // Either not found or override map redirected to a different function.
-    // Locate the original definition in the base contract and call it with a
-    // typecast on the 'this' argument.
-    std::string base_cname = find_contract_name_for_id(func_id);
-    if (base_cname.empty())
-    {
-      log_error(
-        "super call: cannot find original contract for function id {}",
-        func_id);
-      return true;
-    }
-    log_debug(
-      "solidity",
-      "\t@@@ super call: override case, func_id={} in contract {}",
-      func_id,
-      base_cname);
-
-    const nlohmann::json *decl_ptr;
-    {
-      ScopeGuard<std::string> guard(current_baseContractName, base_cname);
-      decl_ptr = &find_decl_ref(func_id);
-    }
-    if (decl_ptr->empty())
-    {
-      log_error(
-        "super call: cannot find function decl for id {} in contract {}",
-        func_id,
-        base_cname);
-      return true;
-    }
-
-    if (get_non_library_function_call(*decl_ptr, call_expr, call))
-      return true;
-
-    // The base function's formal 'this' expects base_cname* but the current
-    // function's this is Derived*.  Insert an explicit typecast so the
-    // intent is clear (ESBMC would insert an implicit one regardless).
-    if (!call.arguments().empty())
-    {
-      typet base_ptr_t = gen_pointer_type(symbol_typet(prefix + base_cname));
-      exprt &this_arg = call.arguments().at(0);
-      if (this_arg.type() != base_ptr_t)
-        this_arg = typecast_exprt(this_arg, base_ptr_t);
-    }
-  }
-
-  new_expr = call;
   return false;
 }

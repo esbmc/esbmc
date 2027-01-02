@@ -60,6 +60,11 @@ bool clang_cpp_convertert::get_struct_class_virtual_methods(
     if (get_decl(*md, comp))
       return true;
 
+    // The method led to a class derived from this one, whose conversion
+    // completed this class. Its virtual table must not get the entries twice.
+    if (is_complete_class(type))
+      return false;
+
     // additional annotations for virtual/overriding methods
     if (annotate_virtual_overriding_methods(*md, comp))
       return true;
@@ -149,7 +154,8 @@ bool clang_cpp_convertert::annotate_virtual_overriding_methods(
 {
   const clang::CXXMethodDecl *ultimate_overridden_method =
     get_ultimate_overridden_method(&md);
-  std::string overridden_method_id, overridden_method_name;
+  std::string overridden_method_id;
+  std::string overridden_method_name;
   get_decl_name(
     *ultimate_overridden_method, overridden_method_name, overridden_method_id);
   std::string virtual_name = overridden_method_id;
@@ -161,6 +167,12 @@ bool clang_cpp_convertert::annotate_virtual_overriding_methods(
     comp.set("is_pure_virtual", true);
 
   return false;
+}
+
+bool clang_cpp_convertert::is_complete_class(const struct_typet &type) const
+{
+  const symbolt *s = context.find_symbol(tag_prefix + type.tag().as_string());
+  return s && !s->get_type().incomplete();
 }
 
 symbolt *clang_cpp_convertert::check_vtable_type_symbol_existence(
@@ -199,7 +211,8 @@ std::string clang_cpp_convertert::rtti_type_name(const clang::CXXRecordDecl &rd)
   // would share a type_info; its record id tells them apart.
   if (rd.getParentFunctionOrMethod())
   {
-    std::string tag_name, tag_id;
+    std::string tag_name;
+    std::string tag_id;
     get_decl_name(rd, tag_name, tag_id);
     name += "@" + tag_id;
   }
@@ -337,7 +350,7 @@ void clang_cpp_convertert::add_vtable_type_entry(
     std::vector<irep_idt> base_names = vt.member_base_names;
 
     members.push_back(pointer_type2tc(migrate_type(comp.type())));
-    names.push_back(vt_name.as_string() + "::" + comp.name().as_string());
+    names.emplace_back(vt_name.as_string() + "::" + comp.name().as_string());
     pretty_names.push_back(entry_pretty_name);
     base_names.push_back(comp.base_name());
 
@@ -387,7 +400,8 @@ void clang_cpp_convertert::add_thunk_method(
    * derived class' type
    */
 
-  std::string base_class_id, base_class_name;
+  std::string base_class_id;
+  std::string base_class_name;
   get_decl_name(*md.getParent(), base_class_name, base_class_id);
 
   // Create the thunk method symbol
@@ -412,7 +426,7 @@ void clang_cpp_convertert::add_thunk_method(
     typet base_return;
     if (get_type(md.getReturnType(), base_return))
       abort();
-    to_code_type(t).return_type() = base_return;
+    to_code_type(t).return_type() = std::move(base_return);
     // A code type carries its arguments' base names across the seam, which
     // add_thunk_method_arguments reads back (frontends-to-irep2.md §44).
     thunk_func_symb.set_type(migrate_type(t));
@@ -436,7 +450,8 @@ void clang_cpp_convertert::add_thunk_method(
   // and keys `component` by the derived method itself. Recover the correct key
   // per overridden base here so each base's slot is actually overridden
   // (#6198).
-  std::string base_virtual_name, base_virtual_id;
+  std::string base_virtual_name;
+  std::string base_virtual_id;
   get_decl_name(
     *get_ultimate_overridden_method(&md), base_virtual_name, base_virtual_id);
 
@@ -630,14 +645,14 @@ void clang_cpp_convertert::add_thunk_method_body_return(
     result_symb.mode = mode;
     result_symb.location = thunk_func_symb.location;
     result_symb.lvalue = true;
-    result_symb.set_type(expr_call.type());
+    result_symb.set_type(migrate_type(expr_call.type()));
     const exprt result =
       symbol_expr(*context.move_symbol_to_context(result_symb));
 
     block.copy_to_operands(code_declt(result), code_assignt(result, expr_call));
     exprt as_base = result;
     as_base.set("#derived_to_base", thunk_ret.subtype().identifier());
-    code_return.return_value() = as_base;
+    code_return.return_value() = std::move(as_base);
   }
   block.copy_to_operands(code_return);
 
@@ -729,7 +744,7 @@ void clang_cpp_convertert::build_vtable_map(
       continue;
 
     const code_typet &code_type = to_code_type(method.type());
-    assert(code_type.arguments().size() >= 1); // because of `this` param
+    assert(!code_type.arguments().empty()); // because of `this` param
 
     const pointer_typet &pointer_type =
       static_cast<const pointer_typet &>(code_type.arguments()[0].type());
@@ -782,7 +797,8 @@ void clang_cpp_convertert::add_vtable_variable_symbols(
     assert(vt_symb_type);
 
     // This is the class we are currently dealing with
-    std::string class_id, class_name;
+    std::string class_id;
+    std::string class_name;
     get_decl_name(cxxrd, class_name, class_id);
 
     symbolt vt_symb_var;
@@ -873,11 +889,12 @@ void clang_cpp_convertert::get_overriden_methods(
       get_overriden_methods(*md_overriden, map);
 
     // get the id for this overriden method
-    std::string method_id, method_name;
+    std::string method_id;
+    std::string method_name;
     get_decl_name(*md_overriden, method_name, method_id);
 
     // avoid adding the same overriden method, e.g. in case of diamond problem
-    if (map.find(method_id) != map.end())
+    if (map.contains(method_id))
       continue;
 
     auto status = map.insert({method_id, *md_overriden});
@@ -912,7 +929,8 @@ void clang_cpp_convertert::pre_register_inherited_vtables(
         const auto *base = spec.getType()->getAsCXXRecordDecl();
         if (!base)
           continue;
-        std::string base_id, base_name;
+        std::string base_id;
+        std::string base_name;
         get_decl_name(*base, base_name, base_id);
         if (ns.lookup(vtable_type_prefix + base_id))
           vtable_classes_per_vptr_[base_id].insert(&cxxrd);
@@ -981,7 +999,7 @@ bool clang_cpp_convertert::build_dynamic_cast(
   if (get_type(cast.getType(), target_type))
     return true;
 
-  auto fallback = [&]() {
+  auto fallback = [&] {
     gen_typecast(ns, sub, target_type);
     new_expr = sub;
     return false;
@@ -1050,7 +1068,8 @@ bool clang_cpp_convertert::build_dynamic_cast(
   std::string vptr_class_id;
   for (const clang::CXXRecordDecl *cur = S; cur != nullptr;)
   {
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(*cur, name, id);
     if (ns.lookup(vtable_type_prefix + id))
     {
@@ -1103,7 +1122,8 @@ bool clang_cpp_convertert::build_dynamic_cast(
       if (!to_void && !is_dynamic_cast_target(*D, *S, *T))
         continue;
 
-      std::string D_id, D_name;
+      std::string D_id;
+      std::string D_name;
       get_decl_name(*D, D_name, D_id);
       const std::string vt_var_id =
         vtable_type_prefix + vptr_class_id + "@" + D_id;
@@ -1123,12 +1143,13 @@ bool clang_cpp_convertert::build_dynamic_cast(
       exprt result = to_derived;
       if (!to_void)
       {
-        std::string T_id, T_name;
+        std::string T_id;
+        std::string T_name;
         get_decl_name(*T, T_name, T_id);
         result.set("#derived_to_base", T_id);
       }
       gen_typecast(ns, result, result_ptr_type);
-      arms.push_back({vt_addr, result});
+      arms.emplace_back(vt_addr, result);
     }
   }
 
@@ -1154,7 +1175,7 @@ bool clang_cpp_convertert::build_dynamic_cast(
 
   // OR-chain: vptr == arm0 || vptr == arm1 || ... — used by the reference
   // form. Precondition: arms not empty.
-  auto vptr_match_any = [&]() -> exprt {
+  auto vptr_match_any = [&] -> exprt {
     exprt match = equality_exprt(vptr_read, arms.front().first);
     for (size_t i = 1; i < arms.size(); ++i)
       match = or_exprt(match, equality_exprt(vptr_read, arms[i].first));
@@ -1182,11 +1203,11 @@ bool clang_cpp_convertert::build_dynamic_cast(
     symbol_exprt throw_func("c:@F@__ESBMC_throw_bad_cast", throw_func_type);
 
     code_function_callt throw_call;
-    throw_call.function() = throw_func;
+    throw_call.function() = std::move(throw_func);
 
     code_ifthenelset if_throw;
     if_throw.cond() = not_exprt(match);
-    if_throw.then_case() = throw_call;
+    if_throw.then_case() = std::move(throw_call);
 
     code_blockt block;
     block.copy_to_operands(if_throw);
@@ -1194,7 +1215,7 @@ bool clang_cpp_convertert::build_dynamic_cast(
 
     side_effect_exprt stmt_expr("statement_expression", ref_type);
     stmt_expr.copy_to_operands(block);
-    new_expr = stmt_expr;
+    new_expr = std::move(stmt_expr);
     return false;
   }
 

@@ -1,4 +1,4 @@
-/* #7900 §7 question 2: x > 0 is inductive on its own, y != ... is not. */
+/* y != 3 is not 1-inductive, but y repeats every two iterations (#11191). */
 #include <assert.h>
 int nondet_int(void);
 int main(void)

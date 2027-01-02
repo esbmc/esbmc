@@ -33,20 +33,6 @@ public:
     return new ld_languaget;
   }
 
-  bool from_expr(
-    const exprt &expr,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  bool from_type(
-    const typet &type,
-    std::string &code,
-    const namespacet &ns,
-    unsigned flags) override;
-
-  unsigned default_flags(presentationt target) const override;
-
   // Set the path to the YAML property file (used by ld-verify CLI).
   void set_props_path(const std::string &path)
   {

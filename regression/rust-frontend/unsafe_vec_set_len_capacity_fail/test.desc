@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  .*set_len::precondition_check$
+^VERIFICATION FAILED$

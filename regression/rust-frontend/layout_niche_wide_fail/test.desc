@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: d\[0\].is_none\(\) && d\[1\].unwrap\(\).get\(\) == a\[1\]
+^VERIFICATION FAILED$

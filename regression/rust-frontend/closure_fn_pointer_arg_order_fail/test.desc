@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 3 function rust::main$
+^\s+assertion failed: sub\(3, 1\) == 1$
+^VERIFICATION FAILED$

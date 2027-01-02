@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --check-vacuity --interval-symex-assert
+^\s+UNKNOWN\s+\[main\.assertion\.1\]\s+line\s+6\s+marker \(vacuous discharge: path assumptions are unsatisfiable;
+^VERIFICATION UNKNOWN$

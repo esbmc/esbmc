@@ -1,0 +1,3 @@
+regression/esbmc-cpp/cpp/dangling_temporary_ref
+regression/esbmc-cpp/cpp/dangling_temporary_ref_extended
+regression/esbmc-cpp23/cpp/range_for_temporary_extension

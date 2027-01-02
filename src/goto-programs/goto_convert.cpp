@@ -2,13 +2,18 @@
 #include <cassert>
 #include <map>
 #include <goto-programs/destructor.h>
+#include <goto-programs/exception_globals.h>
+#include <goto-programs/rw_set.h>
 #include <goto-programs/goto_convert_class.h>
+#include <goto-programs/lower_longjmp.h>
 #include <goto-programs/remove_no_op.h>
 #include <util/arith/arith_tools.h>
+#include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/message/format.h>
 #include <util/base/prefix.h>
@@ -18,9 +23,9 @@
 
 void goto_convertt::finish_gotos(goto_programt &dest)
 {
-  for (auto it : targets.gotos)
+  for (const auto &it : targets.gotos)
   {
-    goto_programt::instructiont &i = *(it.first);
+    goto_programt::instructiont &i = *it.first;
 
     if (is_code_goto2t(i.code))
     {
@@ -74,6 +79,9 @@ void goto_convertt::declare_skipped_locals(
     {
       code_declt decl(stack[k].op0());
       decl.location() = location;
+      // mark_decl_as_non_det must give it a nondet value even when the
+      // symbol has an initializer: the jump bypasses that initializer.
+      decl.location().set("#skipped_init", true);
       copy(decl, DECL, dest);
     }
 }
@@ -180,7 +188,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
   const irep_idt &label = code.get_label();
   goto_programt tmp;
 
-  convert(to_code(code.op0()), tmp);
+  convert_full_expression(to_code(code.op0()), tmp);
 
   // magic ERROR label?
 
@@ -188,7 +196,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
 
   goto_programt::targett target;
 
-  if (error_label != "" && label == error_label)
+  if (!error_label.empty() && label == error_label)
   {
     goto_programt::targett t = dest.add_instruction(ASSERT);
     t->guard = gen_false_expr();
@@ -222,7 +230,7 @@ void goto_convertt::convert_switch_case(
 
   const destructor_stackt stack = targets.destructor_stack;
   goto_programt tmp;
-  convert(code.code(), tmp);
+  convert_full_expression(code.code(), tmp);
 
   goto_programt::targett target = tmp.insert(tmp.instructions.begin());
   target->make_skip();
@@ -240,7 +248,7 @@ void goto_convertt::convert_switch_case(
     cases_mapt::iterator cases_entry = targets.cases_map.find(target);
     if (cases_entry == targets.cases_map.end())
     {
-      targets.cases.push_back(std::make_pair(target, caset()));
+      targets.cases.emplace_back(target, caset());
       cases_entry =
         targets.cases_map.insert(std::make_pair(target, --targets.cases.end()))
           .first;
@@ -347,6 +355,12 @@ static irep_idt destructor_entry_symbol(const codet &entry)
   return irep_idt();
 }
 
+bool goto_convertt::runs_at_exit(const codet &entry)
+{
+  return is_destructor_entry(entry) ||
+         exception_globals::is_caught_marker(destructor_entry_symbol(entry));
+}
+
 /// The symbols \p e reads as whole objects: a member, an element or an address
 /// of one copies a part or none of it, so its temporary is still destroyed.
 static void collect_whole_reads(const expr2tc &e, std::set<irep_idt> &sources)
@@ -360,16 +374,6 @@ static void collect_whole_reads(const expr2tc &e, std::set<irep_idt> &sources)
   }
   e->foreach_operand(
     [&sources](const expr2tc &op) { collect_whole_reads(op, sources); });
-}
-
-static bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
-{
-  if (e.id() == "symbol" && ids.count(e.identifier()))
-    return true;
-  forall_operands (it, e)
-    if (mentions_symbol(*it, ids))
-      return true;
-  return false;
 }
 
 /// Whether \p e reads a local whose `dead` entry sits on \p stack above
@@ -406,18 +410,24 @@ value_sources(const exprt &value, const goto_programt &sideeffects)
       continue;
     const code_assign2t &assign = to_code_assign2t(it->code);
     const expr2tc &target = get_base_object(assign.target);
-    if (!is_symbol2t(target) || !sources.count(to_symbol2t(target).thename))
+    if (!is_symbol2t(target) || !sources.contains(to_symbol2t(target).thename))
       continue;
     collect_whole_reads(assign.source, sources);
   }
   return sources;
 }
 
-/// The object a constructor call builds: the symbol its `this` argument points
-/// to. Empty for any other call.
+/// The object a call creates: the temporary that takes the result, or the
+/// symbol the `this` argument of a constructor points to. Empty if none.
 static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
 {
   const code_function_call2t &call = to_code_function_call2t(code);
+  if (!is_nil_expr(call.ret) && is_symbol2t(call.ret))
+  {
+    const symbolt *result = ns.lookup(to_symbol2t(call.ret).thename);
+    if (result && has_prefix(result->name, "return_value$"))
+      return result->id;
+  }
   if (
     !is_symbol2t(call.function) || call.operands.empty() ||
     is_nil_expr(call.operands[0]) || !is_address_of2t(call.operands[0]))
@@ -425,20 +435,51 @@ static irep_idt constructed_symbol(const expr2tc &code, const namespacet &ns)
   const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
   const expr2tc &obj = to_address_of2t(call.operands[0]).ptr_obj;
   if (
-    !callee || !callee->get_type().is_code() ||
+    !callee || !is_code_type(migrate_symbol_type(*callee)) ||
     to_code_type(callee->get_type()).return_type().id() != "constructor" ||
     !is_symbol2t(obj))
     return irep_idt();
   return to_symbol2t(obj).thename;
 }
 
+/// An object passed by value belongs to the function that \p code calls. It
+/// destroys its parameter, which it may have moved out of, so the original
+/// must not be destroyed as well. A function without a body destroys nothing.
+void goto_convertt::transfer_arguments(const expr2tc &code)
+{
+  const code_function_call2t &call = to_code_function_call2t(code);
+  if (is_symbol2t(call.function))
+  {
+    const symbolt *callee = ns.lookup(to_symbol2t(call.function).thename);
+    if (!callee || callee->get_value().is_nil())
+      return;
+  }
+
+  // Leave out what an ellipsis takes, as that is no parameter.
+  std::size_t left = is_code_type(call.function->type)
+                       ? to_code_type(call.function->type).arguments.size()
+                       : 0;
+  for (const expr2tc &argument : call.operands)
+  {
+    if (left-- == 0)
+      return;
+    if (!is_nil_expr(argument) && is_symbol2t(argument))
+      for (codet &entry : targets.destructor_stack)
+        if (
+          is_destructor_entry(entry) &&
+          destructor_entry_symbol(entry) == to_symbol2t(argument).thename)
+          entry = code_skipt();
+  }
+}
+
 /// Attach to \p call the cleanup an exception leaving it runs: the automatic
 /// objects constructed since the nearest enclosing try, newest first
 /// ([except.ctor]/1), as convert_throw unwinds for a throw in this function.
-/// remove_exceptions emits it on the call's exceptional edge. The object a
-/// constructor call builds is left out: it was never constructed.
+/// remove_exceptions emits it on the call's exceptional edge. The object the
+/// call creates is left out: it was never constructed.
 void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
 {
+  transfer_arguments(call.code);
   const destructor_stackt &stack = targets.destructor_stack;
   const irep_idt constructed = constructed_symbol(call.code, ns);
   irept unwind;
@@ -449,9 +490,11 @@ void goto_convertt::record_exception_unwind(goto_programt::instructiont &call)
     if (!constructed.empty() && destructor_entry_symbol(entry) == constructed)
       continue;
     const irep_idt &statement = entry.get_statement();
+    if (statement == "skip")
+      continue;
     if (statement != "dead" && statement != "function_call")
       return;
-    has_destructor |= statement == "function_call";
+    has_destructor |= runs_at_exit(entry);
     unwind.get_sub().push_back(entry);
   }
   if (has_destructor)
@@ -497,31 +540,35 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
   // The thrown object itself must NOT be unwound: its lifetime is owned by the
   // exception machinery and it has to survive the throw. It is the
   // most-recently constructed full-expression temporary, so its destructor
-  // entries sit on top of the stack (above the enclosing try's locals). Detach
-  // them, run the (non-destructive) unwind of the try-block locals, then
-  // restore them so the normal fall-through cleanup after the throw is
-  // unchanged.
+  // entries sit above the enclosing try's locals. Detach them, run the
+  // (non-destructive) unwind of the try-block locals, then restore them so the
+  // normal fall-through cleanup after the throw is unchanged.
   destructor_stackt &stack = targets.destructor_stack;
   const irep_idt thrown_id =
     expr.operands().empty() || expr.op0().id() != "symbol"
       ? irep_idt()
       : expr.op0().identifier();
 
-  // One object contributes up to two adjacent top entries (a `dead` and a
-  // destructor call), both naming the thrown symbol; the loop drains them all.
-  destructor_stackt detached;
-  while (!thrown_id.empty() && stack.size() > targets.throw_stack_size &&
-         destructor_entry_symbol(stack.back()) == thrown_id)
-  {
-    detached.push_back(stack.back());
-    stack.pop_back();
-  }
+  // The entries of the temporaries in its initializer can sit between its own.
+  const destructor_stackt old_stack = stack;
+  if (
+    !thrown_id.empty() && stack.size() > targets.throw_stack_size &&
+    destructor_entry_symbol(stack.back()) == thrown_id)
+    stack.erase(
+      std::remove_if(
+        stack.begin() + targets.throw_stack_size,
+        stack.end(),
+        [&](const codet &entry) {
+          return destructor_entry_symbol(entry) == thrown_id;
+        }),
+      stack.end());
+  const bool owns_operand = stack.size() != old_stack.size();
 
   // The exception object is initialised from the operand before any local is
   // destroyed ([except.throw]p3), so `throw t.v` must not read t after ~T,
   // nor a Python `raise e` read `*e` after `DEAD e` (#9185).
   if (
-    detached.empty() && !expr.operands().empty() &&
+    !owns_operand && !expr.operands().empty() &&
     (std::any_of(
        stack.begin() + targets.throw_stack_size,
        stack.end(),
@@ -536,22 +583,62 @@ void goto_convertt::convert_throw(const exprt &expr_in, goto_programt &dest)
     expr.op0() = value;
   }
 
+  // A rethrow propagates the exception in flight, which remove_exceptions
+  // must not destroy at the DEADs unwound here.
+  locationt unwind_location = expr.location();
+  if (expr.operands().empty())
+    unwind_location.set("#rethrow", true);
   goto_programt unwind;
-  unwind_destructor_stack(expr.location(), targets.throw_stack_size, unwind);
+  unwind_destructor_stack(unwind_location, targets.throw_stack_size, unwind);
   for (auto &instruction : unwind.instructions)
     if (instruction.is_function_call())
       instruction.location.set("#during_unwind", true);
   dest.destructive_append(unwind);
 
-  for (auto it = detached.rbegin(); it != detached.rend(); ++it)
-    stack.push_back(*it);
+  stack = old_stack;
 
   // add the THROW instruction to 'dest'
   goto_programt::targett throw_instruction = dest.add_instruction();
 
   throw_instruction->make_throw();
   throw_instruction->location = expr.location();
+  // Only a detached operand ends its life at the throw, so the exception
+  // object, a bitwise copy of it, is the one to destroy after the handler.
+  throw_instruction->location.set("#owns_operand", owns_operand);
   migrate_expr(expr, throw_instruction->code);
+}
+
+void goto_convertt::convert_cpp_handler(
+  const codet &block,
+  const irep_idt &exception_id,
+  goto_programt &dest)
+{
+  // This local spans the handler: remove_exceptions binds it to the exception
+  // object and, at its DEADs, destroys the object once no handler is active
+  // for it ([except.throw]/4).
+  const symbolt &caught = tmp_symbol.new_symbol(
+    context,
+    pointer_typet(empty_typet()),
+    exception_globals::caught_marker_prefix);
+  targets.destructor_stack.push_back(
+    code_deadt(symbol_exprt(caught.id, caught.get_type())));
+
+  convert(block, dest);
+
+  // Right after the parameter's DECL; first in a catch-all, which has none.
+  auto decl_pos = dest.instructions.begin();
+  if (exception_id != "ellipsis")
+    ++decl_pos;
+  goto_programt::targett decl = dest.insert(decl_pos);
+  decl->make_decl();
+  decl->code = code_decl2tc(migrate_type(caught.get_type()), caught.id);
+  decl->location = block.location();
+
+  unwind_destructor_stack(
+    static_cast<const locationt &>(block.end_location()),
+    targets.destructor_stack.size() - 1,
+    dest);
+  targets.destructor_stack.pop_back();
 }
 
 void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
@@ -602,12 +689,34 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
     // grab the ID and add to CATCH instruction
     exception_list.push_back(block.get("exception_id"));
 
-    convert(block, tmp);
+    if (config.language.lid == language_idt::CPP)
+      convert_cpp_handler(block, exception_list.back(), tmp);
+    else
+      convert(block, tmp);
+
     catch_push_instruction->targets.push_back(tmp.instructions.begin());
     dest.destructive_append(tmp);
 
     // add a goto to the end of the 'catch' block
     dest.add_instruction()->make_goto(end_target);
+  }
+
+  // An exception no handler takes leaves the try, and the objects between the
+  // enclosing try and this one are not on the throw's unwind
+  // ([except.ctor]/1). Destroy them and rethrow.
+  const destructor_stackt &stack = targets.destructor_stack;
+  if (
+    std::none_of(
+      exception_list.begin(),
+      exception_list.end(),
+      [](const irep_idt &id) { return id == "ellipsis"; }) &&
+    std::any_of(
+      stack.begin() + old_throw_stack_size, stack.end(), runs_at_exit))
+  {
+    exception_list.emplace_back("ellipsis");
+    convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
+    catch_push_instruction->targets.push_back(tmp.instructions.begin());
+    dest.destructive_append(tmp);
   }
 
   // add end-target
@@ -623,6 +732,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // this saves the size of the destructor stack
   destructor_stackt old_stack = targets.destructor_stack;
+  const size_t before = dest.instructions.size();
 
   // Convert each expression
   for (auto const &it : code.operands())
@@ -634,11 +744,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
       abort();
     }
 
-    const codet &code_it = to_code(it);
-    if (code_it.get_statement() == "expression")
-      convert_full_expression(code_it, dest);
-    else
-      convert(code_it, dest);
+    convert_full_expression(to_code(it), dest);
   }
 
   // see if we need to do any destructors -- may have been processed
@@ -654,6 +760,7 @@ void goto_convertt::convert_block(const codet &code, goto_programt &dest)
 
   // remove those destructors
   targets.destructor_stack = old_stack;
+  mark_longjmp_block(context, dest, before, ++block_count);
 }
 
 void goto_convertt::convert_controlled(const codet &code, goto_programt &dest)
@@ -746,13 +853,14 @@ void goto_convertt::convert_full_expression(
 {
   const std::size_t stack_size = targets.destructor_stack.size();
   convert(code, dest);
-  destroy_full_expression_temporaries(stack_size, code.location(), dest);
+  if (code.get_statement() == "expression")
+    destroy_full_expression_temporaries(stack_size, code.location(), dest);
 }
 
 bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
 {
   // Remove side effect
-  if (has_sideeffect(size))
+  if (has_side_effect(size))
   {
     goto_programt sideeffects;
     remove_sideeffects(size, sideeffects);
@@ -771,7 +879,7 @@ bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
   // We have to replace the symbol by a temporary, because it might
   // change its value in the future
   // Don't create a symbol for temporary symbols
-  if (size.identifier().as_string().find("__ESBMC_tmp_") == std::string::npos)
+  if (!size.identifier().as_string().contains("__ESBMC_tmp_"))
   {
     // Old size symbol
     exprt old_size = size;
@@ -815,6 +923,35 @@ bool goto_convertt::rewrite_vla_decl(typet &var_type, goto_programt &dest)
 
   // Now rewrite the size expression
   return res;
+}
+
+void goto_convertt::check_vla_pointee_bounds(
+  const typet &ptr_type,
+  const locationt &loc,
+  goto_programt &dest)
+{
+  if (!ptr_type.is_pointer() || options.get_bool_option("no-vla-size-check"))
+    return;
+
+  const typet *t = &ptr_type;
+  while (t->is_pointer())
+    t = &t->subtype();
+
+  // C11 6.7.6.2p5: a VLA bound must evaluate to a value greater than zero
+  while (t->is_array())
+  {
+    const exprt &size = to_array_type(*t).size();
+    if (size.is_symbol())
+    {
+      expr2tc dim;
+      migrate_expr(size, dim);
+      goto_programt::targett tgt = dest.add_instruction(ASSERT);
+      tgt->guard = greaterthan2tc(dim, gen_zero(dim->type));
+      tgt->location = loc;
+      tgt->location.comment("VLA array dimension must be greater than zero");
+    }
+    t = &t->subtype();
+  }
 }
 
 void goto_convertt::generate_dynamic_size_vla(
@@ -927,26 +1064,6 @@ void goto_convertt::generate_dynamic_size_vla(
   goto_programt::targett t_s_s = dest.add_instruction(ASSIGN);
   t_s_s->code = code_assign2tc(dynamic_size, mult2);
   t_s_s->location = loc;
-}
-
-static const exprt *find_constructor_call(const exprt &e)
-{
-  if (
-    e.id() == "sideeffect" && e.statement() == "function_call" &&
-    e.get_bool("constructor"))
-    return &e;
-
-  if (e.id() == "sideeffect" && e.statement() == "temporary_object")
-    if (
-      const exprt *c =
-        find_constructor_call(static_cast<const exprt &>(e.initializer())))
-      return c;
-
-  forall_operands (it, e)
-    if (const exprt *c = find_constructor_call(*it))
-      return c;
-
-  return nullptr;
 }
 
 /// The frontend gives an array of a class one constructor call; every element
@@ -1077,7 +1194,7 @@ void goto_convertt::remove_initializer_sideeffects(
   exprt &initializer,
   goto_programt &dest)
 {
-  if (!has_sideeffect(initializer))
+  if (!has_side_effect(initializer))
     return;
 
   const typet &type = ns.follow(initializer.type());
@@ -1219,23 +1336,51 @@ void goto_convertt::convert_decl_initializer(
       new_code.location(),
       dest);
   else
-    destroy_comma_operand_temporaries(stack_size, new_code.location(), dest);
+    destroy_unextended_temporaries(stack_size, new_code.location(), dest);
 }
 
 /// A reference declaration keeps its initializer's temporaries to the end of
-/// the scope, but those of a discarded comma operand still die with it.
-void goto_convertt::destroy_comma_operand_temporaries(
+/// the scope, but those of a discarded comma operand still die with it, and
+/// so do those created for a call: the reference binds to the call's result,
+/// and a temporary bound to a reference parameter dies with the
+/// full-expression ([class.temporary]/6). These end here even without a
+/// destructor, so a read through a reference into one finds it dead. A C++23
+/// range-for's range declaration extends them all, as the frontend marks.
+void goto_convertt::destroy_unextended_temporaries(
   std::size_t stack_size,
   const locationt &location,
   goto_programt &dest)
 {
   auto &stack = targets.destructor_stack;
+  const bool extends_all = location.get_bool("#extends_all_temporaries");
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
-      return comma_operand_temporaries.count(destructor_entry_symbol(entry)) ==
-             0;
+      const irep_idt id = destructor_entry_symbol(entry);
+      return !comma_operand_temporaries.contains(id) &&
+             (extends_all || !call_temporaries.contains(id));
     });
-  destroy_full_expression_temporaries(kept - stack.begin(), location, dest);
+  const bool ends_call_temporary =
+    std::any_of(kept, stack.end(), [&](const codet &entry) {
+      return call_temporaries.contains(destructor_entry_symbol(entry));
+    });
+  const std::size_t size = kept - stack.begin();
+  if (
+    !destroy_full_expression_temporaries(size, location, dest) &&
+    ends_call_temporary)
+  {
+    unwind_destructor_stack(location, size, dest);
+    stack.resize(size);
+  }
+}
+
+/// Record the temporaries pushed since the stack held \p stack_size entries
+/// as created for a function call.
+void goto_convertt::note_call_temporaries(std::size_t stack_size)
+{
+  const auto &stack = targets.destructor_stack;
+  for (std::size_t i = stack_size; i < stack.size(); ++i)
+    if (const irep_idt id = destructor_entry_symbol(stack[i]); !id.empty())
+      call_temporaries.insert(id);
 }
 
 /// The temporaries a braced aggregate initialiser binds to reference members,
@@ -1269,9 +1414,22 @@ std::size_t goto_convertt::keep_reference_member_temporaries(
   auto &stack = targets.destructor_stack;
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
-      return temporaries.count(destructor_entry_symbol(entry)) != 0;
+      return temporaries.contains(destructor_entry_symbol(entry));
     });
   return kept - stack.begin();
+}
+
+void goto_convertt::end_lifetime_with_scope(
+  const symbol_exprt &symbol,
+  const locationt &decl_location)
+{
+  if (!decl_location.get_bool("#unscoped"))
+    targets.destructor_stack.push_back(code_deadt(symbol));
+
+  if (
+    const symbolt *cleanup =
+      context.find_symbol(id2string(symbol.get_identifier()) + "$cleanup"))
+    targets.destructor_stack.push_back(to_code(cleanup->get_value()));
 }
 
 void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
@@ -1299,7 +1457,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
 
   // A static variable will be declared in the global scope and
   // a code type means a function declaration, we ignore both
-  if (s->static_lifetime || s->get_type().is_code())
+  if (s->static_lifetime || is_code_type(migrate_symbol_type(*s)))
   {
     if (new_code.operands().size() == 2)
       if (
@@ -1337,6 +1495,8 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
     generate_dynamic_size_vla(
       var, new_code.location(), dest, s->mode == "Python");
 
+  check_vla_pointee_bounds(var.type(), new_code.location(), dest);
+
   if (!initializer.is_nil())
     convert_decl_initializer(var, initializer, new_code, *s, dest);
 
@@ -1345,10 +1505,7 @@ void goto_convertt::convert_decl(const codet &code, goto_programt &dest)
   // top of the destructor stack
   const symbol_exprt symbol_expr(s->id, s->get_type());
 
-  {
-    code_deadt code_dead(symbol_expr);
-    targets.destructor_stack.push_back(code_dead);
-  }
+  end_lifetime_with_scope(symbol_expr, new_code.location());
 
   // do destructor
   //
@@ -1432,6 +1589,13 @@ bool goto_convertt::is_atomic_symbol(const exprt &expr, const namespacet &ns)
   return sym && sym->get_type().get_bool("#atomic");
 }
 
+bool goto_convertt::is_atomic_lvalue(const exprt &expr, const namespacet &ns)
+{
+  expr2tc lvalue;
+  migrate_expr(expr, lvalue);
+  return accesses_atomic_object(lvalue, ns);
+}
+
 /// Returns true if @p expr contains a direct read of any C11 _Atomic variable
 /// (stops early at the first match; does not recurse into address_of).
 bool goto_convertt::has_atomic_read(const exprt &expr, const namespacet &ns)
@@ -1444,6 +1608,26 @@ bool goto_convertt::has_atomic_read(const exprt &expr, const namespacet &ns)
     if (has_atomic_read(*it, ns))
       return true;
   return false;
+}
+
+bool goto_convertt::is_atomic_symbol(const expr2tc &expr, const namespacet &ns)
+{
+  if (!is_symbol2t(expr))
+    return false;
+  const symbolt *sym = ns.lookup(to_symbol2t(expr).thename);
+  return sym && sym->get_type().get_bool("#atomic");
+}
+
+bool goto_convertt::has_atomic_read(const expr2tc &expr, const namespacet &ns)
+{
+  if (is_nil_expr(expr) || is_address_of2t(expr))
+    return false;
+  if (is_atomic_symbol(expr, ns))
+    return true;
+  bool found = false;
+  expr->foreach_operand(
+    [&](const expr2tc &op) { found = found || has_atomic_read(op, ns); });
+  return found;
 }
 
 /// Walks @p expr depth-first and inserts into @p out one entry per distinct
@@ -1542,7 +1726,8 @@ void goto_convertt::convert_assign(
     abort();
   }
 
-  exprt lhs = code.lhs(), rhs = code.rhs();
+  exprt lhs = code.lhs();
+  exprt rhs = code.rhs();
 
   remove_sideeffects(lhs, dest);
 
@@ -1582,7 +1767,11 @@ void goto_convertt::convert_assign(
   else
   {
     if (lhs.get_bool("#member_init"))
+    {
+      if (construct_in_place(lhs, rhs, dest))
+        return;
       remove_initializer_sideeffects(lhs, rhs, dest);
+    }
     else
       remove_sideeffects(rhs, dest);
 
@@ -1605,8 +1794,8 @@ void goto_convertt::convert_assign(
     }
 
     code_assignt new_assign(code);
-    new_assign.lhs() = lhs;
-    new_assign.rhs() = rhs;
+    new_assign.lhs() = std::move(lhs);
+    new_assign.rhs() = std::move(rhs);
     copy(new_assign, ASSIGN, dest);
   }
 }
@@ -1696,7 +1885,7 @@ void goto_convertt::convert_cpp_delete(const codet &code, goto_programt &dest)
       loop.cond() =
         binary_relation_exprt(index, "notequal", from_integer(0, size_type()));
       loop.iter() = code_assignt(index, prev);
-      loop.body() = tmp_code;
+      loop.body() = std::move(tmp_code);
       loop.location() = code.location();
 
       // C++ [expr.delete]/7: deleting a null pointer invokes no destructor.
@@ -2018,13 +2207,15 @@ void goto_convertt::convert_while(const codet &code, goto_programt &dest)
 
   goto_programt tmp_branch;
   const std::size_t stack_size = targets.destructor_stack.size();
-  generate_conditional_branch(gen_not(*cond), z, location, tmp_branch);
+  generate_conditional_branch(boolean_negate(*cond), z, location, tmp_branch);
 
   kill_condition_temporaries(stack_size, location, tmp_branch, tmp_z);
 
   // do the v label
   goto_programt::targett v = tmp_branch.instructions.begin();
+  const bool operand = v->location.is_short_circuit_operand();
   v->location = code.location();
+  v->location.set_short_circuit_operand(operand);
 
   // do the y label
   goto_programt tmp_y;
@@ -2111,7 +2302,7 @@ void goto_convertt::convert_dowhile(const codet &code, goto_programt &dest)
   // y: if(c) goto w;
   y->make_goto(w);
   migrate_expr(cond, y->guard);
-  y->location = condition_location;
+  y->location = std::move(condition_location);
 
   // Propagate pragma unroll count
   if (!code.get("#pragma_unroll").empty())
@@ -2159,7 +2350,7 @@ void goto_convertt::case_guard(
     dest.move_to_operands(eq_expr);
   }
 
-  assert(dest.operands().size() != 0);
+  assert(!dest.operands().empty());
 
   if (dest.operands().size() == 1)
   {
@@ -2222,7 +2413,8 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
   goto_programt tmp;
   convert(to_code_switch(code).body(), tmp);
 
-  goto_programt tmp_cases, stubs;
+  goto_programt tmp_cases;
+  goto_programt stubs;
 
   for (auto &it : targets.cases)
   {
@@ -2239,7 +2431,7 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
     x->location = code.location();
     if (
       options.get_bool_option("validate-violation-witness") ||
-      options.get_option("witness-output-yaml") != "")
+      !options.get_option("witness-output-yaml").empty())
       for (const auto &op : case_ops)
       {
         // A GNU case range is named by its low bound.
@@ -2248,6 +2440,8 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
           x->switch_case_ids.push_back(integer2string(val));
       }
   }
+
+  evaluate_unguarded_switch_value(argument, code.location(), tmp_cases);
 
   {
     goto_programt::targett d_jump = tmp_cases.add_instruction();
@@ -2264,6 +2458,21 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
 
   // restore old targets
   old_targets.restore(targets);
+}
+
+// C11 6.8.4.2: the controlling expression is evaluated even when no case guard
+// reads it, so its checks (e.g. a NULL dereference) must still fire.
+void goto_convertt::evaluate_unguarded_switch_value(
+  const exprt &value,
+  const locationt &location,
+  goto_programt &dest)
+{
+  if (!targets.cases.empty())
+    return;
+
+  code_expressiont eval(value);
+  eval.location() = location;
+  copy(eval, OTHER, dest);
 }
 
 void goto_convertt::convert_break(const code_breakt &code, goto_programt &dest)
@@ -2286,11 +2495,11 @@ void goto_convertt::remove_return_value_sideeffects(
   exprt &value,
   goto_programt &dest)
 {
-  // A temporary under `?:`, `&&` or `||` exists on one path only, so every
-  // entry is dropped; a conditional inside a temporary's initializer escapes
-  // has_conditional_sideeffect, so a class-type value that branches drops them
-  // too. Otherwise a class-type value drops the entries of its sources, the
-  // temporaries it is copied bitwise from (`return A(n);`, `return H{q};`).
+  // A class-type value drops the entries of its sources, the temporaries it is
+  // copied bitwise from (`return A(n);`, `return H{q};`), and every entry if it
+  // branches: value_sources misses the source of an elidable copy in an arm of
+  // `?:`. A conditional inside a temporary's initializer escapes
+  // has_conditional_sideeffect, so look for branches too.
   const typet &type = ns.follow(value.type());
   const bool is_class = type.id() == "struct" || type.id() == "union";
   const bool conditional = has_conditional_sideeffect(value);
@@ -2302,7 +2511,7 @@ void goto_convertt::remove_return_value_sideeffects(
     sideeffects.instructions.begin(),
     sideeffects.instructions.end(),
     [](const goto_programt::instructiont &i) { return i.is_goto(); });
-  if (conditional || (is_class && branches))
+  if (is_class && (conditional || branches))
     stack.resize(stack_size);
   else if (is_class)
   {
@@ -2313,7 +2522,7 @@ void goto_convertt::remove_return_value_sideeffects(
         stack.end(),
         [&sources](const codet &entry) {
           const irep_idt id = destructor_entry_symbol(entry);
-          return id.empty() || sources.count(id);
+          return id.empty() || sources.contains(id);
         }),
       stack.end());
   }
@@ -2360,15 +2569,11 @@ void goto_convertt::convert_return(
   // the return expression reads, and symex treats RETURN as a jump, so the
   // unwind cannot go after it). A destructor-free stack (plain C) keeps the
   // old shape: scope exit is handled at block level (github #6077).
-  bool have_destructor = false;
-  for (const codet &d : targets.destructor_stack)
-    if (d.get_statement() == "function_call")
-    {
-      have_destructor = true;
-      break;
-    }
-
-  if (have_destructor)
+  if (
+    std::any_of(
+      targets.destructor_stack.begin(),
+      targets.destructor_stack.end(),
+      runs_at_exit))
   {
     if (
       targets.has_return_value && new_code.has_return_value() &&
@@ -2395,7 +2600,7 @@ void goto_convertt::convert_return(
       // function We replaced it with nondet
       exprt ret = exprt("sideeffect", code.op0().type());
       ret.statement("nondet");
-      new_code.return_value() = ret;
+      new_code.return_value() = std::move(ret);
     }
 
     // Now add a return node to set the return value.
@@ -2445,7 +2650,7 @@ void goto_convertt::convert_goto(const codet &code, goto_programt &dest)
   migrate_expr(code, t->code);
 
   // remember it to do the target later
-  targets.gotos.push_back(std::make_pair(t, targets.destructor_stack));
+  targets.gotos.emplace_back(t, targets.destructor_stack);
 }
 
 void goto_convertt::convert_non_deterministic_goto(
@@ -2457,7 +2662,7 @@ void goto_convertt::convert_non_deterministic_goto(
 
 void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_begin expects no operands");
     abort();
@@ -2472,7 +2677,7 @@ void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 
 void goto_convertt::convert_atomic_end(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_end expects no operands");
     abort();
@@ -2575,8 +2780,11 @@ void goto_convertt::generate_ifthenelse(
 
   // Flip around if no 'true' case code.
   if (true_case.instructions.empty())
-    return generate_ifthenelse(
+  {
+    generate_ifthenelse(
       boolean_negate(guard), false_case, true_case, location, dest);
+    return;
+  }
 
   bool has_else = !false_case.instructions.empty();
 
@@ -2617,7 +2825,7 @@ void goto_convertt::generate_ifthenelse(
   // v: if(!c) goto z/y;
   goto_programt tmp_v;
   generate_conditional_branch(
-    gen_not(guard), has_else ? y : z, location, tmp_v);
+    boolean_negate(guard), has_else ? y : z, location, tmp_v);
 
   // w: P;
   goto_programt tmp_w;
@@ -2643,7 +2851,7 @@ void goto_convertt::generate_ifthenelse(
 bool goto_convertt::splits_and_condition(const exprt &cond)
 {
   return cond.is_and() && cond.operands().size() == 2 &&
-         (has_sideeffect(cond.op0()) || has_sideeffect(cond.op1())) &&
+         (has_side_effect(cond.op0()) || has_side_effect(cond.op1())) &&
          !has_destructible_sideeffect(cond);
 }
 
@@ -2666,16 +2874,17 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
   if (!has_else && splits_and_condition(code.cond()))
   {
     // if(a && b) XX --> if(a) if(b) XX
-    code_ifthenelset new_if0, new_if1;
+    code_ifthenelset new_if0;
+    code_ifthenelset new_if1;
     new_if0.op0() = code.cond().op0();
     new_if1.op0() = code.cond().op1();
-    new_if0.location() = location;
-    new_if1.location() = location;
+    new_if0.location() = new_if1.location() = short_circuit_operand(location);
     new_if0.set("#short_circuit", true);
     new_if1.set("#short_circuit", true);
     new_if1.op1() = code.then_case();
-    new_if0.op1() = new_if1;
-    return convert_ifthenelse(to_code(new_if0), dest);
+    new_if0.op1() = std::move(new_if1);
+    convert_ifthenelse(to_code(new_if0), dest);
+    return;
   }
 
   exprt tmp_guard = code.op0();
@@ -2732,7 +2941,7 @@ void goto_convertt::generate_conditional_branch(
   const locationt &location,
   goto_programt &dest)
 {
-  if (!has_sideeffect(guard))
+  if (!has_side_effect(guard))
   {
     // this is trivial
     goto_programt::targett t = dest.add_instruction();
@@ -2764,16 +2973,17 @@ void goto_convertt::generate_conditional_branch(
   const locationt &location,
   goto_programt &dest)
 {
-  if (guard.id() == "not")
+  // Swap targets only for && or ||, which split below. Around any other
+  // condition, optimize_guarded_gotos refolds the swap into a goto marked
+  // flipped_guard, and witnesses then read its branch inverted (#9965).
+  if (guard.id() == "not" && (guard.op0().is_and() || guard.op0().is_or()))
   {
-    assert(guard.operands().size() == 1);
-    // swap targets
     generate_conditional_branch(
       guard.op0(), target_false, target_true, location, dest);
     return;
   }
 
-  if (!has_sideeffect(guard))
+  if (!has_side_effect(guard))
   {
     // this is trivial
     goto_programt::targett t_true = dest.add_instruction();
@@ -2791,6 +3001,7 @@ void goto_convertt::generate_conditional_branch(
   // Splitting would leave the temporaries of a short-circuit operand alive
   // past the condition, which is one full-expression ([class.temporary]/4).
   const bool split = !has_destructible_sideeffect(guard);
+  const locationt operand = short_circuit_operand(location);
 
   if (split && guard.is_and())
   {
@@ -2807,7 +3018,8 @@ void goto_convertt::generate_conditional_branch(
     const bool outer_short_circuit = in_short_circuit;
     in_short_circuit = true;
     forall_expr_list (it, op)
-      generate_conditional_branch(gen_not(*it), target_false, location, dest);
+      generate_conditional_branch(
+        boolean_negate(*it), target_false, operand, dest);
     in_short_circuit = outer_short_circuit;
 
     goto_programt::targett t_true = dest.add_instruction();
@@ -2832,7 +3044,7 @@ void goto_convertt::generate_conditional_branch(
     const bool outer_short_circuit = in_short_circuit;
     in_short_circuit = true;
     forall_expr_list (it, op)
-      generate_conditional_branch(*it, target_true, location, dest);
+      generate_conditional_branch(*it, target_true, operand, dest);
     in_short_circuit = outer_short_circuit;
 
     goto_programt::targett t_false = dest.add_instruction();
@@ -2889,7 +3101,8 @@ void goto_convertt::kill_condition_temporaries(
     std::any_of(stack.begin() + stack_size, stack.end(), is_destructor_entry))
     return;
 
-  goto_programt body_dead, exit_dead;
+  goto_programt body_dead;
+  goto_programt exit_dead;
   unwind_destructor_stack(location, stack_size, body_dead);
   unwind_destructor_stack(location, stack_size, exit_dead);
   stack.resize(stack_size);
@@ -2931,6 +3144,10 @@ void goto_convertt::unwind_destructor_stack(
 
     // pop now to avoid doing this again
     destructor_stack.pop_back();
+
+    // the function that got this object has destroyed it
+    if (d_code.get_statement() == "skip")
+      continue;
 
     convert(d_code, dest);
   }

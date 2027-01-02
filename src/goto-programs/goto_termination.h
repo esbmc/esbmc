@@ -11,16 +11,19 @@
 ///
 ///   1. Apply k-induction's per-loop havoc + assume-entry-cond to
 ///      every function except __ESBMC_main, so the inductive step
-///      runs from an arbitrary loop state.
-///   2. Insert per-loop ASSERT(false) markers on every edge that
-///      leaves a loop (top-test exit, break, early-return-as-goto,
-///      goto-out-of-loop, do-while fall-through). Each marker is
-///      flagged inductive_step_instruction so base case and forward
+///      runs from an arbitrary loop state. A state that fails the head
+///      test of a loop skips that loop with its own values.
+///   2. Insert per-loop markers on every edge that leaves a loop
+///      (top-test exit, break, early-return-as-goto, goto-out-of-loop,
+///      do-while fall-through), and where a library function ends the
+///      program. An execution that skips every loop fails none. Each
+///      marker is flagged inductive_step_instruction so base case and forward
 ///      condition skip it; only the inductive step sees the claim.
 ///
-/// Reduction: the program does NOT terminate iff every marker is
-/// unreachable in the inductive step. UNSAT at the marker proves
-/// non-termination; SAT in the base case refutes it.
+/// Reduction: if no marker can fail in the inductive step, no execution
+/// that completes an iteration ends. That proves non-termination only if
+/// some execution completes one, which the forward condition shows by
+/// exceeding the bound.
 ///
 /// Soundness gate: if any loop's modified-var set is empty,
 /// k-induction's make_nondet_assign inserts no havoc for it
@@ -32,7 +35,7 @@
 /// inconclusive for the program.
 void goto_termination(
   goto_functionst &goto_functions,
-  optionst &options,
-  const namespacet &ns);
+  contextt &context,
+  optionst &options);
 
 #endif /* GOTO_PROGRAMS_GOTO_TERMINATION_H_ */

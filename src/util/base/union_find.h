@@ -63,15 +63,6 @@ public:
       resize(a + 1);
   }
 
-  unsigned count_roots() const
-  {
-    unsigned c = 0;
-    for (auto node : nodes)
-      if (node.root)
-        c++;
-    return c;
-  }
-
   void re_root(unsigned old, unsigned new_root);
 
   unsigned get_other(unsigned a);
@@ -100,7 +91,8 @@ public:
   // true == already in same set
   bool make_union(const T &a, const T &b)
   {
-    unsigned na = number(a), nb = number(b);
+    unsigned na = number(a);
+    unsigned nb = number(b);
     bool is_union = find_number(na) == find_number(nb);
     uuf.make_union(na, nb);
     return is_union;
@@ -119,11 +111,6 @@ public:
   unsigned find_number(const T &a)
   {
     return uuf.find(number(a));
-  }
-
-  bool is_root_number(unsigned a) const
-  {
-    return uuf.is_root(a);
   }
 
   bool is_root(const T &a)

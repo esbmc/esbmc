@@ -1,0 +1,3 @@
+regression/python/github_10130_str_param_boolop_refused
+regression/python/github_10130_str_param_boolop_test
+regression/python/github_10130_str_param_boolop_test_fail

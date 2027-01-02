@@ -1,14 +1,14 @@
 #include <goto-programs/assign_params_as_non_det.h>
 
 symbolt *assign_params_as_non_det::get_default_symbol(
-  typet type,
+  const type2tc &type,
   std::string name,
   std::string id,
   locationt location)
 {
   symbolt symbol;
   symbol.location = std::move(location);
-  symbol.set_type(std::move(type));
+  symbol.set_type(type);
   symbol.name = name;
   symbol.id = id;
 
@@ -19,12 +19,6 @@ symbolt *assign_params_as_non_det::get_default_symbol(
   symbolt *new_sym;
   context.move(symbol, new_sym);
   return new_sym;
-}
-
-/// Build an irep2 symbol expression referring to @p sym.
-static expr2tc sym_to_expr2tc(const symbolt &sym)
-{
-  return symbol2tc(migrate_symbol_type(sym), sym.id);
 }
 
 /// Append @p instr (with location and function copied from @p it) before @p it
@@ -52,9 +46,10 @@ bool assign_params_as_non_det::runOnFunction(
   if (fn_sym == nullptr)
     return false; // Not exist
 
-  if (!fn_sym->get_type().is_code())
+  const type2tc fn_type = migrate_symbol_type(*fn_sym);
+  if (!is_code_type(fn_type))
     return false; // Not expected
-  const code_typet t = to_code_type(fn_sym->get_type());
+  const code_type2t &t = to_code_type(fn_type);
 
   if (fn_sym->name.as_string() != target_function)
     return false; // Not target function
@@ -72,13 +67,12 @@ bool assign_params_as_non_det::runOnFunction(
   auto it = goto_program.instructions.begin();
   const locationt l = fn_sym->location;
 
-  for (const auto &arg : t.arguments())
+  for (const irep_idt &_id : t.argument_names)
   {
-    const auto &_id = arg.get("#identifier");
     const symbolt *lhs_sym = context.find_symbol(_id);
     if (lhs_sym == nullptr)
       return false; // Not expected
-    expr2tc lhs = sym_to_expr2tc(*lhs_sym);
+    expr2tc lhs = symbol_expr2tc(*lhs_sym);
     type2tc l_t = lhs->type;
 
     insert_before(
@@ -112,18 +106,19 @@ bool assign_params_as_non_det::runOnFunction(
       goto_program, it, code_assign2tc(lhs, gen_nondet(l_t)), ASSIGN, l);
 
     // resolve named subtypes for the temp object's symbol
-    typet obj_typet = lhs_sym->get_type().subtype();
-    if (obj_typet.is_symbol())
-      obj_typet = context.find_symbol(obj_typet.identifier())->get_type();
+    const type2tc obj_type =
+      is_symbol_type(subtype)
+        ? context.find_symbol(to_symbol_type(subtype).symbol_name)->get_type2()
+        : subtype;
 
     symbolt *obj_sym = get_default_symbol(
-      obj_typet,
+      obj_type,
       lhs_sym->name.as_string() + "#temp",
       lhs_sym->id.as_string() + "#temp",
       l);
 
     symbolt *flag_sym = get_default_symbol(
-      bool_typet(),
+      get_bool_type(),
       lhs_sym->name.as_string() + "#temp_bool",
       lhs_sym->id.as_string() + "#temp_bool",
       l);
@@ -137,7 +132,7 @@ bool assign_params_as_non_det::runOnFunction(
       l);
 
     // lhs#temp_bool = nondet();
-    expr2tc flag = sym_to_expr2tc(*flag_sym);
+    expr2tc flag = symbol_expr2tc(*flag_sym);
     insert_before(
       goto_program,
       it,
@@ -154,7 +149,7 @@ bool assign_params_as_non_det::runOnFunction(
       l);
 
     // lhs#temp = nondet();
-    expr2tc obj = sym_to_expr2tc(*obj_sym);
+    expr2tc obj = symbol_expr2tc(*obj_sym);
     insert_before(
       goto_program, it, code_assign2tc(obj, gen_nondet(obj->type)), ASSIGN, l);
 

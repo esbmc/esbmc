@@ -1,5 +1,5 @@
 CORE
 main.c
---unwind 1 --unwindsetname g:0:3 --multi-property
-FAILED +\[g\.assertion\.2\]
+--unwind 2 --unwindsetname g:0:3 --multi-property
+FAILED +\[g\.assertion\.1\] +line +16 +two calls may return different values
 ^VERIFICATION FAILED$

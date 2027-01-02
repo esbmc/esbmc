@@ -2,6 +2,8 @@
 #include <goto-symex/engine/goto_symex.h>
 #include <util/irep/std_expr.h>
 
+#include <algorithm>
+
 static const expr2tc *get_object(const expr2tc &expr)
 {
   if (is_symbol2t(expr))
@@ -64,7 +66,7 @@ expr2tc goto_symext::named_object(const expr2tc &base) const
   // The enforce harness backs a C++ `this` with one element of stack
   // (emit_receiver_backing, #6212). That object stands in for whatever the
   // caller would pass, so it states no extent a contract could rely on.
-  if (id2string(sym->id).rfind("__ESBMC_harness_ptr_", 0) == 0)
+  if (id2string(sym->id).starts_with("__ESBMC_harness_ptr_"))
     return expr2tc();
 
   return base;
@@ -120,8 +122,7 @@ bool goto_symext::resolve_by_value_set(
 
 /// Decide VALID_OBJECT from the object the value set names, if it names one.
 ///
-/// is_valid_object() answers false for every automatic object: the scope
-/// tracking it would need is #if 0'd out at the end of this file. The syntactic
+/// is_valid_object() answers false for every automatic object. The syntactic
 /// path never reaches it, because a named object returns its declared extent
 /// and drops this conjunct. Do the same once the value set has named the
 /// object, which is valid for as long as it is live (#7464); the extent is
@@ -172,9 +173,18 @@ bool goto_symext::resolve_dynamic_size_by_value_set(expr2tc &expr)
 /// Decide VALID_OBJECT / DEALLOCATED_OBJ against the object the pointer names.
 void goto_symext::replace_valid_object(expr2tc &expr)
 {
-  expr2tc &obj_ref = (is_valid_object2t(expr))
-                       ? to_valid_object2t(expr).value
-                       : to_deallocated_obj2t(expr).value;
+  expr2tc &obj_ref = is_valid_object2t(expr) ? to_valid_object2t(expr).value
+                                             : to_deallocated_obj2t(expr).value;
+
+  if (is_valid_object2t(expr) && is_address_of2t(obj_ref))
+  {
+    const expr2tc live = shared_heap_live(to_address_of2t(obj_ref).ptr_obj);
+    if (!is_nil_expr(live))
+    {
+      expr = live;
+      return;
+    }
+  }
 
   if (resolve_valid_object_by_value_set(expr, obj_ref))
     return;
@@ -212,8 +222,90 @@ void goto_symext::replace_valid_object(expr2tc &expr)
 /// Size the object DYNAMIC_SIZE names, falling back to the heap-only table.
 void goto_symext::replace_dynamic_size(expr2tc &expr)
 {
+  const expr2tc &ptr = to_dynamic_size2t(expr).value;
+  if (is_address_of2t(ptr))
+  {
+    const expr2tc size = shared_heap_size(to_address_of2t(ptr).ptr_obj);
+    if (!is_nil_expr(size))
+    {
+      expr = size;
+      return;
+    }
+  }
+
   if (!resolve_dynamic_size_by_value_set(expr))
     default_replace_dynamic_allocation(expr);
+}
+
+static bool is_rust_tracked_object(const expr2tc &expr)
+{
+  return is_symbol2t(expr) &&
+         to_symbol2t(expr).thename == "c:@__ESBMC_rust_tracked_object";
+}
+
+/// Add to \p names the objects whose numbers the renamed \p expr may be.
+/// False if it does not spell them out. The value set does not serve here: it
+/// can lack the object of an address computed as an integer.
+bool goto_symext::collect_named_objects(
+  const expr2tc &expr,
+  std::unordered_set<std::string> &names) const
+{
+  if (is_pointer_object2t(expr))
+    return collect_named_objects(to_pointer_object2t(expr).ptr_obj, names);
+  if (is_if2t(expr))
+    return collect_named_objects(to_if2t(expr).true_value, names) &&
+           collect_named_objects(to_if2t(expr).false_value, names);
+  if (
+    is_pointer_type(expr) && is_typecast2t(expr) &&
+    is_pointer_type(to_typecast2t(expr).from))
+    return collect_named_objects(to_typecast2t(expr).from, names);
+  if (is_pointer_type(expr) && (is_add2t(expr) || is_sub2t(expr)))
+  {
+    const expr2tc &lhs = *expr->get_sub_expr(0);
+    return collect_named_objects(
+      is_pointer_type(lhs) ? lhs : *expr->get_sub_expr(1), names);
+  }
+  if (is_address_of2t(expr))
+  {
+    const expr2tc *object = get_object(to_address_of2t(expr).ptr_obj);
+    if (object)
+      names.insert(to_symbol2t(*object).get_symbol_name());
+    return object != nullptr;
+  }
+  // The null object, which no name denotes, or the value before.
+  return (is_constant_int2t(expr) && to_constant_int2t(expr).value.is_zero()) ||
+         is_rust_tracked_object(expr);
+}
+
+void goto_symext::record_rust_tracked_object(
+  const expr2tc &lhs,
+  const expr2tc &rhs)
+{
+  if (!is_rust_tracked_object(lhs))
+    return;
+  expr2tc value = rhs;
+  cur_state->rename(value);
+  rust_tracked_objects_known &=
+    collect_named_objects(value, rust_tracked_objects);
+}
+
+/// The Rust frontend checks every read against the one uninitialised byte it
+/// follows. Which one that is stays symbolic, so without this a read of an
+/// object that byte is never in would leave a claim to the solver (#14255).
+void goto_symext::replace_rust_tracked_object(expr2tc &expr)
+{
+  const equality2t &eq = to_equality2t(expr);
+  if (!rust_tracked_objects_known || !is_rust_tracked_object(eq.side_1))
+    return;
+  expr2tc object = eq.side_2;
+  cur_state->rename(object);
+  std::unordered_set<std::string> names;
+  if (
+    collect_named_objects(object, names) && !names.empty() &&
+    std::none_of(names.begin(), names.end(), [this](const std::string &name) {
+      return rust_tracked_objects.contains(name);
+    }))
+    expr = gen_false_expr();
 }
 
 void goto_symext::replace_dynamic_allocation(expr2tc &expr)
@@ -230,6 +322,10 @@ void goto_symext::replace_dynamic_allocation(expr2tc &expr)
   else if (is_dynamic_size2t(expr))
   {
     replace_dynamic_size(expr);
+  }
+  else if (is_equality2t(expr))
+  {
+    replace_rust_tracked_object(expr);
   }
   else if (is_invalid_pointer2t(expr))
   {
@@ -254,29 +350,6 @@ bool goto_symext::is_valid_object(const symbolt &symbol)
   // dynamic?
   if (symbol.get_type().dynamic())
     return false;
-
-// current location?
-#if 0
-  // XXX jmorse - disabled on moving local_variables to name records. It only
-  // ever contains l1 names; any lookup of symbol.name isn't going to work
-  // because that's a global name.
-  //
-  // XXX re-enable to be able to check for stack-var-out-of-scope problems
-  if(cur_state->source.is_set &&
-     cur_state->source.pc->local_variables.find(symbol.name)!=
-     cur_state->source.pc->local_variables.end())
-    return true;
-
-  // search call stack frames
-  for(goto_symext::statet::call_stackt::const_iterator
-      it=cur_state->call_stack.begin();
-      it!=cur_state->call_stack.end();
-      it++)
-    if(it->calling_location.is_set &&
-       it->calling_location.pc->local_variables.find(symbol.name)!=
-       it->calling_location.pc->local_variables.end())
-      return true;
-#endif
 
   return false;
 }

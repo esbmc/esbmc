@@ -7,7 +7,7 @@
 /// ESBMC's symbol table and irep2 representation.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -169,6 +169,8 @@ bool solidity_convertert::get_var_decl(
     new_expr = nil_exprt();
     return false;
   }
+  if (is_unsupported_variable(ast_node))
+    return true;
 
   std::string current_contractName;
   get_current_contract_name(ast_node, current_contractName);
@@ -198,7 +200,8 @@ bool solidity_convertert::get_var_decl(
   bool is_mapping =
     get_sol_type(t) == SolidityGrammar::SolType::MAPPING ? true : false;
   bool is_mapping_array = get_sol_mapping_array(t);
-  bool is_new_expr = should_treat_as_new(current_contractName);
+  bool is_new_expr =
+    should_treat_as_new(current_contractName) || is_mapping_array_handle(t);
   bool is_byte_static = is_bytesN_type(t);
   // Detect state-var dynamic arrays: model as infinite SMT array + length var
   bool is_state_var_check =
@@ -303,10 +306,13 @@ bool solidity_convertert::get_var_decl(
       src_id);
   }
 
-  bool is_inherited = ast_node.contains("is_inherited");
+  // Local variables of an inherited function carry the label too, but keep
+  // their own initializer.
+  bool is_inherited = is_state_var && ast_node.contains("is_inherited");
 
   // 2. populate id and name
-  std::string name, id;
+  std::string name;
+  std::string id;
   // TODO: Omitted variable
   if (ast_node["name"].get<std::string>().empty())
     // Omitted variable
@@ -451,6 +457,14 @@ bool solidity_convertert::get_var_decl(
 
   exprt val;
   if (
+    !is_state_var && t_sol_type == SolidityGrammar::SolType::DYNARRAY &&
+    ast_node.value("storageLocation", "") == "storage" && set_init &&
+    init_value.value("nodeType", "") == "FunctionCall")
+  {
+    if (bind_pushed_element(ast_node["id"].get<int>(), init_value))
+      return true;
+  }
+  else if (
     t_sol_type == SolidityGrammar::SolType::ARRAY ||
     t_sol_type == SolidityGrammar::SolType::ARRAY_LITERAL)
   {
@@ -500,7 +514,7 @@ bool solidity_convertert::get_var_decl(
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, acpy_call, t);
+      c_implicit_typecast(acpy_call, t, ns);
       set_sol_array_size(acpy_call.type(), arr_size);
       // set as rvalue
       added_symbol.set_value(migrate_expr(acpy_call));
@@ -514,7 +528,7 @@ bool solidity_convertert::get_var_decl(
       calc_call.arguments().push_back(size_expr);
       calc_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, calc_call, t);
+      c_implicit_typecast(calc_call, t, ns);
       // set as rvalue
       added_symbol.set_value(migrate_expr(calc_call));
       decl.operands().push_back(calc_call);
@@ -529,14 +543,14 @@ bool solidity_convertert::get_var_decl(
     if (
       init_value.contains("nodeType") &&
       init_value["nodeType"] == "FunctionCall" &&
-      init_value.contains("arguments") && init_value["arguments"].size() > 0)
+      init_value.contains("arguments") && !init_value["arguments"].empty())
     {
       nlohmann::json callee_arg_json = init_value["arguments"][0];
       exprt size_expr;
       const nlohmann::json lit_type = callee_arg_json["typeDescriptions"];
       if (get_expr(callee_arg_json, lit_type, size_expr))
         return true;
-      solidity_gen_typecast(ns, size_expr, unsignedbv_typet(256));
+      c_implicit_typecast(size_expr, unsignedbv_typet(256), ns);
 
       std::string len_id = id + "_dynarray_len";
       const symbolt *len_sym = context.find_symbol(len_id);
@@ -567,7 +581,7 @@ bool solidity_convertert::get_var_decl(
       // uint[] zz = new uint(len);
       //=> uint* zz = (uint *)calloc(10, sizeof(uint));
       //=> uint* zz = (uint *)calloc(len, sizeof(uint));
-      solidity_gen_typecast(ns, val, t);
+      c_implicit_typecast(val, t, ns);
       added_symbol.set_value(migrate_expr(val));
       decl.operands().push_back(val);
 
@@ -617,7 +631,7 @@ bool solidity_convertert::get_var_decl(
       acpy_call.arguments().push_back(size_expr);
       acpy_call.arguments().push_back(size_of_expr);
       // typecast
-      solidity_gen_typecast(ns, acpy_call, t);
+      c_implicit_typecast(acpy_call, t, ns);
       // set as rvalue
       added_symbol.set_value(acpy_call);
       decl.operands().push_back(acpy_call);
@@ -640,8 +654,9 @@ bool solidity_convertert::get_var_decl(
       return true;
     }
   }
-  // special handling for mapping
-  else if (is_mapping && is_new_expr)
+  // special handling for mapping, except for a storage reference, which copies
+  // the mapping_t it is initialized with and so shares its entries
+  else if (is_mapping && is_new_expr && (is_state_var || !set_init))
   {
     // mapping(string => uint) test;
     // 1. the contract that contains this mapping is also used in a new
@@ -652,7 +667,8 @@ bool solidity_convertert::get_var_decl(
     // 2.
     // => struct mapping_t_fast test = {_ESBMC_inf_test};
     // 1. construct static infinite array
-    std::string arr_name, arr_id;
+    std::string arr_name;
+    std::string arr_id;
     get_mapping_inf_arr_name(current_contractName, name, arr_name, arr_id);
     symbolt arr_s;
     std::string mapping_struct_name = "_ESBMC_Mapping";
@@ -687,7 +703,8 @@ bool solidity_convertert::get_var_decl(
     // Use name-based component lookup to be robust against padding fields
     const struct_typet &map_struct = to_struct_type(map_t);
     const auto &comps = map_struct.components();
-    unsigned base_idx = 0, addr_idx = 1;
+    unsigned base_idx = 0;
+    unsigned addr_idx = 1;
     for (unsigned i = 0; i < comps.size(); i++)
     {
       if (comps[i].get_name() == "base")
@@ -695,12 +712,12 @@ bool solidity_convertert::get_var_decl(
       else if (comps[i].get_name() == "addr")
         addr_idx = i;
     }
-    solidity_gen_typecast(ns, op0, comps[base_idx].type());
+    c_implicit_typecast(op0, comps[base_idx].type(), ns);
     inits.operands()[base_idx] = op0;
 
     // address => this->
     exprt addr_expr = member_exprt(this_expr, "$address", addr_t);
-    solidity_gen_typecast(ns, addr_expr, comps[addr_idx].type());
+    c_implicit_typecast(addr_expr, comps[addr_idx].type(), ns);
     inits.operands()[addr_idx] = addr_expr;
 
     added_symbol.set_value(migrate_expr(inits));
@@ -727,6 +744,9 @@ bool solidity_convertert::get_var_decl(
     if (get_init_expr(init_value, literal_type, t, val))
       return true;
     added_symbol.set_value(migrate_expr(val));
+    if (!is_state_var)
+      copy_struct_across_storage(
+        literal_type, init_value["typeDescriptions"], location_begin, val);
     decl.operands().push_back(val);
   }
 
@@ -737,7 +757,17 @@ bool solidity_convertert::get_var_decl(
   // above (arrays, dynarray, mapping, etc. handle their own initialization).
   if (
     !is_state_var && decl.operands().size() == 1 && !is_contract && !is_mapping)
-    decl.operands().push_back(gen_zero(get_complete_type(t, ns), true));
+  {
+    exprt zero = gen_zero(get_complete_type(t, ns), true);
+    if (
+      ast_node.value("storageLocation", "") == "memory" &&
+      has_static_array_member(t))
+    {
+      zero.type() = std::move(t);
+      zero = make_struct_with_own_arrays(zero, false, location_begin);
+    }
+    decl.operands().push_back(zero);
+  }
 
   // store state variable, which will be initialized in the constructor
   // note that for the state variables that do not have initializer
@@ -749,11 +779,42 @@ bool solidity_convertert::get_var_decl(
     !is_dynarray_state)
     move_to_initializer(decl);
 
-  decl.location() = location_begin;
-  new_expr = decl;
+  decl.location() = std::move(location_begin);
+  new_expr = std::move(decl);
 
   log_debug(
     "solidity", "@@@ Finish parsing symbol {}", added_symbol.name.as_string());
+  return false;
+}
+
+// uint[] storage p = a.push(); makes p a reference to the new element of a
+bool solidity_convertert::bind_pushed_element(
+  int var_id,
+  const nlohmann::json &push_call)
+{
+  const nlohmann::json &callee = push_call["expression"];
+  exprt array;
+  exprt push;
+  if (
+    callee.value("memberName", "") != "push" ||
+    !push_call["arguments"].empty() || get_expr(callee["expression"], array) ||
+    !array.is_symbol() || !get_sol_dynarray_state(array.type()) ||
+    get_expr(push_call, push))
+  {
+    log_error("Unsupported initializer of a storage array reference");
+    return true;
+  }
+
+  locationt location;
+  get_location_from_node(push_call, location);
+  // push is `length = length + 1`
+  const exprt length = push.op0();
+  convert_expression_to_code(push);
+  move_to_front_block(push);
+  exprt last =
+    gen_binary("-", length.type(), length, from_integer(1, length.type()));
+  storage_ref_elements[var_id] =
+    index_exprt(array, make_aux_var(last, location), array.type().subtype());
   return false;
 }
 
@@ -762,7 +823,8 @@ bool solidity_convertert::get_var_decl(
 bool solidity_convertert::get_struct_class(const nlohmann::json &struct_def)
 {
   // 1. populate name, id
-  std::string id, name;
+  std::string id;
+  std::string name;
   struct_typet t = struct_typet();
 
   if (struct_def["nodeType"].get<std::string>() == "ContractDefinition")
@@ -900,7 +962,7 @@ bool solidity_convertert::get_struct_class(const nlohmann::json &struct_def)
     }
   }
 
-  t.location() = location_begin;
+  t.location() = std::move(location_begin);
   added_symbol.set_type(t);
 
   return false;
@@ -914,8 +976,8 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
   // when we are parsing contract A
   auto old_current_baseContractName = current_baseContractName;
   auto old_current_functionName = current_functionName;
-  auto old_current_functionDecl = current_functionDecl;
-  auto old_current_forStmt = current_forStmt;
+  const auto *old_current_functionDecl = current_functionDecl;
+  const auto *old_current_forStmt = current_forStmt;
   auto old_initializers = initializers;
 
   // reset
@@ -943,7 +1005,7 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
       // this will be used in ctor initialization
       nlohmann::json *based_contracts = nullptr;
       if ((*itr).contains("baseContracts") && !(*itr)["baseContracts"].empty())
-        based_contracts = &((*itr)["baseContracts"]);
+        based_contracts = &(*itr)["baseContracts"];
 
       nlohmann::json &ast_nodes = (*itr)["nodes"];
       for (nlohmann::json::iterator ittr = ast_nodes.begin();
@@ -997,7 +1059,7 @@ bool solidity_convertert::get_contract_definition(const std::string &c_name)
   current_functionName = old_current_functionName;
   current_functionDecl = old_current_functionDecl;
   current_forStmt = old_current_forStmt;
-  initializers = old_initializers;
+  initializers = std::move(old_initializers);
 
   return false;
 }
@@ -1085,17 +1147,16 @@ bool solidity_convertert::get_noncontract_decl_ref(
     std::string id;
     id = prefix + "struct " + decl["canonicalName"].get<std::string>();
 
-    if (context.find_symbol(id) == nullptr)
-    {
-      if (get_struct_class(decl))
-        return true;
-    }
+    if ((context.find_symbol(id) == nullptr) && get_struct_class(decl))
+
+      return true;
 
     new_expr = symbol_expr(*context.find_symbol(id));
   }
   else if (decl["nodeType"] == "ErrorDefinition")
   {
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_error_definition_name(decl, name, id);
 
     if (context.find_symbol(id) == nullptr)
@@ -1127,7 +1188,7 @@ bool solidity_convertert::get_noncontract_decl_ref(
 // definition of event/error/interface/struct/library/...
 bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
 {
-  std::string node_type = (ast_node)["nodeType"].get<std::string>();
+  std::string node_type = ast_node["nodeType"].get<std::string>();
   log_debug(
     "solidity", "@@@ Expecting non-contract definition, got {}", node_type);
 
@@ -1136,9 +1197,6 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     if (get_struct_class(ast_node))
       return true;
   }
-  else if (node_type == "EnumDefinition")
-    // set the ["Value"] for each member inside enum
-    add_enum_member_val(ast_node);
   else if (node_type == "ErrorDefinition")
   {
     add_empty_body_node(ast_node);
@@ -1176,6 +1234,10 @@ bool solidity_convertert::get_noncontract_defition(nlohmann::json &ast_node)
     // struct/contract symbol instead, we only populate the entity and functions
     std::string old = current_baseContractName;
     current_baseContractName = lib_name;
+    // the class refers to the events, errors, structs and enums it declares
+    for (auto &node : ast_node["nodes"])
+      if (get_noncontract_defition(node))
+        return true;
     if (get_struct_class(ast_node))
       return true;
 
@@ -1284,7 +1346,8 @@ bool solidity_convertert::get_error_definition(const nlohmann::json &ast_node)
   get_current_contract_name(ast_node, cname);
 
   // e.g. name: errmsg; id: sol:@errmsg#12
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_error_definition_name(ast_node, name, id);
   const int id_num = ast_node["id"].get<int>();
 
@@ -1460,7 +1523,7 @@ void solidity_convertert::get_local_var_decl_name(
     //! Assume it is a variable inside struct/error which can be declared
     //! outside the contract
     int scp = ast_node["scope"].get<int>();
-    if (member_entity_scope.count(scp) == 0)
+    if (!member_entity_scope.contains(scp))
     {
       log_error("cannot find struct/error name");
       abort();

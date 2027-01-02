@@ -2,6 +2,7 @@
 #include <goto-programs/goto_inline.h>
 #include <goto-programs/remove_no_op.h>
 #include <langapi/language_util.h>
+#include <util/config/config.h>
 #include <util/expr/base_type.h>
 #include <util/symtab/cprover_prefix.h>
 #include <util/base/prefix.h>
@@ -53,7 +54,7 @@ void goto_inlinet::parameter_assignments(
         "modelled as nondet",
         id2string(identifier));
 
-      if (identifier != "")
+      if (!identifier.empty())
       {
         goto_programt::targett decl = dest.add_instruction();
         decl->make_decl();
@@ -65,7 +66,7 @@ void goto_inlinet::parameter_assignments(
     }
 
     // Don't assign arguments if they have no name, see regression spec21
-    if (identifier == "")
+    if (identifier.empty())
     {
       ++actual_it;
       continue;
@@ -194,7 +195,7 @@ void goto_inlinet::expand_function_call(
   }
 
   // see if we are already expanding it
-  if (recursion_set.find(identifier) != recursion_set.end())
+  if (recursion_set.contains(identifier))
   {
     if (!full)
     {
@@ -204,6 +205,7 @@ void goto_inlinet::expand_function_call(
 
     // it's really recursive. Give up.
     log_warning("Recursion is ignored when inlining");
+    config.ansi_c.has_hidden_writes = true;
     target->make_skip();
     ++target;
     return;
@@ -233,13 +235,13 @@ void goto_inlinet::expand_function_call(
   }
 
   // see if we need to inline this
-  if (!full)
+  if (
+    (!full) &&
+    (!f.body_available || (f.body.instructions.size() > smallfunc_limit)))
+
   {
-    if (!f.body_available || (f.body.instructions.size() > smallfunc_limit))
-    {
-      ++target;
-      return;
-    }
+    ++target;
+    return;
   }
 
   if (f.body_available)
@@ -300,6 +302,7 @@ void goto_inlinet::expand_function_call(
   {
     if (no_body_set.insert(identifier).second)
       log_warning("no body for function `{}'", id2string(identifier));
+    config.ansi_c.has_hidden_writes = true;
 
     goto_programt tmp;
 

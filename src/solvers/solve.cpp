@@ -82,7 +82,7 @@ static std::string first_builtin_solver()
     // must configure, so they are never picked implicitly.
     if (
       name == "smtlib" || name == "bitwuzllob" || name == "neurosym" ||
-      !esbmc_solvers.count(name))
+      !esbmc_solvers.contains(name))
       continue;
     return name;
   }
@@ -125,13 +125,18 @@ static std::string resolve_user_solver_choice(const optionst &options)
   return solver_name;
 }
 
+bool solver_built_in(const std::string &name)
+{
+  return esbmc_solvers.contains(name);
+}
+
 std::string effective_solver_name(const optionst &options)
 {
   std::string name = resolve_user_solver_choice(options);
 #ifdef Z3
   if (
     name.empty() && options.get_bool_option("int-encoding") &&
-    esbmc_solvers.count("z3"))
+    esbmc_solvers.contains("z3"))
     return "z3";
 #endif
   return name.empty() ? first_builtin_solver() : name;
@@ -159,7 +164,7 @@ void check_solver_availability(const optionst &options)
   // in when the solver is actually needed.
   if (solver_name.empty())
     return;
-  if (esbmc_solvers.count(solver_name))
+  if (esbmc_solvers.contains(solver_name))
     return;
   log_error(
     "The {} solver has not been built into this version of ESBMC, sorry",
@@ -170,17 +175,17 @@ void check_solver_availability(const optionst &options)
 static solver_creator &
 pick_solver(std::string &solver_name, const optionst &options)
 {
-  if (solver_name == "")
+  if (solver_name.empty())
     solver_name = resolve_user_solver_choice(options);
 
   // --ir and --ir-ieee both request integer/real arithmetic (both set the
   // "int-encoding" option). Default to Z3, which supports the Int/Real sorts,
   // when no solver was chosen. Keying off "int-encoding" rather than the raw
   // "ir" flag is what lets --ir-ieee auto-select too (issue #5179).
-  if (solver_name == "" && options.get_bool_option("int-encoding"))
+  if (solver_name.empty() && options.get_bool_option("int-encoding"))
   {
 #ifdef Z3
-    if (esbmc_solvers.count("z3"))
+    if (esbmc_solvers.contains("z3"))
     {
       log_status("Using integer/real arithmetic mode; defaulting to Z3");
       solver_name = "z3";
@@ -197,7 +202,7 @@ pick_solver(std::string &solver_name, const optionst &options)
       "integer/real mode");
 #endif
   }
-  if (solver_name == "")
+  if (solver_name.empty())
     solver_name = pick_default_solver();
 
   // Integer/real encoding is incompatible with bit-vector-only backends
@@ -250,28 +255,22 @@ smt_convt *create_solver(
   // options were given, use that by default
   if (tuple_api != nullptr && !node_flat && !sym_flat)
     ctx->set_tuple_iface(tuple_api);
-  // Use the node flattener if specified
-  else if (node_flat)
-    ctx->set_tuple_iface(new smt_tuple_node_flattener(ctx, ns));
-  // Use the symbol flattener if specified
-  else if (sym_flat)
-    ctx->set_tuple_iface(new smt_tuple_sym_flattener(ctx, ns));
-  // Default: node flattener
+  else if (sym_flat && !node_flat)
+    ctx->set_tuple_iface(std::make_unique<smt_tuple_sym_flattener>(ctx, ns));
+  // Default, and --tuple-node-flattener: node flattener
   else
-    ctx->set_tuple_iface(new smt_tuple_node_flattener(ctx, ns));
+    ctx->set_tuple_iface(std::make_unique<smt_tuple_node_flattener>(ctx, ns));
 
   // Pick an array flattener to use. Again, pick the solver native one by
   // default, or the one specified, or if none of the above then use the built
   // in arrays -> to BV flattener.
   if (array_api != nullptr && !array_flat)
     ctx->set_array_iface(array_api);
-  else if (array_flat)
-    ctx->set_array_iface(new array_convt(ctx));
   else
-    ctx->set_array_iface(new array_convt(ctx));
+    ctx->set_array_iface(std::make_unique<array_convt>(ctx));
 
   if (fp_api == nullptr || fp_to_bv)
-    ctx->set_fp_conv(new fp_convt(ctx));
+    ctx->set_fp_conv(std::make_unique<fp_convt>(ctx));
   else
     ctx->set_fp_conv(fp_api);
 

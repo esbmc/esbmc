@@ -1,4 +1,4 @@
-# pick() returns f (str) or g (int), so calling its result is refused (#9068).
+# pick() returns f (str) or g (int); the call of its result is tagged (#9068).
 from mod import pick
 
 b = pick(True)()

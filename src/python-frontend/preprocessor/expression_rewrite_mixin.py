@@ -1,7 +1,28 @@
 import ast
 import copy
 from collections import Counter
+
+from preprocessor.binding_sites import is_name, parent_map
+
 # pylint: disable=protected-access,too-many-locals,too-many-boolean-expressions,too-many-statements
+
+
+def _is_lowering_call(call):
+    """Whether a lowering made @p call: to a helper, a method of a temporary or
+    the len() of one."""
+    func = call.func
+    named = call.args[0] if is_name(func, "len") and call.args else func
+    root = named.value if isinstance(named, ast.Attribute) else named
+    return isinstance(root, ast.Name) and root.id.startswith("ESBMC_")
+
+
+def _loses_meaning_in_a_name(operand):
+    """Whether the frontend reads @p operand right only where it stands: a dict
+    view, which is live anyway, and an element of an element."""
+    return any(
+        isinstance(n, ast.Subscript) and isinstance(n.value, ast.Subscript)
+        or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in
+        ("keys", "values", "items") for n in ast.walk(operand))
 
 
 class ExpressionRewriteMixin:
@@ -26,6 +47,26 @@ class ExpressionRewriteMixin:
         ast.copy_location(listcomp, gen)
         ast.fix_missing_locations(listcomp)
         node.args[0] = listcomp
+
+    @staticmethod
+    def wrap_range_arg_in_list(node):
+        """Pass `list(range(...))` to a builtin that reads a range's elements.
+
+        A bare range() records its length but leaves its elements unwritten, so
+        `sum(range(n, m))` summed unconstrained values (#11088).
+        """
+        if not (isinstance(node.func, ast.Name)
+                and node.func.id in ("sum", "min", "max", "sorted", "any", "all") and node.args
+                and isinstance(node.args[0], ast.Call) and isinstance(node.args[0].func, ast.Name)
+                and node.args[0].func.id == "range"):
+            return
+        if node.func.id in ("min", "max") and len(node.args) != 1:
+            return
+        rng = node.args[0]
+        wrapped = ast.Call(func=ast.Name(id="list", ctx=ast.Load()), args=[rng], keywords=[])
+        ast.copy_location(wrapped, rng)
+        ast.fix_missing_locations(wrapped)
+        node.args[0] = wrapped
 
     @staticmethod
     def _is_map_call(node):
@@ -85,19 +126,15 @@ class ExpressionRewriteMixin:
         return (isinstance(node, ast.Assign) and len(node.targets) == 1
                 and isinstance(node.targets[0], (ast.Tuple, ast.List)))
 
-    @staticmethod
-    def _names(node, name):
-        return isinstance(node, ast.Name) and node.id == name
-
     def _map_consumer_slot(self, stmt, name, call):
         """A setter that puts @p call where @p stmt consumes the iterator
         @p name whole, once and in a form lowered here or in visit_Call;
         None when @p stmt does not."""
         if isinstance(stmt, ast.For):
-            if self._names(stmt.iter, name) and self._map_for_lowerable(stmt, call):
+            if is_name(stmt.iter, name) and self._map_for_lowerable(stmt, call):
                 return lambda: setattr(stmt, "iter", call)
             return None
-        if self._is_unpacking(stmt) and self._names(stmt.value, name):
+        if self._is_unpacking(stmt) and is_name(stmt.value, name):
             return lambda: setattr(stmt, "value", call)
         call_site = self._list_call_on(stmt, name)
         if call_site is None:
@@ -113,8 +150,8 @@ class ExpressionRewriteMixin:
         stack = [stmt]
         while stack:
             n = stack.pop()
-            if (isinstance(n, ast.Call) and self._names(n.func, "list") and len(n.args) == 1
-                    and not n.keywords and self._names(n.args[0], name)):
+            if (isinstance(n, ast.Call) and is_name(n.func, "list") and len(n.args) == 1
+                    and not n.keywords and is_name(n.args[0], name)):
                 return n
             if not isinstance(n, nested):
                 stack.extend(ast.iter_child_nodes(n))
@@ -151,17 +188,27 @@ class ExpressionRewriteMixin:
                     if not self._inline_single_use_map(stmts, i, name_counts):
                         i += 1
 
+    def _is_sorted_of_map(self, node):
+        """Whether `node` is sorted(map(f, xs), ...) with a pure `f`."""
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "sorted" and node.args and self._is_map_call(node.args[0])
+                and self._is_pure_operand(node.args[0].args[0]))
+
     def _rewrite_map_values(self, module):
         """Lower the map() uses whose result is consumed once, in full: as the
-        value of an unpacking, as a for-loop iterable, and through a name used
-        only by the next statement. list(map(...)) is lowered in visit_Call."""
+        value of an unpacking, as the argument of sorted(), as a for-loop
+        iterable, and through a name used only by the next statement.
+        list(map(...)) is lowered in visit_Call."""
         if self._binds_name(module, "map"):
             return
         self._inline_single_use_maps(module)
+        sorted_bound = self._binds_name(module, "sorted")
         for n in ast.walk(module):
             if (self._is_unpacking(n) and self._is_map_call(n.value)
                     and self._is_pure_operand(n.value.args[0])):
                 n.value = self._map_as_listcomp(n.value)
+            elif not sorted_bound and self._is_sorted_of_map(n):
+                n.args[0] = self._map_as_listcomp(n.args[0])
             elif (isinstance(n, ast.For) and self._is_map_call(n.iter)
                   and self._map_for_lowerable(n, n.iter)):
                 self._map_for_as_plain_for(n)
@@ -269,6 +316,8 @@ for {i} in range(0, len({seq})):
         for node in ast.walk(tree):
             if isinstance(node, (ast.stmt, ast.expr)):
                 ast.copy_location(node, call)
+            if isinstance(node, ast.Subscript) and getattr(node.value, "id", "") == names["seq"]:
+                node.esbmc_in_bounds = True  # seq is a private copy of fixed length (#10259)
         prefix = []
         for stmt in _Fill().visit(tree).body:
             visited = self.visit(stmt)
@@ -295,7 +344,158 @@ for {i} in range(0, len({seq})):
             finally:
                 self.conditional_depth -= 1
 
-        visit_IfExp = visit_BoolOp = visit_Lambda = _visit_conditionally
+        visit_Lambda = _visit_conditionally  # noqa: N815
+
+        def _visit_operand(self, holder, key):
+            """Visit the operand @p key of @p holder, which may go unevaluated,
+            and return the statements it is lowered into."""
+            start = len(self.statements)
+            self.conditional_depth += 1
+            try:
+                holder[key] = self.visit(holder[key])
+            finally:
+                self.conditional_depth -= 1
+            lowered = self.statements[start:]
+            del self.statements[start:]
+            return lowered
+
+        def _run_when(self, holder, key, body, orelse):
+            """Run @p body if the condition @p key of @p holder is true, else
+            @p orelse. A condition they may change, or that has an effect, is
+            bound to a temporary first."""
+            if self._effects(holder[key]) or self._may_change(holder[key], body + orelse):
+                self.statements.extend(self._bind_operand(holder, key))
+            guard = ast.If(test=copy.deepcopy(holder[key]),
+                           body=body or [ast.Pass()],
+                           orelse=orelse)
+            self.statements.append(ast.fix_missing_locations(ast.copy_location(guard, holder[key])))
+
+        def visit_IfExp(self, node):
+            """Visit @p node. The statements an arm is lowered into run only when
+            the arm is chosen (#13410)."""
+            slots = vars(node)
+            self.statements.extend(self._visit_operand(slots, "test"))
+            body, orelse = (self._visit_operand(slots, arm) for arm in ("body", "orelse"))
+            if body or orelse:
+                self._run_when(slots, "test", body, orelse)
+            return node
+
+        def visit_BoolOp(self, node):
+            """Visit @p node. The statements an operand is lowered into run only
+            when the operands before it do not decide the result (#13410)."""
+            earlier = []
+            for value in node.values:
+                operand = [value]
+                lowered = self._visit_operand(operand, 0)
+                if lowered and earlier:
+                    decided = {"by": earlier[0]}
+                    if len(earlier) > 1:
+                        decided["by"] = ast.copy_location(ast.BoolOp(node.op, earlier), node)
+                    arms = (lowered, []) if isinstance(node.op, ast.And) else ([], lowered)
+                    self._run_when(decided, "by", *arms)
+                    earlier = [decided["by"]]
+                else:
+                    self.statements.extend(lowered)
+                earlier.append(operand[0])
+            node.values = earlier
+            return node
+
+        @staticmethod
+        def _operand_slots(node):
+            """Where @p node holds its operands, in the order they run, each as
+            a container and the key of the operand in it."""
+            slots = []
+            for name, value in ast.iter_fields(node):
+                if isinstance(value, list):
+                    slots.extend((value, i) for i in range(len(value)))
+                elif isinstance(value, ast.AST):
+                    slots.append((vars(node), name))
+            if isinstance(node, ast.Dict):
+                values = len(node.keys)
+                slots = [slot for i in range(values) for slot in (slots[i], slots[values + i])]
+            slots = [(holder, key) for holder, key in slots if holder[key] is not None]
+            if hasattr(node, "esbmc_keyword_order"):  # keywords moved into parameter order
+                slots.sort(key=lambda slot: (getattr(slot[0][slot[1]], "lineno", 0),
+                                             getattr(slot[0][slot[1]], "col_offset", 0)))
+            return slots
+
+        @staticmethod
+        def _effects(tree):
+            """The walruses and the program's calls under @p tree."""
+            return [
+                n for n in ast.walk(tree) if isinstance(n, ast.NamedExpr)
+                or isinstance(n, ast.Call) and not _is_lowering_call(n)
+            ]
+
+        def _may_change(self, operand, statements):
+            """Whether @p operand may evaluate differently, or change what @p
+            statements do, when they run first."""
+            effects = [n for stmt in statements for n in self._effects(stmt)]
+            if not effects or _loses_meaning_in_a_name(operand):
+                return False
+            rebound = self.preprocessor.rebindable_names
+            if rebound is None:
+                rebound = self.preprocessor.variable_names
+            rebound = rebound | {n.target.id for n in effects if isinstance(n, ast.NamedExpr)}
+            attributes = self.preprocessor.rebindable_attributes
+            modules = self.preprocessor.imported_module_names
+            return bool(self._effects(operand)) or any(
+                isinstance(n, ast.Subscript) or isinstance(n, ast.Name) and n.id in rebound
+                or self._rebindable_attribute(n, attributes, modules) for n in ast.walk(operand))
+
+        @staticmethod
+        def _rebindable_attribute(node, attributes, modules):
+            """Whether @p node is an attribute a call may rebind: one named in
+            @p attributes, or a global of a module in @p modules (#13418)."""
+            return isinstance(node, ast.Attribute) and (node.attr in attributes or isinstance(
+                node.value, ast.Name) and node.value.id in modules)
+
+        @staticmethod
+        def _runs_first(node, operand):
+            """Whether @p operand is an expression that @p node always evaluates,
+            other than the function of a call. A chained comparison may stop
+            before its third operand."""
+            if isinstance(node, ast.Compare):
+                return operand is node.left or operand is node.comparators[0]
+            return (isinstance(operand, ast.expr)
+                    and not isinstance(getattr(operand, "ctx", None), ast.Store)
+                    and operand is not getattr(node, "func", None))
+
+        def generic_visit(self, node):
+            """Visit the operands of @p node. The statements one is lowered into
+            run ahead of the whole expression, so an earlier operand they may
+            change is bound to a temporary ahead of them (#13025)."""
+            if self.conditional_depth or isinstance(node, ast.DictComp):
+                return super().generic_visit(node)
+            earlier = []
+            for holder, key in self._operand_slots(node):
+                start = len(self.statements)
+                operand = holder[key] = self.visit(holder[key])
+                bindings = [
+                    stmt for slot in earlier
+                    if self._may_change(slot[0][slot[1]], self.statements[start:])
+                    for stmt in self._bind_operand(*slot)
+                ]
+                self.statements[start:start] = bindings
+                if isinstance(operand, (ast.keyword, ast.Starred, ast.FormattedValue)):
+                    earlier.append((vars(operand), "value"))
+                elif self._runs_first(node, operand):
+                    earlier.append((holder, key))
+            return node
+
+        def _bind_operand(self, holder, key):
+            """Replace the operand @p key of @p holder by a temporary, and
+            return the statements that assign it."""
+            operand = holder[key]
+            name = f"ESBMC_operand_{self.preprocessor.listcomp_counter}"
+            self.preprocessor.listcomp_counter += 1
+            self.preprocessor.known_variable_types[name] = self.preprocessor._infer_type_from_value(
+                operand)
+            holder[key] = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), operand)
+            inits, value = self.preprocessor._lower_defaultdict_reads_in_expr(operand, operand)
+            assign = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+            ast.copy_location(assign, operand)
+            return inits + [ast.fix_missing_locations(assign)]
 
         def _lower_functools_reduce_call(self, node):
             """The lowered fold for a functools.reduce call, else None."""
@@ -339,11 +539,7 @@ for {i} in range(0, len({seq})):
         def _other_code_may_run(self, comp):
             """True when the expression may run code outside @p comp other than
             the calls enclosing it, which hoisting @p comp would reorder."""
-            parents = {
-                id(child): parent
-                for parent in ast.walk(self.root)
-                for child in ast.iter_child_nodes(parent)
-            }
+            parents = parent_map(self.root)
             exempt = {id(n) for n in ast.walk(comp)}
             node = comp
             while id(node) in parents:
@@ -543,7 +739,9 @@ for {i} in range(0, len({seq})):
                 ast.fix_missing_locations(formula)
                 return self.visit(formula)
 
+            self.preprocessor.wrap_range_arg_in_list(node)
             node = self.preprocessor._pack_min_max_key_args(node)
+            node = self.preprocessor._spread_min_max_tuples(node)
             # Ordered: each constant fold gets first refusal, then the scan
             # that handles what it could not fold.
             for lower in (
@@ -652,7 +850,28 @@ for {i} in range(0, len({seq})):
                         ast.fix_missing_locations(folded)
                         return folded
 
-        return node
+        return self._range_getitem(node)
+
+    def _range_getitem(self, node):
+        """`r[i]` of a range `r`, or of a name bound once to one, as a call that
+        computes the element."""
+        rng = self._inline_stored_range(node.value)
+        if (isinstance(node.slice, ast.Slice) or not isinstance(rng, ast.Call)
+                or not isinstance(rng.func, ast.Name) or rng.func.id != "range" or rng.keywords
+                or not 1 <= len(rng.args) <= 3):
+            return node
+        args = rng.args if rng is node.value else copy.deepcopy(rng.args)
+        if len(args) == 1:
+            args = [ast.Constant(value=0), args[0]]
+        if len(args) == 2:
+            args = args + [ast.Constant(value=1)]
+        self.range_getitem_helper_added = True
+        call = ast.Call(func=ast.Name(id="ESBMC_range_getitem_", ctx=ast.Load()),
+                        args=args + [node.slice],
+                        keywords=[])
+        self.ensure_all_locations(call, node)
+        ast.fix_missing_locations(call)
+        return call
 
     def visit_Expr(self, node):
         rewritten = self._maybe_rewrite_list_sort_with_key(node)
@@ -665,7 +884,7 @@ for {i} in range(0, len({seq})):
         if next_gen_info is not None:
             gen_var, func_name = next_gen_info
             if func_name in self.early_return_generator_funcs:
-                return self._make_stop_iteration_raise(node)
+                return self._build_stop_iteration_raise(node)
             stmts = self._inline_next_call(None, func_name, gen_var, node)
             if stmts is not None:
                 return stmts
@@ -692,7 +911,7 @@ for {i} in range(0, len({seq})):
         self.list_literal_values, self.dict_literal_values = (dict(before[0]), dict(before[1]))
         else_arm = ast.Module(body=orelse, type_ignores=[])
         node.orelse = self.generic_visit(else_arm).body
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         prefix, new_test, _ = self._lower_listcomp_in_expr(node.test)
         node.test = new_test
         node.test = self._transform_list_truthiness(node.test, node)
@@ -728,9 +947,9 @@ for {i} in range(0, len({seq})):
         # A handler runs after any prefix of the body, and the code after the
         # statement follows either, so no literal the statement changes is
         # known inside it or after it (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         return node
 
     def visit_While(self, node):
@@ -742,11 +961,11 @@ for {i} in range(0, len({seq})):
         # progress (wedges into an unbounded loop). Mirrors the range-for path
         # in _visit_for_inner.
         gen_pre_stmts = self._hoist_generator_inits(node.body, node)
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         node = self.generic_visit(node)
         # A break skips the else arm, so neither the body's literals nor the
         # else arm's are known after the loop (#8617).
-        self._forget_literals_changed_in_loop(node)
+        self._forget_literals_changed_in(node)
         # Lower `while ... else: <orelse>` (the else runs when the loop ends
         # without break) into a did-not-break flag, the same desugaring used for
         # for-else. Without this the while node keeps its orelse, which the
@@ -791,7 +1010,19 @@ for {i} in range(0, len({seq})):
             if obj_node.id in self._subscript_inferred_vars:
                 return node
             return ast.Constant(value=True)
+        # Annotations are not enforced: `a: A` may hold a subclass instance.
+        if self._is_subclass_of(type_node.id, ann.id):
+            return node
         return ast.Constant(value=False)
+
+    def _is_subclass_of(self, name, base, seen=None):
+        """Whether user class `name` derives from `base`, at any depth."""
+        seen = seen if seen is not None else set()
+        if name in seen:
+            return False
+        seen.add(name)
+        parents = getattr(self, "class_bases", {}).get(name, [])
+        return base in parents or any(self._is_subclass_of(p, base, seen) for p in parents)
 
     # Symmetric equality-shape rewrites attempted on `assert L == R`. Each
     # returns the rewritten test or None; the cascade stops at the first hit.
@@ -881,8 +1112,46 @@ for {i} in range(0, len({seq})):
         return node
 
     def visit_Compare(self, node):
+        for i, (op, right) in enumerate(zip(node.ops, node.comparators)):
+            if isinstance(op, (ast.In, ast.NotIn)) and self._is_dict_items_call(right):
+                node.comparators[i] = self._dict_item_pairs(right)
         node = self.generic_visit(node)
+        return self._distribute_over_conditional(node)
+
+    @staticmethod
+    def _distribute_over_conditional(node):
+        """`x == (a if c else b)` as `(x == a) if c else (x == b)`, and likewise for `!=` and a
+        conditional on the left, when one of the constants `a` and `b` is a str and the other a
+        number. A conditional takes one type, so the other arm would be compared as that type.
+        `x` and `c` are names or constants, so evaluating `c` before `x` changes nothing."""
+        if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.NotEq)):
+            return node
+        sides = (node.left, node.comparators[0])
+        for i, cond in enumerate(sides):
+            other = sides[1 - i]
+            if ExpressionRewriteMixin._mixes_str_and_number(cond) and isinstance(
+                    other, (ast.Name, ast.Constant)):
+                arms = [[arm, other] if i == 0 else [other, arm]
+                        for arm in (cond.body, cond.orelse)]
+                compares = [
+                    ast.Compare(copy.deepcopy(a), node.ops, [copy.deepcopy(b)]) for a, b in arms
+                ]
+                return ast.fix_missing_locations(
+                    ast.copy_location(ast.IfExp(cond.test, *compares), node))
         return node
+
+    @staticmethod
+    def _mixes_str_and_number(node):
+        """`a if c else b` with a name or constant `c`, and constants `a` and `b` of which one is
+        a str and the other an int, a float or a bool."""
+        if not (isinstance(node, ast.IfExp) and isinstance(node.test, (ast.Name, ast.Constant))):
+            return False
+        arms = (node.body, node.orelse)
+        if not all(
+                isinstance(a, ast.Constant) and type(a.value) in (str, int, float, bool)
+                for a in arms):
+            return False
+        return isinstance(arms[0].value, str) != isinstance(arms[1].value, str)
 
     @staticmethod
     def _literal_list_truth(node):
@@ -894,10 +1163,17 @@ for {i} in range(0, len({seq})):
     def visit_BoolOp(self, node):
         """Fold the operands decided by a list literal on the left: `[1] and x` is `x`,
         `[] and x` is `[]`, `[1] or x` is `[1]` and `[] or x` is `x`, so the result has the
-        type of the operand that is kept."""
+        type of the operand that is kept. `(a and b) and c` has the value of `a and b and c`,
+        so a nested operand with the same operator is spliced in."""
         node = self.generic_visit(node)
         is_and = isinstance(node.op, ast.And)
-        values = list(node.values)
+        values = []
+        for value in node.values:
+            if isinstance(value, ast.BoolOp) and type(value.op) is type(node.op):
+                values.extend(value.values)
+            else:
+                values.append(value)
+        node.values = list(values)
         while len(values) > 1:
             truth = self._literal_list_truth(values[0])
             if truth is None:

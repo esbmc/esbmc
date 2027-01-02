@@ -606,6 +606,42 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "python_adjust S1 adjust_type keeps a rebuilt union's alignments",
+  "[python-adjust]")
+{
+  // Expanding the macro member rebuilds the union, which must still be padded
+  // to its explicit alignment rather than to the member's own.
+  config.ansi_c.set_data_model(configt::LP64);
+
+  contextt ctx;
+  symbolt alias;
+  alias.id = alias.name = "py_field_alias";
+  alias.mode = "Python";
+  alias.is_type = true;
+  alias.is_macro = true;
+  alias.set_type(get_int32_type());
+  ctx.add(alias);
+
+  type2tc t = union_type2tc(
+    std::vector<type2tc>{symbol_type2tc("py_field_alias")},
+    std::vector<irep_idt>{"i"},
+    std::vector<irep_idt>{"i"},
+    "U2",
+    false,
+    16,
+    32);
+
+  python_adjust adjuster(ctx);
+  adjuster.adjust_type(t);
+
+  const union_type2t &ut = to_union_type(t);
+  REQUIRE(ut.members.front() == get_int32_type());
+  REQUIRE(ut.members.back()->get_width() == 128);
+  REQUIRE(ut.alignment == 16);
+  REQUIRE(ut.max_field_alignment == 32);
+}
+
+TEST_CASE(
   "python_adjust S1 adjust_type completes a struct member's macro type",
   "[python-adjust]")
 {
@@ -627,13 +663,20 @@ TEST_CASE(
     std::vector<irep_idt>{"v"},
     std::vector<irep_idt>{"v"},
     "Rec1",
-    false);
+    false,
+    std::vector<irep_idt>{},
+    0,
+    irep_idt(),
+    false,
+    std::vector<irep_idt>{},
+    2);
 
   python_adjust adjuster(ctx);
   adjuster.adjust_type(t);
 
   REQUIRE(is_struct_type(t));
   REQUIRE(to_struct_type(t).members.at(0) == get_int32_type());
+  REQUIRE(to_struct_type(t).max_field_alignment == 2);
 }
 
 TEST_CASE(
@@ -1222,7 +1265,7 @@ void add_class_with_base(
   struct_typet legacy;
   legacy.tag(name);
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-" + base));
+  bases.get_sub().emplace_back("tag-" + base);
 
   symbolt tag;
   tag.id = tag.name = "tag-" + name;
@@ -1343,8 +1386,8 @@ TEST_CASE(
   struct_typet legacy;
   legacy.tag("M");
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-A"));
-  bases.get_sub().emplace_back(irept("tag-B"));
+  bases.get_sub().emplace_back("tag-A");
+  bases.get_sub().emplace_back("tag-B");
   symbolt tag;
   tag.id = tag.name = "tag-M";
   tag.mode = "Python";
@@ -1394,7 +1437,7 @@ TEST_CASE(
     legacy.components().push_back(i);
   }
   exprt &bases = static_cast<exprt &>(legacy.add("bases"));
-  bases.get_sub().emplace_back(irept("tag-Exception"));
+  bases.get_sub().emplace_back("tag-Exception");
   symbolt tag;
   tag.id = tag.name = "tag-E";
   tag.mode = "Python";

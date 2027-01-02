@@ -1,0 +1,6 @@
+CORE
+main.c
+--bitwuzla --64 --smt-formula-too
+bvule.*#b0{58}101100\)
+^VERIFICATION FAILED$
+FAILED.*dereference failure: array bounds violated

@@ -4,6 +4,7 @@
 #include <solvers/smt/tuple/smt_tuple_node.h>
 #include <sstream>
 #include <util/expr/base_type.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/lang/c_types.h>
 
 smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
@@ -12,7 +13,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
   // a fresh name and assigning members into it.
   std::string name = ctx->mk_fresh_name("tuple_create::");
   // Add a . suffix because this is of tuple type.
-  name += ".";
+  name += '.';
 
   tuple_node_smt_ast *result = new tuple_node_smt_ast(
     *this, ctx, ctx->convert_sort(structdef->type), name);
@@ -20,7 +21,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
 
   for (size_t i = 0; i < structdef->get_num_sub_exprs(); i++)
   {
-    smt_astt tmp = ctx->convert_ast(*structdef->get_sub_expr(i));
+    smt_astt tmp = ctx->ir_ieee_api->stored(*structdef->get_sub_expr(i));
     result->elements[i] = tmp;
   }
 
@@ -29,7 +30,7 @@ smt_astt smt_tuple_node_flattener::tuple_create(const expr2tc &structdef)
 
 smt_astt smt_tuple_node_flattener::tuple_fresh(smt_sortt s, std::string name)
 {
-  if (name == "")
+  if (name.empty())
     name = ctx->mk_fresh_name("tuple_fresh::") + ".";
 
   if (s->id == SMT_SORT_ARRAY)
@@ -59,7 +60,7 @@ smt_tuple_node_flattener::mk_tuple_symbol(const std::string &name, smt_sortt s)
   // again, thus accumulating dots. So don't.
   std::string name2 = name;
   if (name2[name2.size() - 1] != '.')
-    name2 += ".";
+    name2 += '.';
 
   assert(s->id != SMT_SORT_ARRAY);
   return new tuple_node_smt_ast(*this, ctx, s, name2);
@@ -210,7 +211,7 @@ expr2tc smt_tuple_node_flattener::tuple_get_rec(tuple_node_smt_astt tuple)
 
   // If this tuple was free and never read, don't attempt to extract data from
   // it. There isn't any.
-  if (tuple->elements.size() == 0)
+  if (tuple->elements.empty())
   {
     for (unsigned int i = 0; i < members.size(); i++)
       outmem.emplace_back();
@@ -282,8 +283,8 @@ smt_astt smt_tuple_node_flattener::tuple_array_of(
 {
   uint64_t elems = 1ULL << array_size;
   type2tc array_type = array_type2tc(init_val->type, gen_ulong(elems), false);
-  smt_sortt array_sort = new smt_sort(
-    SMT_SORT_ARRAY, array_type, array_size, ctx->convert_sort(init_val->type));
+  smt_sortt array_sort = own_sort(new smt_sort(
+    SMT_SORT_ARRAY, array_type, array_size, ctx->convert_sort(init_val->type)));
 
   return array_conv.convert_array_of_wsort(
     ctx->convert_ast(init_val), array_size, array_sort);
@@ -291,20 +292,7 @@ smt_astt smt_tuple_node_flattener::tuple_array_of(
 
 smt_sortt smt_tuple_node_flattener::mk_struct_sort(const type2tc &type)
 {
-  if (is_array_type(type))
-  {
-    const array_type2t &arrtype = to_array_type(type);
-    assert(
-      !is_array_type(arrtype.subtype) &&
-      "Arrays dimensions should be flattened by the time they reach tuple "
-      "interface");
-    unsigned int dom_width = array_domain_width_or_word_size(arrtype);
-
-    return new smt_sort(
-      SMT_SORT_ARRAY, type, dom_width, ctx->convert_sort(arrtype.subtype));
-  }
-
-  return new smt_sort(SMT_SORT_STRUCT, type);
+  return flattened_struct_sort(*ctx, type);
 }
 
 void smt_tuple_node_flattener::add_tuple_constraints_for_solving()

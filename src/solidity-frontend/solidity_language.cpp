@@ -21,36 +21,12 @@ CC_DIAGNOSTIC_POP()
 #include <clang-cpp-frontend/clang_cpp_convert.h>
 #include <c2goto/cprover_library.h>
 #include <util/lang/c_link.h>
+#include <util/base/boost_process.h>
 #include <util/base/filesystem.h>
 #include <unordered_set>
 #include <unordered_map>
 #include <cstdlib>
 #include <regex>
-
-// Use boost::process v1 on macOS or when Boost >= 1.87. The umbrella
-// header layout differs between Boost releases:
-//
-//   - Boost <= 1.86: `boost/process.hpp` IS v1 (v2 not yet shipped),
-//                    namespace `boost::process`.
-//   - Boost == 1.87: `boost/process/v1.hpp` umbrella exists; the
-//                    default `boost/process.hpp` switched to v2.
-//                    Use the umbrella, namespace `boost::process::v1`.
-//   - Boost >= 1.88: the `boost/process/v1.hpp` umbrella was removed;
-//                    v1 is still shipped under `boost/process/v1/*.hpp`
-//                    subheaders. Include the ones we use.
-#if defined(__APPLE__) || (BOOST_VERSION == 108700)
-#  include <boost/process/v1.hpp>
-namespace bp = boost::process::v1;
-#elif BOOST_VERSION >= 108800
-#  include <boost/process/v1/child.hpp>
-#  include <boost/process/v1/io.hpp>
-#  include <boost/process/v1/pipe.hpp>
-#  include <boost/process/v1/search_path.hpp>
-namespace bp = boost::process::v1;
-#else
-#  include <boost/process.hpp>
-namespace bp = boost::process;
-#endif
 
 languaget *new_solidity_language()
 {
@@ -88,7 +64,7 @@ std::string solidity_languaget::get_temp_file()
   static std::once_flag flag;
   static std::string p;
 
-  std::call_once(flag, [&]() {
+  std::call_once(flag, [&] {
     p = file_operations::create_tmp_dir("esbmc_solidity_temp-%%%%-%%%%-%%%%")
           .path();
     boost::filesystem::create_directories(p);
@@ -323,11 +299,12 @@ bool solidity_languaget::convert_intrinsics(contextt &context)
   if (converter.convert())
     return true;
 
-  // The C++ contract-intrinsic header defines __ESBMC_return_value as a
-  // C++ definition. The Solidity operational-model goto binary (sol64)
-  // also carries it as a C-mode symbol. Drop the C++ version here so the
-  // phase-2 add_cprover_library merge does not see a duplicate.
-  context.erase_symbol("c:@__ESBMC_return_value");
+  // The Solidity operational-model goto binary (sol64) carries
+  // __ESBMC_return_value as a C-mode symbol. Drop a C++ one, if the
+  // intrinsics made it, so the phase-2 add_cprover_library merge does not see
+  // a duplicate.
+  if (context.find_symbol("c:@__ESBMC_return_value"))
+    context.erase_symbol("c:@__ESBMC_return_value");
 
   return false;
 }
@@ -365,7 +342,7 @@ bool solidity_languaget::typecheck(contextt &context, const std::string &module)
   // adjusted by c2goto's clang_c_adjust).
   std::unordered_map<std::string, exprt> saved_values;
   new_context.Foreach_operand([&](symbolt &s) {
-    if (lib_symbols.count(s.id.as_string()) && s.get_value().is_not_nil())
+    if (lib_symbols.contains(s.id.as_string()) && s.get_value().is_not_nil())
       saved_values[s.id.as_string()] = s.get_value();
   });
 

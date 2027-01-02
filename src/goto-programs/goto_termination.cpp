@@ -5,37 +5,41 @@
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/std_expr.h>
+#include <util/symtab/symbol_generator.h>
 #include <algorithm>
-#include <functional>
 #include <map>
 #include <unordered_set>
 #include <vector>
 
 namespace
 {
+/// Whether the witness ASSUME(@p guard) may be added for a no-op-cycle IF. It
+/// asserts that some state satisfies the guard, not that the program reaches
+/// one: `for (i = 0; i < n; i++) if (i == 2 && k == 7) continue;` has no such
+/// state when k stays 0. The assumption then hides every exit, which reads as
+/// non-termination (#13321). The recurrent-state check looks for a reachable
+/// state that repeats. Only a constant guard is kept.
+bool noop_witness_holds(const expr2tc &guard)
+{
+  bool constant = true;
+  for_each_subexpr(
+    guard, [&constant](const expr2tc &e) { constant &= !is_symbol2t(e); });
+  return constant;
+}
+
 /// Look for "no-op-cycle" branches in the loop body: an IF whose
 /// guard-taken path reaches the back-edge without crossing any
 /// state-modifying instruction. If found, inject ASSUME(guard) as
 /// an inductive-step-only instruction right before the loop_head,
 /// pinning IS to a fixed-point state.
 ///
-/// Catches programs like Ex03 (`while (i < 0) if (i != -5) i++;`)
-/// where there is a state (`i = -5`) at which the loop body has no
-/// effect, so the loop is non-terminating. K-induction's vanilla IS
-/// can't decide these — for an arbitrary havoced state, most
-/// iterates do reach the marker, so IS reports SAT ("unable to
-/// prove"). Pinning to the fixed-point state lets IS prove
-/// marker-unreachable → UNSAT → non-termination.
-///
-/// Multiple no-op paths are conjoined: each contributes an
-/// independent ASSUME. The first one whose guard is satisfiable
-/// (together with the entry condition) yields the witness.
+/// See noop_witness_holds for the guards this applies to.
 ///
 /// Runs AFTER goto_k_induction has transformed every loop, so the
 /// loop_head IF has moved (insert_swap shuffles instruction content
 /// between slots without exchanging location_number). The actual IF
 /// iterator is found via the back-edge's target — kinduction's
-/// adjust_loop_head_and_exit retargets the back-edge at the post-
+/// retarget_back_edge points the back-edge at the post-
 /// havoc loop_head.
 void inject_noop_cycle_assumes(
   goto_functiont &goto_function,
@@ -161,50 +165,7 @@ void inject_noop_cycle_assumes(
     if (!noop)
       continue;
 
-    // The witness ASSUME(p->guard) is only sound if p->guard is a
-    // genuine fixed-point invariant of the cycle — i.e. its value is
-    // the same on entry to every iteration. If any variable in the
-    // guard is *reassigned* earlier in the same iteration (between the
-    // loop head and the IF), then the guard is recomputed each round
-    // and pinning it does not describe a real recurrent state. The
-    // canonical offender is `while (1) { x = nondet(); if (x == 0)
-    // return; }`: the `if (x != 0)` continue-branch looks like a
-    // no-op cycle, but x is freshly havoced every iteration, so
-    // ASSUME(x != 0) just pins the loop to the non-exiting branch and
-    // manufactures non-termination. Skip the witness in that case.
-    std::unordered_set<irep_idt, irep_id_hash> guard_syms;
-    {
-      std::function<void(const expr2tc &)> collect = [&](const expr2tc &e) {
-        if (is_nil_expr(e))
-          return;
-        if (is_symbol2t(e))
-          guard_syms.insert(to_symbol2t(e).thename);
-        else
-          e->foreach_operand([&](const expr2tc &c) { collect(c); });
-      };
-      collect(p->guard);
-    }
-    bool guard_var_reassigned = false;
-    for (auto q = if_it; q != p && !guard_var_reassigned; ++q)
-    {
-      if (q->is_assign())
-      {
-        const code_assign2t &a = to_code_assign2t(q->code);
-        if (
-          is_symbol2t(a.target) &&
-          guard_syms.count(to_symbol2t(a.target).thename))
-          guard_var_reassigned = true;
-      }
-      else if (q->is_function_call())
-      {
-        const code_function_call2t &fc = to_code_function_call2t(q->code);
-        if (
-          !is_nil_expr(fc.ret) && is_symbol2t(fc.ret) &&
-          guard_syms.count(to_symbol2t(fc.ret).thename))
-          guard_var_reassigned = true;
-      }
-    }
-    if (guard_var_reassigned)
+    if (!noop_witness_holds(p->guard))
       continue;
 
     // p's guard is the IF's "taken" condition. Splice an ASSUME of
@@ -233,11 +194,8 @@ bool loop_is_is_unreliable(const loopst &loop)
   if (!modified.empty())
   {
     // Pointer-only-modified loops: k-induction's havoc emits
-    // `ASSIGN p = NONDET(ptr_t)` for each modified pointer. Under
-    // --add-symex-value-sets symex constrains the post-havoc value
-    // to remain inside the pre-havoc points-to set, so the
-    // dereferences are sound (they hit the same memory). But the
-    // *contents* of that memory are still whatever the pre-loop
+    // `ASSIGN p = NONDET(ptr_t)` for each modified pointer. The
+    // *contents* of the memory the loop walks are still whatever the pre-loop
     // state placed there — the havoc doesn't randomise the memory
     // the pointers refer to. For loops whose termination depends on
     // what's read through those pointers (e.g. strrchr's
@@ -247,10 +205,8 @@ bool loop_is_is_unreliable(const loopst &loop)
     //
     // Pre-merge HEAD had a dedicated `has_pointer_only_loop`
     // function gating IS for exactly this shape; the upstream
-    // k-induction merge removed it on the claim that the value-set
-    // assume made it unnecessary. The assume protects pointer
-    // *aliasing* but not pointed-to-data, so the gate is still
-    // needed.
+    // k-induction merge removed it. The havoc does not cover
+    // pointed-to data, so the gate is still needed.
     for (const auto &v : modified)
     {
       if (!is_pointer_type(v->type))
@@ -291,9 +247,20 @@ bool loop_is_is_unreliable(const loopst &loop)
   return false;
 }
 
-/// Place an ASSERT(false) on every edge that leaves a loop,
+/// A marker for a loop with an entry flag fails only once the loop is entered,
+/// and any other only once some loop has completed an iteration.
+expr2tc exit_marker_guard(
+  const loop_entry_flagst &entered,
+  const goto_programt::targett &loop_head,
+  const expr2tc &iterated)
+{
+  const auto flag = entered.find(&*loop_head);
+  return not2tc(flag == entered.end() ? iterated : flag->second);
+}
+
+/// Place an exit_marker_guard assertion on every edge that leaves a loop,
 /// preserving each edge's original successor so CFG semantics are
-/// unchanged.
+/// unchanged. A return inside a loop gets an ASSERT(false).
 ///
 /// Loop identification uses a fresh goto_loopst over the post-
 /// transformation function body (the natural-loop notion is stable
@@ -305,13 +272,13 @@ bool loop_is_is_unreliable(const loopst &loop)
 ///      genuine exit edges (top-test, break, early-return-as-goto,
 ///      goto-label-outside-loop, switch-case branches that escape).
 ///   2. Group exits by their original target. For each unique target
-///      T, insert an ASSERT(false); GOTO T immediately before T, and
+///      T, insert the assertion and a GOTO T immediately before T, and
 ///      retarget every exit edge that originally went to T to point
 ///      at that marker. This preserves each edge's successor
 ///      exactly.
 ///   3. For do-while loops (conditional back-edge), the natural
 ///      fall-through past the back-edge is also an exit. Splice an
-///      ASSERT(false) at std::next(loop_exit); the marker falls
+///      marker at std::next(loop_exit); the marker falls
 ///      through to its original successor and so preserves semantics
 ///      for that path too.
 ///
@@ -326,7 +293,9 @@ bool loop_is_is_unreliable(const loopst &loop)
 void insert_markers_for_function(
   const irep_idt &function_name,
   goto_functionst &goto_functions,
-  goto_functiont &goto_function)
+  goto_functiont &goto_function,
+  const loop_entry_flagst &entered,
+  const expr2tc &iterated)
 {
   goto_programt &body = goto_function.body;
   goto_loopst loops(function_name, goto_functions, goto_function);
@@ -355,6 +324,8 @@ void insert_markers_for_function(
   {
     goto_programt::targett loop_head = info.head;
     goto_programt::targett loop_exit = info.back;
+    const expr2tc marker_guard =
+      exit_marker_guard(entered, loop_head, iterated);
     const unsigned head_loc = loop_head->location_number;
     const unsigned exit_loc = loop_exit->location_number;
 
@@ -415,7 +386,7 @@ void insert_markers_for_function(
       // the marker.
       goto_programt::instructiont marker;
       marker.type = ASSERT;
-      marker.guard = gen_false_expr();
+      marker.guard = marker_guard;
       marker.location = orig_target->location;
       marker.location.comment("termination per-loop marker");
       marker.function = function_name;
@@ -469,7 +440,7 @@ void insert_markers_for_function(
       {
         goto_programt::instructiont marker;
         marker.type = ASSERT;
-        marker.guard = gen_false_expr();
+        marker.guard = marker_guard;
         marker.location = post->location;
         marker.location.comment("termination per-loop marker");
         marker.function = function_name;
@@ -546,7 +517,7 @@ bool body_unconditionally_aborts(
       const code_function_call2t &call = to_code_function_call2t(inst.code);
       if (!is_symbol2t(call.function))
         return false;
-      if (aborts.count(to_symbol2t(call.function).thename))
+      if (aborts.contains(to_symbol2t(call.function).thename))
       {
         saw_abort = true;
         continue;
@@ -571,7 +542,7 @@ void build_abort_summary(
     changed = false;
     for (const auto &kv : goto_functions.function_map)
     {
-      if (aborts.count(kv.first))
+      if (aborts.contains(kv.first))
         continue;
       if (body_unconditionally_aborts(kv.second, aborts))
       {
@@ -590,14 +561,11 @@ void build_abort_summary(
 ///     ASSERT(false). The call unconditionally exits, so the marker
 ///     fires unconditionally on the abort path.
 ///
-///   * Calls to `__VERIFIER_assert(cond)`: emit ASSERT(cond). The
-///     SV-COMP wrapper aborts iff cond is false, so the marker fires
-///     exactly when the abort path would be taken. The call-site
+///   * Calls to `assert(cond)`: emit ASSERT(cond), which fires exactly
+///     when the abort path would be taken. A function of the program that
+///     aborts has its marker inside abort() instead. The call-site
 ///     argument is already expressed in caller-local terms, so no
-///     parameter substitution is needed — we don't inspect the
-///     wrapper's body at all. The wrapper's SV-COMP definition is
-///     fixed; recognising it by name is sound across the entire
-///     benchmark set.
+///     parameter substitution is needed.
 ///
 /// Without these markers, programs whose only real loop exit is via
 /// the call would produce a vacuous IS counterexample — the natural-
@@ -615,20 +583,7 @@ void insert_abort_call_markers_for_function(
   goto_functiont &goto_function,
   const abort_sett &aborts)
 {
-  // Conditional-abort wrappers: functions of shape
-  //   void name(T cond) { if (!cond) abort(); }
-  // SV-COMP and its derivative benchmarks ship several such wrappers
-  // under different names. We recognise them by name and emit
-  // ASSERT(cond) before each call. Both bare and clang-mangled forms
-  // are listed to match the convention in seed_abort_set.
-  const abort_sett conditional_abort_wrappers = {
-    "__VERIFIER_assert",
-    "c:@F@__VERIFIER_assert",
-    "assume_abort_if_not",
-    "c:@F@assume_abort_if_not",
-    "assert",
-    "c:@F@assert",
-  };
+  const abort_sett asserts = {"assert", "c:@F@assert"};
 
   goto_programt &body = goto_function.body;
   goto_loopst loops(function_name, goto_functions, goto_function);
@@ -673,22 +628,15 @@ void insert_abort_call_markers_for_function(
         continue;
       const irep_idt &callee = to_symbol2t(call.function).thename;
 
-      if (aborts.count(callee))
+      if (aborts.contains(callee))
       {
         marks.push_back({p, expr2tc()}); // unconditional ASSERT(false)
         continue;
       }
 
-      // Conditional-abort wrappers: shape `void name(T cond) { if
-      // (!cond) abort(); }`. SV-COMP and its derivative benchmarks
-      // ship several such wrappers under different names — recognise
-      // them by name and emit ASSERT(cond) before each call. The
-      // call-site argument is already the caller's expression for
-      // cond, so no parameter substitution is needed. For integer
-      // cond (the typical signature in SV-COMP), coerce to bool via
-      // `cond != 0` so the assertion guard has bool type downstream
-      // in the solver.
-      if (conditional_abort_wrappers.count(callee))
+      // An integer cond is coerced to bool via `cond != 0`, so the
+      // assertion guard has bool type downstream in the solver.
+      if (asserts.contains(callee))
       {
         if (call.operands.empty() || is_nil_expr(call.operands[0]))
           continue;
@@ -716,12 +664,69 @@ void insert_abort_call_markers_for_function(
   }
 }
 
+expr2tc iterated_flag(contextt &context)
+{
+  symbol_generator names("c:@__ESBMC_termination$");
+  symbolt &symbol = names.new_symbol(context, get_bool_type(), "iterated");
+  symbol.static_lifetime = true;
+  return symbol2tc(get_bool_type(), symbol.id);
+}
+
+/// Clear @p iterated where the program starts and set it at every back edge. A
+/// library function that ends the program gets a marker there:
+/// insert_abort_call_markers_for_function sees a call to abort() in a loop, not
+/// one in a function that the loop calls.
+void record_iterations(goto_functionst &goto_functions, const expr2tc &iterated)
+{
+  const auto insert_before = [](
+                               goto_programt &body,
+                               goto_programt::targett at,
+                               goto_programt::instructiont i) {
+    i.location = at->location;
+    if (i.is_assert())
+    {
+      i.location.comment("termination abort-call marker");
+      // --no-assertions drops the assertions of the user.
+      i.location.user_provided(false);
+    }
+    i.function = at->function;
+    i.inductive_step_instruction = true;
+    body.insert_swap(at, i);
+  };
+  goto_programt::instructiont set, clear, marker;
+  set.make_assignment();
+  set.code = code_assign2tc(iterated, gen_true_expr());
+  clear.make_assignment();
+  clear.code = code_assign2tc(iterated, gen_false_expr());
+  marker.make_assertion(not2tc(iterated));
+
+  Forall_goto_functions (it, goto_functions)
+  {
+    goto_programt &body = it->second.body;
+    for (auto i = body.instructions.begin(); i != body.instructions.end(); ++i)
+    {
+      if (i->is_backwards_goto())
+        insert_before(body, i, set);
+      else if (body.hide && i->is_assume() && is_false(i->guard))
+        insert_before(body, i, marker);
+      else
+        continue;
+      ++i;
+    }
+  }
+
+  goto_programt &entry =
+    goto_functions.function_map.at(goto_functions.main_id()).body;
+  insert_before(entry, entry.instructions.begin(), clear);
+  goto_functions.update();
+}
+
 } // namespace
 
 void goto_termination(
   goto_functionst &goto_functions,
-  optionst &options,
-  const namespacet &ns)
+  contextt &context,
+  optionst &options)
 {
   // Build the Aborts summary first so insert_abort_call_markers_for_
   // function can recognise abort/_Exit/__assert_fail and user-level
@@ -732,9 +737,18 @@ void goto_termination(
   // Apply k-induction's per-loop havoc + assume-entry-cond to every
   // function uniformly. __ESBMC_main is loop-free so this is a no-op
   // there; library helpers (body.hide) DO have loops but those are
-  // explicitly skipped in the per-function pass below.
-  goto_k_induction(
-    goto_functions, ns, options.get_bool_option("multi-property"));
+  // explicitly skipped in the per-function pass below. Its result gates
+  // the inductive step, as on the reachability path.
+  // A loop that the state before it does not enter keeps that state: assuming
+  // its entry condition there would make every later state unreachable, which
+  // reads as non-termination (#10856, #14603).
+  loop_entry_flagst entered;
+  bool any_unreliable_is_loop = goto_k_induction(
+    goto_functions,
+    &context,
+    options.get_bool_option("multi-property"),
+    &entered);
+  const expr2tc iterated = iterated_flag(context);
 
   // Per-function pass: inject no-op-cycle ASSUMEs, gate IS for loops
   // that would make IS UNSAT unsound, and insert termination
@@ -742,7 +756,6 @@ void goto_termination(
   // loop markers would be reachable from every program via
   // stdlib/pthread chains and defeat IS-UNSAT discrimination, and
   // their havoc'd loops shouldn't trigger the program-wide IS gate.
-  bool any_unreliable_is_loop = false;
   Forall_goto_functions (it, goto_functions)
   {
     if (!it->second.body_available)
@@ -783,7 +796,8 @@ void goto_termination(
     // Runs on library helpers too, so a program whose only loop lives
     // inside a hidden operational model (e.g. main() { memset(...); })
     // still has a termination claim for IS/FC to discharge.
-    insert_markers_for_function(it->first, goto_functions, it->second);
+    insert_markers_for_function(
+      it->first, goto_functions, it->second, entered, iterated);
 
     // Re-number the function body before constructing another
     // `goto_loopst`. The marker pass inserts fresh ASSERT/GOTO
@@ -808,6 +822,7 @@ void goto_termination(
   }
 
   goto_functions.update();
+  record_iterations(goto_functions, iterated);
 
   if (any_unreliable_is_loop)
     options.set_option("disable-inductive-step", true);

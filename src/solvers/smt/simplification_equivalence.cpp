@@ -61,11 +61,11 @@ const expr2tc &rounding_mode_of(const expr2tc &expr)
 /** Whether every backend can build the rounding mode @p expr asks for.
  *
  *  A symbolic rounding mode makes convert_rounding_mode() build an ite over all
- *  five modes, ROUND_TO_AWAY among them, and the Z3 and CVC5 backends abort()
- *  on that one rather than returning a term -- so does a literal ROUND_TO_AWAY.
+ *  five modes, ROUND_TO_AWAY among them, and the CVC5 backend aborts on that
+ *  one rather than returning a term -- so does a literal ROUND_TO_AWAY.
  *  abort() is not something check()'s catch can turn back into a decline, so
  *  the shape has to be refused before conversion sees it. The abort is a defect
- *  in those backends (Bitwuzla builds RNA happily) and is reachable without
+ *  in that backend (Bitwuzla and Z3 build RNA) and is reachable without
  *  this check at all; declining here is not a fix for it. */
 bool convertible_rounding_mode(const expr2tc &expr)
 {
@@ -122,6 +122,13 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_overflow2t(expr))
     return true;
 
+  // Past its extent a lambda array is unconstrained in the solver, while the
+  // simplifier reads the body there; the bounds claims decide such a read, not
+  // the rewrite. The solver's witness is an out-of-range index, and finding it
+  // took over 85 s at extent 250 (array_loop_summary_*).
+  if (is_index2t(expr) && is_array_lambda2t(to_index2t(expr).source_value))
+    return true;
+
   if (!convertible_rounding_mode(expr))
     return true;
 
@@ -131,7 +138,7 @@ bool is_unstatable_shape(const expr2tc &expr)
   if (is_constant_fixedbv2t(expr) && expr->type->get_width() > 64)
     return true;
 
-  // Byte ops over an aggregate. convert_byte_extract() asserts outright on an
+  // Byte ops over an aggregate. convert_byte_extract() reads an
   // array source, and over a struct the simplifier reasons about members while
   // conversion reasons about a flat bitvector -- the two disagree on shapes
   // this check cannot arbitrate. The pipeline lowers aggregates before
@@ -393,7 +400,7 @@ smt_convt &simplification_equivalence_checkert::solver()
 {
   // create_solver() simplifies, but detail::run()'s reentrancy flag is
   // thread-local and already set for this thread, so it cannot recurse back in.
-  std::lock_guard<std::mutex> lock(solvers_mutex);
+  std::scoped_lock lock(solvers_mutex);
   std::unique_ptr<smt_convt> &c = solvers[std::this_thread::get_id()];
   if (!c)
     c.reset(create_solver("", ns, options));
@@ -402,11 +409,49 @@ smt_convt &simplification_equivalence_checkert::solver()
 
 void simplification_equivalence_checkert::drop_solver()
 {
-  std::lock_guard<std::mutex> lock(solvers_mutex);
+  std::scoped_lock lock(solvers_mutex);
   solvers.erase(std::this_thread::get_id());
 }
 
+std::size_t simplification_equivalence_checkert::pair_hasht::operator()(
+  const std::pair<expr2tc, expr2tc> &p) const
+{
+  return (irep2_hash()(p.first) * 31) + irep2_hash()(p.second);
+}
+
 simplification_equivalencet simplification_equivalence_checkert::check(
+  const expr2tc &before,
+  const expr2tc &after,
+  std::string *witness)
+{
+  if (is_nil_expr(before) || is_nil_expr(after))
+    return decide(before, after, witness);
+  const std::pair<expr2tc, expr2tc> key{before, after};
+  {
+    std::scoped_lock lock(verdicts_mutex);
+    if (auto it = verdicts.find(key); it != verdicts.end())
+    {
+      if (it->second.first == simplification_equivalencet::equivalent)
+        ++simplification_check_stats::proved;
+      if (witness)
+        *witness = it->second.second;
+      return it->second.first;
+    }
+  }
+
+  std::string found;
+  const simplification_equivalencet verdict = decide(before, after, &found);
+  if (verdict != simplification_equivalencet::skipped)
+  {
+    std::scoped_lock lock(verdicts_mutex);
+    verdicts.emplace(key, std::make_pair(verdict, found));
+  }
+  if (witness)
+    *witness = found;
+  return verdict;
+}
+
+simplification_equivalencet simplification_equivalence_checkert::decide(
   const expr2tc &before,
   const expr2tc &after,
   std::string *witness)

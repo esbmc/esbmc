@@ -1,10 +1,13 @@
 #include "string_builder.h"
 #include "python_converter.h"
 #include <python-frontend/type/type_handler.h>
+#include <python-frontend/type/type_utils.h>
 #include <python-frontend/python_expr_builder.h>
 #include <util/arith/arith_tools.h>
 #include <util/irep/std_code.h>
 #include <util/expr/expr_util.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 #include <python-frontend/python_frontend_limits.h>
 #include <optional>
 #include <stdexcept>
@@ -94,8 +97,9 @@ std::vector<exprt> string_builder::extract_string_chars(
         {
           try
           {
-            BigInt char_val =
-              binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+            BigInt char_val = binary2integer(
+              ch.value().as_string(),
+              is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
             if (char_val == 0)
               break;
           }
@@ -122,8 +126,9 @@ std::vector<exprt> string_builder::extract_string_chars(
       {
         try
         {
-          BigInt char_val =
-            binary2integer(ch.value().as_string(), ch.type().is_signedbv());
+          BigInt char_val = binary2integer(
+            ch.value().as_string(),
+            is_signedbv_type(python_expr::scalar_probe_type(ch.type())));
           if (char_val == 0)
             break;
         }
@@ -138,14 +143,15 @@ std::vector<exprt> string_builder::extract_string_chars(
   }
 
   // Handle single character (constant or symbolic)
-  if (expr.type().is_signedbv() || expr.type().is_unsignedbv())
+  const type2tc expr_type = python_expr::scalar_probe_type(expr.type());
+  if (is_signedbv_type(expr_type) || is_unsignedbv_type(expr_type))
   {
     if (expr.is_constant())
     {
       try
       {
         BigInt char_val =
-          binary2integer(expr.value().as_string(), expr.type().is_signedbv());
+          binary2integer(expr.value().as_string(), is_signedbv_type(expr_type));
         if (char_val != 0)
           chars.push_back(expr);
       }
@@ -197,27 +203,27 @@ exprt string_builder::build_string_literal(const std::string &str)
   return build_null_terminated_string(chars);
 }
 
-exprt string_builder::build_byte_string(const std::vector<uint8_t> &bytes)
-{
-  std::vector<exprt> chars;
-  chars.reserve(bytes.size());
-  for (uint8_t byte : bytes)
-    chars.push_back(make_char_constant(byte));
-
-  return build_null_terminated_string(chars);
-}
-
 exprt string_builder::ensure_null_terminated_string(exprt &e)
 {
   // Already a proper string array - return as is
-  if (e.type().is_array() && e.type().subtype() == char_type())
+  if (e.type().is_array() && type_utils::is_char_integer(e.type().subtype()))
     return e;
 
+  // The C models read chars up to a NUL; a bytes object holds wider integers.
+  if (
+    (e.type().is_array() || e.type().is_pointer()) &&
+    is_bv_type(type_utils::scalar_kind(e.type().subtype())) &&
+    !type_utils::is_char_integer(e.type().subtype()))
+    throw std::runtime_error(
+      "unsupported: a str operation on a bytes object or an array");
+
   // Single character constant - convert to null-terminated string
-  if (e.is_constant() && (e.type().is_signedbv() || e.type().is_unsignedbv()))
+  const type2tc e_type = python_expr::scalar_probe_type(e.type());
+  if (
+    e.is_constant() && (is_signedbv_type(e_type) || is_unsignedbv_type(e_type)))
   {
     BigInt char_val =
-      binary2integer(e.value().as_string(), e.type().is_signedbv());
+      binary2integer(e.value().as_string(), is_signedbv_type(e_type));
 
     std::vector<exprt> chars;
     chars.push_back(
@@ -302,7 +308,7 @@ exprt string_builder::concatenate_strings(
   // Only use direct concatenation if we successfully extracted chars from both
   // operands Otherwise, fall back to C function (for pointer types, symbolic
   // values, etc.)
-  if (combined_chars.size() > 0 && lhs_chars.size() > 0 && rhs_chars.size() > 0)
+  if (!combined_chars.empty() && !lhs_chars.empty() && !rhs_chars.empty())
   {
     // Build null-terminated result as a new array
     return build_null_terminated_string(combined_chars);
@@ -318,7 +324,7 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
   exprt count_expr;
 
   auto get_repeat_count = [this](const exprt &e) -> std::optional<long long> {
-    if (e.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(e.type())))
     {
       if (e.is_constant())
         return e.is_true() ? 1 : 0;
@@ -328,7 +334,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
           to_symbol_expr(e).get_identifier().as_string());
         if (sym && sym->get_value().is_constant())
         {
-          if (sym->get_value().type().is_bool())
+          if (
+            is_bool_type(
+              python_expr::scalar_probe_type(sym->get_value().type())))
             return sym->get_value().is_true() ? 1 : 0;
           BigInt val;
           if (!to_integer(sym->get_value(), val))
@@ -368,51 +376,30 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     exprt str_addr = str_handler_->get_array_base_address(str_nt);
 
     // Cast count to long long if needed
-    if (!(count.type().is_signedbv() || count.type().is_unsignedbv()))
+    const type2tc count_type = migrate_type(count.type());
+    if (!(is_signedbv_type(count_type) || is_unsignedbv_type(count_type)))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
-    else if (count.type().is_bool())
+    else if (is_bool_type(count_type))
     {
       exprt casted("typecast", long_long_int_type());
       casted.copy_to_operands(count);
-      count = casted;
+      count = std::move(casted);
     }
 
-    std::string func_name = "__python_str_repeat";
-    std::string func_symbol_id = "c:@F@" + func_name;
-
-    symbolt *repeat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-    if (!repeat_symbol)
-    {
-      symbolt new_symbol;
-      new_symbol.name = func_name;
-      new_symbol.id = func_symbol_id;
-      new_symbol.mode = "C";
-      new_symbol.is_extern = true;
-
-      code_typet repeat_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      repeat_type.return_type() = char_ptr;
-
-      code_typet::argumentt arg1(char_ptr);
-      code_typet::argumentt arg2(long_long_int_type());
-      repeat_type.arguments().push_back(arg1);
-      repeat_type.arguments().push_back(arg2);
-
-      new_symbol.set_type(migrate_type(repeat_type));
-      get_symbol_table().add(new_symbol);
-      repeat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-    }
-
+    const symbolt &repeat_symbol = char_ptr_model_function(
+      "__python_str_repeat",
+      {pointer_type2tc(char_type2()), long_long_int_type2()});
     return build_call_expr(
-      *repeat_symbol, gen_pointer_type(char_type()), {str_addr, count});
+      repeat_symbol, gen_pointer_type(char_type()), {str_addr, count});
   };
 
   // Get size (e.g.: "a" * 3)
-  if (rhs.type().is_signedbv() || rhs.type().is_bool())
+  const type2tc rhs_type = migrate_type(rhs.type());
+  if (is_signedbv_type(rhs_type) || is_bool_type(rhs_type))
   {
     auto count = get_repeat_count(rhs);
     if (!count)
@@ -439,7 +426,9 @@ exprt string_builder::handle_string_repetition(exprt &lhs, exprt &rhs)
     count_expr = rhs;
   }
   // Get size (e.g.: 3 * "a")
-  else if (lhs.type().is_signedbv() || lhs.type().is_bool())
+  else if (
+    is_signedbv_type(migrate_type(lhs.type())) ||
+    is_bool_type(migrate_type(lhs.type())))
   {
     auto count = get_repeat_count(lhs);
     if (!count)
@@ -524,44 +513,27 @@ exprt string_builder::concatenate_strings_via_c_function(
   exprt lhs_str = ensure_null_terminated_string(const_cast<exprt &>(lhs));
   exprt rhs_str = ensure_null_terminated_string(const_cast<exprt &>(rhs));
 
+  // Over a literal's address the model's copy runs to its 511-byte cap, and
+  // a second concat of that result never stops unwinding (#10579).
+  if (lhs_str.is_constant() && lhs_str.type().is_array())
+    lhs_str =
+      str_handler_->bind_string_to_tmp(lhs_str, "$concat_arg$", location);
+  if (rhs_str.is_constant() && rhs_str.type().is_array())
+    rhs_str =
+      str_handler_->bind_string_to_tmp(rhs_str, "$concat_arg$", location);
+
   // Get base addresses (pointers) for the strings
   exprt lhs_addr = str_handler_->get_array_base_address(lhs_str);
   exprt rhs_addr = str_handler_->get_array_base_address(rhs_str);
 
-  // Find or create the __python_str_concat function symbol
-  std::string func_name = "__python_str_concat";
-  std::string func_symbol_id = "c:@F@" + func_name;
-
-  symbolt *concat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!concat_symbol)
-  {
-    // Create the function symbol if it doesn't exist
-    symbolt new_symbol;
-    new_symbol.name = func_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    // Build function type: char* __python_str_concat(const char*, const char*)
-    code_typet concat_type;
-    typet char_ptr = gen_pointer_type(char_type());
-    concat_type.return_type() = char_ptr;
-
-    code_typet::argumentt arg1(char_ptr);
-    code_typet::argumentt arg2(char_ptr);
-    concat_type.arguments().push_back(arg1);
-    concat_type.arguments().push_back(arg2);
-
-    new_symbol.set_type(migrate_type(concat_type));
-
-    get_symbol_table().add(new_symbol);
-    concat_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  const symbolt &concat_symbol =
+    char_ptr_model_function("__python_str_concat", {char_ptr, char_ptr});
 
   // Create the function call: __python_str_concat(lhs, rhs)
   exprt concat_call = build_call_expr(
-    *concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
-  concat_call.location() = location;
+    concat_symbol, gen_pointer_type(char_type()), {lhs_addr, rhs_addr});
+  concat_call.location() = std::move(location);
 
   return concat_call;
 }
@@ -571,76 +543,110 @@ exprt string_builder::build_runtime_str_conversion_call(
   const typet &arg_type,
   const exprt &arg)
 {
-  const std::string func_symbol_id = "c:@F@" + fn_name;
-  symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!fn_symbol)
-  {
-    symbolt new_symbol;
-    new_symbol.name = fn_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    code_typet fn_type;
-    fn_type.return_type() = gen_pointer_type(char_type());
-    fn_type.arguments().push_back(code_typet::argumentt(arg_type));
-    new_symbol.set_type(migrate_type(fn_type));
-
-    get_symbol_table().add(new_symbol);
-    fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
+  const symbolt &fn_symbol =
+    char_ptr_model_function(fn_name, {migrate_type(arg_type)});
 
   exprt arg_expr = arg;
   if (arg_expr.type() != arg_type)
     arg_expr = build_typecast(arg_expr, arg_type);
 
-  return build_call_expr(*fn_symbol, gen_pointer_type(char_type()), {arg_expr});
+  return build_call_expr(fn_symbol, gen_pointer_type(char_type()), {arg_expr});
+}
+
+const symbolt &string_builder::char_ptr_model_function(
+  const std::string &fn_name,
+  const std::vector<type2tc> &arg_types)
+{
+  const std::string func_symbol_id = "c:@F@" + fn_name;
+  if (const symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id))
+    return *fn_symbol;
+
+  symbolt new_symbol;
+  new_symbol.name = fn_name;
+  new_symbol.id = func_symbol_id;
+  new_symbol.mode = "C";
+  new_symbol.is_extern = true;
+  new_symbol.set_type(function_type2(pointer_type2tc(char_type2()), arg_types));
+  get_symbol_table().add(new_symbol);
+  return *get_symbol_table().find_symbol(func_symbol_id);
+}
+
+exprt string_builder::list_model_argument(const exprt &list_expr)
+{
+  exprt list_arg =
+    list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr);
+  if (!type_handler::is_list_type(list_arg.type()))
+    list_arg = build_typecast(list_arg, get_type_handler().get_list_type());
+  return list_arg;
+}
+
+bool string_builder::is_str_value(const exprt &value)
+{
+  return type_utils::is_string_type(value.type()) &&
+         !type_utils::is_bytes_value(value.type());
 }
 
 exprt string_builder::build_runtime_str_join_call(
   const exprt &separator,
   const exprt &list_expr)
 {
-  const std::string fn_name = "__python_str_join";
-  const std::string func_symbol_id = "c:@F@" + fn_name;
+  if (is_str_value(list_expr))
+    return build_str_join_chars_call(separator, list_expr);
   const typet char_ptr = gen_pointer_type(char_type());
-  const typet list_ptr = get_type_handler().get_list_type();
-
-  symbolt *fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  if (!fn_symbol)
-  {
-    symbolt new_symbol;
-    new_symbol.name = fn_name;
-    new_symbol.id = func_symbol_id;
-    new_symbol.mode = "C";
-    new_symbol.is_extern = true;
-
-    code_typet fn_type;
-    fn_type.return_type() = char_ptr;
-    fn_type.arguments().push_back(code_typet::argumentt(char_ptr));
-    fn_type.arguments().push_back(code_typet::argumentt(list_ptr));
-    for (int i = 0; i < 3; ++i)
-      fn_type.arguments().push_back(code_typet::argumentt(size_type()));
-    new_symbol.set_type(migrate_type(fn_type));
-
-    get_symbol_table().add(new_symbol);
-    fn_symbol = get_symbol_table().find_symbol(func_symbol_id);
-  }
-
-  exprt sep_arg = str_handler_->get_array_base_address(separator);
-
-  exprt list_arg =
-    list_expr.type().is_pointer() ? list_expr : build_address_of(list_expr);
-  if (list_arg.type() != list_ptr)
-    list_arg = build_typecast(list_arg, list_ptr);
+  const symbolt &fn_symbol = char_ptr_model_function(
+    "__python_str_join",
+    {pointer_type2tc(char_type2()),
+     get_type_handler().get_list_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2()});
 
   const type_handler &types = get_type_handler();
   return build_call_expr(
-    *fn_symbol,
+    fn_symbol,
     char_ptr,
-    {sep_arg,
-     list_arg,
+    {str_handler_->get_array_base_address(separator),
+     list_model_argument(list_expr),
      types.tagged_scalar_type_id(long_long_int_type()),
      types.tagged_scalar_type_id(double_type()),
      types.tagged_scalar_type_id(bool_type())});
+}
+
+exprt string_builder::build_str_join_chars_call(
+  const exprt &separator,
+  const exprt &str)
+{
+  const type2tc char_ptr = pointer_type2tc(char_type2());
+  const symbolt &fn_symbol =
+    char_ptr_model_function("__python_str_join_chars", {char_ptr, char_ptr});
+  return build_call_expr(
+    fn_symbol,
+    gen_pointer_type(char_type()),
+    {str_handler_->get_array_base_address(separator),
+     str_handler_->get_array_base_address(str)});
+}
+
+exprt string_builder::build_runtime_list_repr_call(
+  const exprt &list_expr,
+  const std::string &model)
+{
+  const symbolt &fn_symbol = char_ptr_model_function(
+    model,
+    {get_type_handler().get_list_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2(),
+     size_type2()});
+
+  const type_handler &types = get_type_handler();
+  return build_call_expr(
+    fn_symbol,
+    gen_pointer_type(char_type()),
+    {list_model_argument(list_expr),
+     types.tagged_scalar_type_id(long_long_int_type()),
+     types.tagged_scalar_type_id(double_type()),
+     types.tagged_scalar_type_id(bool_type()),
+     types.tagged_scalar_type_id(types.get_typet("str", 0)),
+     from_integer(string_handler::nondet_str_buffer_size(), size_type())});
 }

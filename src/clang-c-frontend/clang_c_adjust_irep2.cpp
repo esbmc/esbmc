@@ -15,6 +15,17 @@
 #include <optional>
 #include <utility>
 
+/// A whole initialiser that is a function designator, as in
+/// `int (*p)(int) = g;`, has no parent for adjust_function_designators to decay
+/// it from, so it gets the &g sugar here, as clang_c_adjust::adjust_symbol
+/// gives it. A function's own value is its body and is left alone.
+static void decay_designator_initialiser(const symbolt &s, expr2tc &value)
+{
+  if (
+    !s.get_type().is_code() && is_symbol2t(value) && is_code_type(value->type))
+    value = address_of2tc(value->type, value, true);
+}
+
 bool clang_c_adjust_irep2::adjust()
 {
   // migrate_expr resolves a symbol's type through this thread-local namespace.
@@ -58,6 +69,8 @@ bool clang_c_adjust_irep2::adjust()
       const expr2tc before = s->get_value2();
       expr2tc value = before;
       adjust_expr(value);
+      if (sole_adjuster)
+        decay_designator_initialiser(*s, value);
       // Only write back a value this pass actually changed, so symbols it does
       // not touch never make the round trip (python_adjust takes the same care,
       // for the bitfield and alignment losses migrate_type cannot carry).
@@ -275,6 +288,7 @@ const clang_c_adjust_irep2::arm clang_c_adjust_irep2::arms[] = {
   {ARM(adjust_expression_statement), is_code_expression2t},
   {ARM(adjust_comma_type), is_code_comma2t},
   {ARM(adjust_struct), is_constant_struct2t},
+  {ARM(adjust_union), is_constant_union2t},
   {ARM(adjust_array_subtype), is_constant_array2t},
   {ARM(adjust_decl_init), is_code_decl2t},
   {ARM(adjust_ptr_mem), is_ptr_mem2t},
@@ -317,7 +331,7 @@ void clang_c_adjust_irep2::adjust_sole_arms(expr2tc &expr)
 /// information here.
 static bool is_width_suffixed(const std::string &name, const std::string &stem)
 {
-  if (name.compare(0, stem.size(), stem) != 0)
+  if (!name.starts_with(stem))
     return false;
   const std::string suffix = name.substr(stem.size());
   return suffix.empty() || suffix == "l" || suffix == "ll" || suffix == "g";
@@ -512,7 +526,7 @@ bool clang_c_adjust_irep2::adjust_float_builtin(
     expr = isinf2tc(arg);
   else if (compare_unscore_builtin(name, "isnormal"))
     expr = isnormal2tc(arg);
-  else if (compare_unscore_builtin(name, "signbit"))
+  else if (is_signbit_name(name))
     expr = signbit2tc(arg);
   // Exact spelling: `isinf_sign` is reserved, and compare_unscore_builtin's
   // "isinf" arm above matches a base name a program may reuse. Left as a call
@@ -533,7 +547,8 @@ bool clang_c_adjust_irep2::adjust_float_builtin(
     compare_unscore_builtin(name, "isfinite") ||
     compare_unscore_builtin(name, "finite"))
     expr = isfinite2tc(arg);
-  else if (compare_float_suffix(name, "sqrt"))
+  else if (
+    compare_float_suffix(name, "sqrt") && !config.ansi_c.use_fixed_for_float)
     // The legacy node carries no rounding_mode attribute, so migrate_expr
     // synthesises this symbol for it -- the same one adjust_complex_arith
     // names.
@@ -760,11 +775,78 @@ void clang_c_adjust_irep2::adjust_base_to_derived(expr2tc &expr)
     adjusted);
 }
 
+/// The address of one arm of a conditional operand. An arm that already binds
+/// a plain lvalue to the reference type is address_of(lvalue); taking its
+/// address again would address a pointer value (#11183).
+expr2tc
+clang_c_adjust_irep2::conditional_arm_address(const expr2tc &arm, bool implicit)
+{
+  const bool is_ref_ptr =
+    is_pointer_type(arm->type) &&
+    to_pointer_type(arm->type).ref_kind != pointer_ref_kindt::NONE;
+  if (is_ref_ptr && is_address_of2t(arm))
+    return address_of2tc(
+      to_pointer_type(arm->type).subtype,
+      to_address_of2t(arm).ptr_obj,
+      to_address_of2t(arm).implicit);
+
+  // The converter binds a plain lvalue arm with a cast to the reference
+  // type; the address is that of the lvalue, not of its value cast.
+  if (
+    is_ref_ptr && is_typecast2t(arm) && !is_nil_expr(to_typecast2t(arm).from) &&
+    !is_pointer_type(to_typecast2t(arm).from->type) &&
+    ns.follow(to_pointer_type(arm->type).subtype)->type_id ==
+      to_typecast2t(arm).from->type->type_id)
+  {
+    const expr2tc &lvalue = to_typecast2t(arm).from;
+    return address_of2tc(lvalue->type, lvalue, implicit);
+  }
+
+  expr2tc addr = address_of2tc(arm->type, arm, implicit);
+  adjust_address_of(addr);
+  return addr;
+}
+
+/// &(cond ? x : y) is (cond ? &x : &y), as clang_c_adjust::adjust_address_of
+/// distributes it. Returns false, leaving expr alone, when the arms are absent
+/// or differ in type.
+bool clang_c_adjust_irep2::distribute_address_of_conditional(expr2tc &expr)
+{
+  const address_of2t &a = to_address_of2t(expr);
+  const if2t &i = to_if2t(a.ptr_obj);
+  if (
+    is_nil_expr(i.true_value) || is_nil_expr(i.false_value) ||
+    i.true_value->type != i.false_value->type)
+    return false;
+
+  const expr2tc addr_true = conditional_arm_address(i.true_value, a.implicit);
+  const expr2tc addr_false = conditional_arm_address(i.false_value, a.implicit);
+  expr = if2tc(addr_true->type, i.cond, addr_true, addr_false, i.location);
+  return true;
+}
+
 void clang_c_adjust_irep2::adjust_address_of(expr2tc &expr)
 {
   const address_of2t &a = to_address_of2t(expr);
   if (is_nil_expr(a.ptr_obj))
     return;
+
+  if (is_if2t(a.ptr_obj) && distribute_address_of_conditional(expr))
+    return;
+
+  // A call returning T& or T&&, or a reference member, is a pointer flagged as
+  // a reference. Its address is that of the referenced object, not of the
+  // pointer value (#11179). A named reference already arrives dereferenced.
+  if (
+    is_pointer_type(a.ptr_obj->type) &&
+    to_pointer_type(a.ptr_obj->type).ref_kind != pointer_ref_kindt::NONE &&
+    !is_dereference2t(a.ptr_obj))
+  {
+    const type2tc &referent = to_pointer_type(a.ptr_obj->type).subtype;
+    const expr2tc deref = dereference2tc(referent, a.ptr_obj);
+    expr = address_of2tc(referent, deref, a.implicit);
+    return;
+  }
 
   // Test the operand's own type rather than ns.follow's resolution of it:
   // migrate_type lowers an incomplete struct to an infinitely sized uint8
@@ -837,13 +919,42 @@ void clang_c_adjust_irep2::adjust_struct(expr2tc &expr)
   const struct_type2t &st = to_struct_type(padded);
   std::vector<expr2tc> ops = to_constant_struct2t(expr).datatype_members;
   if (ops.size() == st.members.size())
+  {
+    // The operands were walked first, so a nested literal is already padded
+    // while this one still names the converter's inline type, whose member
+    // types are the unpadded ones; retype it to the tag's layout.
+    if (expr->type != padded)
+      expr = constant_struct2tc(padded, ops);
     return;
+  }
 
   ops = pad_struct_operands(st, ops);
   // A residual mismatch is not this pass's to guess at: leave the literal as
   // it stands rather than build one the type cannot describe.
   if (ops.size() == st.members.size())
     expr = constant_struct2tc(padded, ops);
+}
+
+/// A union literal names the converter's inline type, recorded before
+/// add_padding gave the tag its `union_pad#` member. Retype it to the tag's
+/// layout so it is as wide as the variable it initialises.
+void clang_c_adjust_irep2::adjust_union(expr2tc &expr)
+{
+  const type2tc t = ns.follow(expr->type);
+  if (!is_union_type(t))
+    return;
+
+  const symbolt *s =
+    ns.lookup(irep_idt("tag-" + to_union_type(t).name.as_string()));
+  if (s == nullptr || !s->get_type().is_union())
+    return;
+
+  const type2tc padded = s->get_type2();
+  if (expr->type == padded)
+    return;
+
+  const constant_union2t &cu = to_constant_union2t(expr);
+  expr = constant_union2tc(padded, cu.init_field, cu.datatype_members);
 }
 
 /// adjust_struct retypes an element to its tag's padded layout, which leaves
@@ -936,7 +1047,8 @@ void clang_c_adjust_irep2::adjust_binary_arith_operands(expr2tc &expr)
   if (is_complex_type(op0->type) || is_complex_type(op1->type))
     return;
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_implicit_typecast_arithmetic(op0, op1, ns);
 
   if (op0 != before0 || op1 != before1)
@@ -970,7 +1082,8 @@ void clang_c_adjust_irep2::adjust_shift_operands(expr2tc &expr)
   if (is_nil_expr(op0) || is_nil_expr(op1))
     return;
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_typecastt c_typecast(ns);
   c_typecast.implicit_typecast_arithmetic(op0);
   c_typecast.implicit_typecast_arithmetic(op1);
@@ -1016,6 +1129,18 @@ static bool is_shift_assignment(const irep_idt &op)
          op == "assign_ashr";
 }
 
+/// An E1 wider than int with no rank (rank_integer) misses the usual
+/// conversions; the C converter already cast E2 to the computation type
+/// (#10135).
+static void promote_to_computation_type(expr2tc &lhs, const expr2tc &rhs)
+{
+  if (
+    is_bv_type(lhs) && lhs->type != rhs->type &&
+    (is_fractional_type(rhs->type) ||
+     (is_bv_type(rhs) && rhs->type->get_width() >= lhs->type->get_width())))
+    lhs = typecast2tc(rhs->type, lhs);
+}
+
 void clang_c_adjust_irep2::adjust_compound_assignment(expr2tc &expr)
 {
   const sideeffect_assign2t &a = to_sideeffect_assign2t(expr);
@@ -1025,15 +1150,15 @@ void clang_c_adjust_irep2::adjust_compound_assignment(expr2tc &expr)
   // with "cannot remove side effect (assign_shr)" otherwise. clang_c_adjust
   // keeps the same rewrite for the same reason; the C converter picks the kind
   // itself.
-  if (a.op == "assign_shr" && is_number_type(a.rhs->type))
+  if (
+    (a.op == "assign_shr" && is_number_type(a.rhs->type)) &&
+    (is_unsignedbv_type(a.lhs->type) || is_signedbv_type(a.lhs->type)))
+
   {
-    if (is_unsignedbv_type(a.lhs->type) || is_signedbv_type(a.lhs->type))
-    {
-      const irep_idt kind =
-        is_unsignedbv_type(a.lhs->type) ? "assign_lshr" : "assign_ashr";
-      expr = sideeffect_assign2tc(expr->type, kind, a.lhs, a.rhs, a.location);
-      return;
-    }
+    const irep_idt kind =
+      is_unsignedbv_type(a.lhs->type) ? "assign_lshr" : "assign_ashr";
+    expr = sideeffect_assign2tc(expr->type, kind, a.lhs, a.rhs, a.location);
+    return;
   }
 
   if (a.op == "assign" || is_nil_expr(a.lhs) || is_nil_expr(a.rhs))
@@ -1057,8 +1182,11 @@ void clang_c_adjust_irep2::adjust_compound_assignment(expr2tc &expr)
   }
 
   const type2tc target = a.lhs->type;
-  expr2tc lhs = a.lhs, rhs = a.rhs;
+  expr2tc lhs = a.lhs;
+  expr2tc rhs = a.rhs;
   c_implicit_typecast_arithmetic(lhs, rhs, ns);
+
+  promote_to_computation_type(lhs, rhs);
 
   if (lhs != a.lhs || rhs != a.rhs || expr->type != target)
     expr =
@@ -1131,7 +1259,8 @@ void clang_c_adjust_irep2::adjust_relational(expr2tc &expr)
     return;
   }
 
-  const expr2tc before0 = op0, before1 = op1;
+  const expr2tc before0 = op0;
+  const expr2tc before1 = op1;
   c_implicit_typecast_arithmetic(op0, op1, ns);
 
   if (op0 != before0 || op1 != before1)
@@ -1154,7 +1283,9 @@ void clang_c_adjust_irep2::adjust_relational(expr2tc &expr)
 void clang_c_adjust_irep2::adjust_if_expr(expr2tc &expr)
 {
   const if2t &i = to_if2t(expr);
-  expr2tc cond = i.cond, tv = i.true_value, fv = i.false_value;
+  expr2tc cond = i.cond;
+  expr2tc tv = i.true_value;
+  expr2tc fv = i.false_value;
 
   if (!is_nil_expr(cond) && !is_bool_type(cond->type))
     c_implicit_typecast(cond, get_bool_type(), ns);
@@ -1297,10 +1428,13 @@ void clang_c_adjust_irep2::adjust_call_signature(expr2tc &expr)
 
     const symbol2t &sym = to_symbol2t(callee);
     callee_symbol = context.find_symbol(sym.thename);
-    if (callee_symbol == nullptr || !callee_symbol->get_type().is_code())
+    if (callee_symbol == nullptr)
       return;
 
-    const type2tc table_type = migrate_type(callee_symbol->get_type());
+    const type2tc table_type = migrate_symbol_type(*callee_symbol);
+    if (!is_code_type(table_type))
+      return;
+
     if (callee->type != table_type)
       *call->callee = symbol2tc(
         table_type,
@@ -1378,19 +1512,6 @@ void clang_c_adjust_irep2::adjust_boolean_operands(expr2tc &expr)
     if (!is_nil_expr(op) && !is_bool_type(op->type))
       c_implicit_typecast(op, get_bool_type(), ns);
   });
-}
-
-static bool contains_sideeffect(const expr2tc &expr)
-{
-  if (is_nil_expr(expr))
-    return false;
-  if (is_sideeffect2t(expr))
-    return true;
-
-  bool found = false;
-  expr->foreach_operand(
-    [&found](const expr2tc &op) { found = found || contains_sideeffect(op); });
-  return found;
 }
 
 /// An expression statement whose value has array type -- `y->ss;` where `y`
@@ -1582,6 +1703,55 @@ void clang_c_adjust_irep2::adjust_vector_float_arith(expr2tc &expr)
     expr = ieee_div2tc(expr->type, l, r, rm);
 }
 
+void clang_c_adjust_irep2::bind_sideeffect_operand(
+  expr2tc &op,
+  std::vector<expr2tc> &block)
+{
+  if (!contains_sideeffect(op))
+    return;
+
+  // file_local with a module, so that c_link renames a clash across TUs.
+  const std::string path = enclosing_location.file().as_string();
+  const std::string file = path.substr(path.find_last_of("/\\") + 1);
+  symbolt &tmp = tmp_symbol.new_symbol(
+    context,
+    op->type,
+    path + ":" + enclosing_location.get_line().as_string() + "$complex$");
+  tmp.mode = "C";
+  tmp.module = file.substr(0, file.find_last_of('.'));
+  tmp.file_local = true;
+  tmp.location = enclosing_location;
+
+  block.push_back(code_decl2tc(op->type, tmp.id, op, enclosing_location));
+  op = symbol2tc(op->type, tmp.id);
+}
+
+void clang_c_adjust_irep2::finish_complex_lowering(
+  expr2tc &expr,
+  const expr2tc &result,
+  std::vector<expr2tc> &block)
+{
+  if (block.empty())
+  {
+    expr = result;
+    return;
+  }
+
+  // Nil rather than default-constructed: see hoist_for_init.
+  locationt end_location;
+  end_location.make_nil();
+
+  block.push_back(code_expression2tc(result, enclosing_location));
+  expr = sideeffect2tc(
+    result->type,
+    code_block2tc(block, enclosing_location, end_location),
+    expr2tc(),
+    std::vector<expr2tc>(),
+    type2tc(),
+    sideeffect_allockind::statement_expression,
+    enclosing_location);
+}
+
 void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
 {
   expr2tc op0 = *expr->get_sub_expr(0);
@@ -1593,10 +1763,10 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
     return;
 
   // Each operand is read twice below, once per component, so lowering one that
-  // performs a side effect would evaluate it twice -- a wrong verdict, where
-  // declining only leaves the node where this mode already had it. The binding
-  // clang_c_adjust does first (a context temporary plus a statement
-  // expression) is unported; §88.2 records why porting it is separate work.
+  // performs a side effect would evaluate it twice. bind_sideeffect_operand
+  // would avoid that, but the C17 Annex G rules of lower_real_complex and
+  // recover_complex_infinities are unported: declining leaves the node where
+  // this mode already had it, where lowering could prove a false assertion.
   if (contains_sideeffect(op0) || contains_sideeffect(op1))
     return;
 
@@ -1638,7 +1808,8 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
   const expr2tc br = member2tc(et, op1, "real");
   const expr2tc bi = member2tc(et, op1, "imag");
 
-  expr2tc re, im;
+  expr2tc re;
+  expr2tc im;
   switch (expr->expr_id)
   {
   case expr2t::add_id:
@@ -1672,14 +1843,15 @@ void clang_c_adjust_irep2::adjust_complex_arith(expr2tc &expr)
 /// IREP2 form of clang_c_adjust::lower_complex_equality (C17 6.5.9p4).
 void clang_c_adjust_irep2::adjust_complex_equality(expr2tc &expr)
 {
-  const expr2tc op0 = *expr->get_sub_expr(0);
-  const expr2tc op1 = *expr->get_sub_expr(1);
-
-  // Same double-evaluation decline as adjust_complex_arith (§88.2).
-  if (
-    (!is_equality2t(expr) && !is_notequal2t(expr)) ||
-    contains_sideeffect(op0) || contains_sideeffect(op1))
+  if (!is_equality2t(expr) && !is_notequal2t(expr))
     return;
+
+  expr2tc op0 = *expr->get_sub_expr(0);
+  expr2tc op1 = *expr->get_sub_expr(1);
+
+  std::vector<expr2tc> bindings;
+  bind_sideeffect_operand(op0, bindings);
+  bind_sideeffect_operand(op1, bindings);
 
   auto part = [](const expr2tc &e, const irep_idt &name) -> expr2tc {
     if (is_complex_type(e->type))
@@ -1688,13 +1860,15 @@ void clang_c_adjust_irep2::adjust_complex_equality(expr2tc &expr)
   };
 
   auto part_equal = [&](const irep_idt &name) -> expr2tc {
-    expr2tc l = part(op0, name), r = part(op1, name);
+    expr2tc l = part(op0, name);
+    expr2tc r = part(op1, name);
     c_implicit_typecast_arithmetic(l, r, ns);
     return equality2tc(l, r);
   };
 
   const expr2tc eq = and2tc(part_equal("real"), part_equal("imag"));
-  expr = is_notequal2t(expr) ? expr2tc(not2tc(eq)) : eq;
+  finish_complex_lowering(
+    expr, is_notequal2t(expr) ? expr2tc(not2tc(eq)) : eq, bindings);
 }
 
 /// C11 6.5.3.3: the operand of unary `-` and `~` undergoes integer promotion,
@@ -1717,11 +1891,9 @@ void clang_c_adjust_irep2::promote_unary_bool_operand(expr2tc &expr)
 
 void clang_c_adjust_irep2::adjust_complex_unary(expr2tc &expr)
 {
-  const expr2tc op = *expr->get_sub_expr(0);
-
-  // Same double-evaluation decline as adjust_complex_arith (§88.2, §90.2).
-  if (contains_sideeffect(op))
-    return;
+  expr2tc op = *expr->get_sub_expr(0);
+  std::vector<expr2tc> bindings;
+  bind_sideeffect_operand(op, bindings);
 
   const type2tc ct = expr->type;
   const type2tc et = to_complex_type(ct).subtype;
@@ -1733,7 +1905,8 @@ void clang_c_adjust_irep2::adjust_complex_unary(expr2tc &expr)
     re = neg2tc(et, re);
   const expr2tc im = neg2tc(et, member2tc(et, op, "imag"));
 
-  expr = constant_struct2tc(ct, std::vector<expr2tc>{re, im});
+  finish_complex_lowering(
+    expr, constant_struct2tc(ct, std::vector<expr2tc>{re, im}), bindings);
 }
 
 void clang_c_adjust_irep2::declare_polymorphic_builtin(expr2tc &expr)
@@ -1765,7 +1938,7 @@ void clang_c_adjust_irep2::declare_polymorphic_builtin(expr2tc &expr)
   {
     if (is_nil_expr(arg))
       return;
-    arg_types.emplace_back(exprt("nil", migrate_type_back(arg->type)));
+    arg_types.emplace_back("nil", migrate_type_back(arg->type));
   }
 
   const irep_idt id = to_symbol2t(callee).thename;
@@ -1819,7 +1992,7 @@ void clang_c_adjust_irep2::declare_implicit_callee(const expr2tc &expr)
   symbolt sym;
   sym.id = id;
   sym.name = get_pretty_name(id2string(id));
-  sym.location = loc;
+  sym.location = std::move(loc);
   // The callee's type is already IREP2 here, so store it: the back-migration
   // this replaced discarded it and the lazy legacy derivation reproduces the
   // same typet on demand (docs/roadmap/scope-clang-c-irep2.md §147).

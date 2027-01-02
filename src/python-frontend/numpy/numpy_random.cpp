@@ -1,7 +1,11 @@
 #include <python-frontend/numpy/numpy_dtype.h>
 #include <python-frontend/numpy/numpy_random.h>
+#include <python-frontend/math/bounded_math.h>
+#include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
+#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
@@ -12,9 +16,16 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <vector>
+
+using python_frontend::ieee_op;
+using python_frontend::is_nan;
+using python_frontend::number;
+using python_frontend::sign_bit;
 
 namespace
 {
@@ -37,6 +48,9 @@ const std::map<std::string, std::vector<std::string>> &signatures()
     {"weibull", {"a", "size"}},
     {"chisquare", {"df", "size"}},
     {"randint", {"low", "high", "size", "dtype"}},
+    {"integers", {"low", "high", "size", "dtype", "endpoint"}},
+    {"default_rng", {"seed"}},
+    {"seed", {"seed"}},
     {"choice", {"a", "size", "replace", "p"}}};
   return table;
 }
@@ -56,19 +70,9 @@ const std::map<std::string, std::map<std::string, double>> &defaults()
 bool is_integer_param(const std::string &name, const std::string &param)
 {
   return (name == "binomial" && param == "n") ||
-         (name == "randint" && (param == "low" || param == "high"));
-}
-
-bool contains_call(const nlohmann::json &node)
-{
-  if (node.is_object() && node.value("_type", "") == "Call")
-    return true;
-  if (!node.is_object() && !node.is_array())
-    return false;
-  for (const auto &child : node)
-    if (contains_call(child))
-      return true;
-  return false;
+         ((name == "randint" || name == "integers") &&
+          (param == "low" || param == "high")) ||
+         ((name == "default_rng" || name == "seed") && param == "seed");
 }
 
 bool is_bool_literal(const nlohmann::json &node)
@@ -79,7 +83,22 @@ bool is_bool_literal(const nlohmann::json &node)
 bool is_integral_result(const std::string &name)
 {
   return name == "poisson" || name == "binomial" || name == "geometric" ||
-         name == "randint";
+         name == "randint" || name == "integers";
+}
+
+bool has_optional_random_parameter(
+  const std::string &name,
+  const std::string &param)
+{
+  if (
+    param == "size" || param == "dtype" || param == "replace" || param == "p" ||
+    param == "endpoint")
+    return true;
+  if ((name == "randint" || name == "integers") && param == "high")
+    return true;
+  if ((name == "default_rng" || name == "seed") && param == "seed")
+    return true;
+  return defaults().contains(name) && defaults().at(name).contains(param);
 }
 
 /// The distribution an alias names: legacy spellings of the same sampler.
@@ -94,10 +113,75 @@ std::string canonical_name(const std::string &name)
   return name;
 }
 
-bool is_none(const nlohmann::json &node)
+using json_utils::is_none_literal;
+
+bool is_numpy_random_function(
+  const nlohmann::json &func,
+  const nlohmann::json &ast)
 {
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
+  if (
+    !func.is_object() || func.value("_type", "") != "Attribute" ||
+    !func.contains("value") || !func["value"].is_object())
+    return false;
+  const auto &random = func["value"];
+  if (
+    random.value("_type", "") != "Attribute" ||
+    random.value("attr", "") != "random" || !random.contains("value") ||
+    !random["value"].is_object())
+    return false;
+  const auto &module = random["value"];
+  return module.value("_type", "") == "Name" && module.contains("id") &&
+         module["id"].is_string() &&
+         is_imported_numpy_module_alias(ast, module["id"]);
+}
+
+std::optional<double> literal_probability(const nlohmann::json &node)
+{
+  if (
+    node.is_object() && node.value("_type", "") == "Constant" &&
+    node.contains("value") && node["value"].is_number())
+    return node["value"].get<double>();
+  if (
+    node.is_object() && node.value("_type", "") == "UnaryOp" &&
+    node.contains("op") && node["op"].is_object() && node.contains("operand"))
+  {
+    const auto operand = literal_probability(node["operand"]);
+    if (!operand)
+      return std::nullopt;
+    if (node["op"].value("_type", "") == "USub")
+      return -*operand;
+    if (node["op"].value("_type", "") == "UAdd")
+      return *operand;
+  }
+  return std::nullopt;
+}
+
+std::optional<nlohmann::json>
+generator_numpy_module(const nlohmann::json &call, const nlohmann::json &ast)
+{
+  if (!numpy_random::is_generator_call(call, ast))
+    return std::nullopt;
+  for (const auto &statement : ast.value("body", nlohmann::json::array()))
+  {
+    if (
+      !statement.is_object() || statement.value("_type", "") != "Import" ||
+      !statement.contains("names"))
+      continue;
+    for (const auto &alias : statement["names"])
+    {
+      if (
+        alias.is_object() && alias.value("name", "") == "numpy" &&
+        alias.contains("asname"))
+      {
+        const std::string name = alias["asname"].is_null()
+                                   ? "numpy"
+                                   : alias["asname"].get<std::string>();
+        return nlohmann::json{
+          {"_type", "Name"}, {"id", name}, {"ctx", {{"_type", "Load"}}}};
+      }
+    }
+  }
+  return std::nullopt;
 }
 
 /// An integer literal, negated or not; nullopt for anything else.
@@ -126,17 +210,12 @@ const nlohmann::json *dimensions_of(
   if (call.contains("keywords"))
     for (const auto &kw : call["keywords"])
       if (kw["arg"].is_string() && kw["arg"] == "size")
-        return is_none(kw["value"]) ? nullptr : &kw["value"];
+        return is_none_literal(kw["value"]) ? nullptr : &kw["value"];
   const auto &args = call["args"];
   for (std::size_t i = 0; i < args.size() && i < params.size(); ++i)
     if (params[i] == "size")
-      return is_none(args[i]) ? nullptr : &args[i];
+      return is_none_literal(args[i]) ? nullptr : &args[i];
   return nullptr;
-}
-
-exprt real(double value)
-{
-  return from_double(value, double_type());
 }
 
 exprt finite(const exprt &value)
@@ -146,35 +225,9 @@ exprt finite(const exprt &value)
   return migrate_expr_back(not2tc(or2tc(isinf2tc(v), isnan2tc(v))));
 }
 
-exprt is_nan(const exprt &value)
-{
-  expr2tc v;
-  migrate_expr(value, v);
-  return migrate_expr_back(isnan2tc(v));
-}
-
-/// Set for a negative number and for -0.0.
-exprt sign_bit(const exprt &value)
-{
-  expr2tc v;
-  migrate_expr(value, v);
-  return migrate_expr_back(typecast2tc(get_bool_type(), signbit2tc(v)));
-}
-
 exprt implies(const exprt &premise, const exprt &conclusion)
 {
   return or_exprt(not_exprt(premise), conclusion);
-}
-
-/// IEEE arithmetic in the program's rounding mode (round to nearest unless
-/// the program changes it), as the rest of the frontend builds it.
-exprt arith(const exprt &lhs, const irep_idt &op, const exprt &rhs)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(lhs, rhs);
-  result.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return result;
 }
 
 exprt rel(const exprt &lhs, const irep_idt &op, const exprt &rhs)
@@ -190,26 +243,135 @@ numpy_random::numpy_random(
     call_(call),
     function_(call["func"]["attr"].get<std::string>()),
     name_(canonical_name(function_)),
+    state_id_(converter.numpy_random_state_id(call)),
     location_(converter.get_location_from_decl(call))
 {
+}
+
+bool numpy_random::is_generator_constructor(
+  const nlohmann::json &call,
+  const nlohmann::json &ast)
+{
+  return is_random_call(call, ast) &&
+         call["func"].value("attr", "") == "default_rng";
+}
+
+namespace
+{
+void insert_generator_targets(
+  const nlohmann::json &node,
+  std::set<std::string> &names)
+{
+  if (!node.contains("targets") || !node["targets"].is_array())
+    return;
+  for (const auto &target : node["targets"])
+    if (
+      target.is_object() && target.value("_type", "") == "Name" &&
+      target.contains("id") && target["id"].is_string())
+      names.insert(target["id"]);
+}
+
+bool is_default_rng_assignment(
+  const nlohmann::json &value,
+  const nlohmann::json &ast)
+{
+  if (
+    !value.is_object() || value.value("_type", "") != "Call" ||
+    !value.contains("func") || !value["func"].is_object() ||
+    value["func"].value("_type", "") != "Attribute" ||
+    value["func"].value("attr", "") != "default_rng")
+    return false;
+  const auto &receiver = value["func"]["value"];
+  if (
+    !receiver.is_object() || receiver.value("_type", "") != "Attribute" ||
+    receiver.value("attr", "") != "random" || !receiver.contains("value") ||
+    !receiver["value"].is_object())
+    return false;
+  const auto &module = receiver["value"];
+  return module.value("_type", "") == "Name" && module.contains("id") &&
+         module["id"].is_string() &&
+         is_imported_numpy_module_alias(ast, module["id"]);
+}
+
+void collect_generator_assignment(
+  const nlohmann::json &node,
+  std::set<std::string> &names,
+  const nlohmann::json &ast)
+{
+  if (node.value("_type", "") != "Assign" || !node.contains("value"))
+    return;
+  const auto &value = node["value"];
+  if (is_default_rng_assignment(value, ast))
+  {
+    insert_generator_targets(node, names);
+    return;
+  }
+  if (
+    value.is_object() && value.value("_type", "") == "Name" &&
+    value.contains("id") && value["id"].is_string() &&
+    names.contains(value["id"].get<std::string>()))
+    insert_generator_targets(node, names);
+}
+
+void collect_generator_names(
+  const nlohmann::json &node,
+  std::set<std::string> &names,
+  const nlohmann::json &ast)
+{
+  if (node.is_array())
+  {
+    for (const auto &child : node)
+      collect_generator_names(child, names, ast);
+    return;
+  }
+  if (!node.is_object())
+    return;
+  collect_generator_assignment(node, names, ast);
+
+  for (const auto &item : node.items())
+    collect_generator_names(item.value(), names, ast);
+}
+
+const std::set<std::string> &generator_names_for_ast(const nlohmann::json &ast)
+{
+  static thread_local const nlohmann::json *cached_ast = nullptr;
+  static thread_local std::set<std::string> cached_names;
+  if (cached_ast != &ast)
+  {
+    cached_names.clear();
+    collect_generator_names(ast, cached_names, ast);
+    cached_ast = &ast;
+  }
+  return cached_names;
+}
+} // namespace
+
+bool numpy_random::is_generator_call(
+  const nlohmann::json &call,
+  const nlohmann::json &ast)
+{
+  if (
+    !call.is_object() || call.value("_type", "") != "Call" ||
+    !call.contains("func") || !call["func"].is_object() ||
+    call["func"].value("_type", "") != "Attribute" ||
+    !call["func"].contains("value") || !call["func"]["value"].is_object() ||
+    call["func"]["value"].value("_type", "") != "Name" ||
+    !call["func"]["value"].contains("id") ||
+    !call["func"]["value"]["id"].is_string())
+    return false;
+  const auto &names = generator_names_for_ast(ast);
+  return names.contains(call["func"]["value"]["id"].get<std::string>());
 }
 
 bool numpy_random::is_random_call(
   const nlohmann::json &call,
   const nlohmann::json &ast)
 {
-  const auto &func = call["func"];
   if (
-    func.value("_type", "") != "Attribute" ||
-    func["value"].value("_type", "") != "Attribute" ||
-    func["value"].value("attr", "") != "random")
+    !call.is_object() || call.value("_type", "") != "Call" ||
+    !call.contains("func") || !call["func"].is_object())
     return false;
-  const auto &module = func["value"]["value"];
-  if (
-    module.value("_type", "") != "Name" ||
-    !is_imported_numpy_module_alias(ast, module["id"]))
-    return false;
-  return true;
+  return is_numpy_random_function(call["func"], ast);
 }
 
 std::optional<std::vector<std::size_t>> numpy_random::output_shape(
@@ -218,7 +380,7 @@ std::optional<std::vector<std::size_t>> numpy_random::output_shape(
 {
   if (
     !call.is_object() || call.value("_type", "") != "Call" ||
-    !is_random_call(call, ast))
+    (!is_random_call(call, ast) && !is_generator_call(call, ast)))
     return std::nullopt;
   const std::string function = call["func"]["attr"].get<std::string>();
   auto signature = signatures().find(canonical_name(function));
@@ -256,13 +418,39 @@ exprt numpy_random::get()
 {
   code_blockt *const saved_block = converter_.current_block;
   converter_.current_block = &block_;
-  if (!signatures().count(name_))
+  if (!signatures().contains(name_))
   {
     const exprt result = reject_unmodelled();
     converter_.current_block = saved_block;
     return finish(result);
   }
   bind_arguments();
+  if ((name_ == "default_rng" || name_ == "seed") && values_.contains("seed"))
+    raise_if(
+      rel(value("seed"), "<", gen_zero(long_long_int_type())),
+      "ValueError",
+      "seed must be non-negative");
+  if (name_ == "default_rng")
+  {
+    exprt result = fresh(long_long_int_type());
+    converter_.current_block = saved_block;
+    return finish(result);
+  }
+  if (
+    name_ == "integers" &&
+    (state_id_.empty() || state_id_.starts_with("$numpy_random_module_state$")))
+  {
+    const exprt result = reject_unmodelled();
+    converter_.current_block = saved_block;
+    return finish(result);
+  }
+  if (name_ == "seed")
+  {
+    converter_.reset_numpy_random_module_state();
+    exprt result = gen_zero(long_long_int_type());
+    converter_.current_block = saved_block;
+    return finish(result);
+  }
   validate();
   check_shape();
   exprt result = sized_ ? sample_array() : sample();
@@ -317,10 +505,24 @@ void numpy_random::bind(const std::string &param, const nlohmann::json &arg)
     population_ = read_population(arg);
   else if (param == "replace")
     replace_ = read_replace(arg);
+  else if (param == "endpoint")
+  {
+    if (!is_bool_literal(arg))
+      throw std::runtime_error(
+        "TypeError: numpy.random.integers() endpoint must be a boolean");
+    endpoint_ = arg["value"].get<bool>();
+  }
   else if (param == "p" && name_ == "choice")
     has_probabilities_ = read_probabilities(arg);
   else if (param == "size")
     read_shape(arg);
+  else if (
+    param == "seed" && (name_ == "default_rng" || name_ == "seed") &&
+    is_none_literal(arg))
+  {
+    bound_.insert(param);
+    return;
+  }
   else
     values_[param] = evaluate_once(arg, param);
   bound_.insert(param);
@@ -338,7 +540,10 @@ void numpy_random::reject_unpacked() const
 void numpy_random::bind_positional()
 {
   if (takes_dimensions())
-    return bind_dimensions();
+  {
+    bind_dimensions();
+    return;
+  }
   const std::vector<std::string> &params = signatures().at(name_);
   const auto &args = call_["args"];
   for (std::size_t i = 0; i < args.size(); ++i)
@@ -372,7 +577,7 @@ void numpy_random::bind_keywords()
     const std::string param = kw["arg"].get<std::string>();
     const bool known =
       std::find(params.begin(), params.end(), param) != params.end();
-    if (known && !bound_.count(param))
+    if (known && !bound_.contains(param))
     {
       bind(param, kw["value"]);
       continue;
@@ -394,7 +599,7 @@ exprt numpy_random::read_population(const nlohmann::json &arg)
   const bool literal = kind == "List" || kind == "Tuple";
   if (!literal && !holds_numpy_array(arg))
     reject_population();
-  if (literal && contains_call(arg))
+  if (literal && json_utils::ast_contains_call(arg))
     return materialize_population(arg["elts"]);
   // np.array() copies a string array character by character, past each string's
   // end; a choice only reads it, so the fixed-width storage is used directly.
@@ -408,7 +613,8 @@ exprt numpy_random::read_population(const nlohmann::json &arg)
   if (kind == "Tuple")
     elements["_type"] = "List";
   nlohmann::json copy = call_;
-  copy["func"]["value"] = call_["func"]["value"]["value"];
+  const auto module = generator_numpy_module(call_, converter_.ast());
+  copy["func"]["value"] = module ? *module : call_["func"]["value"]["value"];
   copy["func"]["attr"] = "array";
   copy["args"] = nlohmann::json::array({elements});
   copy["keywords"] = nlohmann::json::array();
@@ -429,11 +635,12 @@ exprt numpy_random::materialize_population(const nlohmann::json &elements)
   {
     exprt value = evaluate_once(element, "");
     const typet &type = value.type();
+    const type2tc type2 = python_expr::scalar_probe_type(type);
     if (
-      !type.is_signedbv() && !type.is_unsignedbv() && !type.is_floatbv() &&
-      !type.is_bool())
+      !is_signedbv_type(type2) && !is_unsignedbv_type(type2) &&
+      !is_floatbv_type(type2) && !is_bool_type(type2))
       reject_population();
-    real = real || type.is_floatbv();
+    real = real || is_floatbv_type(type2);
     values.push_back(value.is_constant() ? value : fresh(type, value));
   }
   const typet element = real ? double_type() : long_long_int_type();
@@ -464,8 +671,8 @@ bool numpy_random::holds_numpy_array(const nlohmann::json &arg) const
   if (arg.value("_type", "") != "Name")
     return false;
   const std::string id = converter_.resolve_name_symbol_id(arg["id"]);
-  return converter_.numpy_array_symbols_.count(id) != 0 ||
-         converter_.numpy_pointer_view_info_.count(id) != 0;
+  return converter_.numpy_array_symbols_.contains(id) ||
+         converter_.numpy_pointer_view_info_.contains(id);
 }
 
 bool numpy_random::read_replace(const nlohmann::json &arg) const
@@ -479,9 +686,33 @@ bool numpy_random::read_replace(const nlohmann::json &arg) const
 // p= is evaluated like any argument; its value is never read.
 bool numpy_random::read_probabilities(const nlohmann::json &arg)
 {
-  if (is_none(arg))
+  if (is_none_literal(arg))
     return false;
-  evaluate_once(arg, "");
+  const std::string kind = arg.value("_type", "");
+  if ((kind != "List" && kind != "Tuple") || !arg.contains("elts"))
+  {
+    evaluate_once(arg, "");
+    throw std::runtime_error(
+      "TypeError: numpy.random.choice() probabilities must be a literal "
+      "sequence");
+  }
+  for (const auto &item : arg["elts"])
+  {
+    const auto probability = literal_probability(item);
+    if (!probability)
+    {
+      evaluate_once(item, "");
+      throw std::runtime_error(
+        "TypeError: numpy.random.choice() probabilities must be literal "
+        "numbers");
+    }
+    if (!std::isfinite(*probability) || *probability < 0.0)
+      throw std::runtime_error(
+        "ValueError: numpy.random.choice() probabilities must be finite "
+        "and non-negative");
+    probabilities_.push_back(*probability);
+  }
+  has_probabilities_ = true;
   return true;
 }
 
@@ -508,7 +739,7 @@ void numpy_random::bind_dimensions()
 
 void numpy_random::read_shape(const nlohmann::json &size)
 {
-  if (is_none(size))
+  if (is_none_literal(size))
     return;
   const bool tuple = size.value("_type", "") == "Tuple";
   for (const auto &dim : tuple ? size["elts"] : nlohmann::json::array({size}))
@@ -535,8 +766,11 @@ void numpy_random::check_shape()
   for (long long dimension : shape_)
   {
     if (dimension < 0)
-      return raise_if(
+    {
+      raise_if(
         true_exprt(), "ValueError", "negative dimensions are not allowed");
+      return;
+    }
     samples *= dimension;
     if (samples > max_samples)
       throw std::runtime_error(
@@ -585,11 +819,7 @@ std::string numpy_random::missing_argument() const
 {
   for (const std::string &param : signatures().at(name_))
   {
-    const bool has_default =
-      param == "size" || param == "dtype" || param == "replace" ||
-      param == "p" || (name_ == "randint" && param == "high") ||
-      (defaults().count(name_) && defaults().at(name_).count(param));
-    if (!bound_.count(param) && !has_default)
+    if (!bound_.contains(param) && !has_optional_random_parameter(name_, param))
       return function_ + "() missing required argument '" + param + "'";
   }
   return {};
@@ -605,7 +835,8 @@ exprt numpy_random::evaluate_once(
     return value;
 
   const typet &type = value.type();
-  const bool integral = type.is_signedbv() || type.is_unsignedbv();
+  const type2tc type2 = python_expr::scalar_probe_type(type);
+  const bool integral = is_signedbv_type(type2) || is_unsignedbv_type(type2);
   if (is_integer_param(name_, param))
   {
     if (!integral)
@@ -613,11 +844,11 @@ exprt numpy_random::evaluate_once(
         "TypeError: numpy.random." + function_ + "() argument '" + param +
         "' must be an integer");
   }
-  else if (!integral && !type.is_floatbv() && !type.is_bool())
+  else if (!integral && !is_floatbv_type(type2) && !is_bool_type(type2))
     throw std::runtime_error(
       "TypeError: numpy.random." + function_ + "() argument '" + param +
       "' must be a real number");
-  else if (type != double_type())
+  else if (type2 != double_type2())
     value = typecast_exprt(value, double_type());
 
   if (value.is_constant())
@@ -644,25 +875,31 @@ exprt numpy_random::value(const std::string &param) const
   {
     if (
       is_integer_param(name_, param) &&
-      it->second.type() != long_long_int_type())
+      type_utils::scalar_kind(it->second.type()) != long_long_int_type2())
       return typecast_exprt(it->second, long_long_int_type());
     return it->second;
   }
-  return real(defaults().at(name_).at(param));
+  return number(defaults().at(name_).at(param));
 }
 
 // NumPy checks the parameters before drawing, so a call that draws nothing
 // still raises.
 void numpy_random::validate()
 {
-  if (name_ == "randint")
-    return validate_randint();
+  if (name_ == "randint" || name_ == "integers")
+  {
+    validate_randint();
+    return;
+  }
   if (name_ == "choice")
-    return validate_choice();
+  {
+    validate_choice();
+    return;
+  }
   // NumPy's constraints (numpy/random/_common.pyx): a non-negative parameter
   // rejects a set sign bit, -0.0 included, and lets NaN through; a positive
   // one rejects `x <= 0`, which NaN is not.
-  const exprt zero = real(0.0);
+  const exprt zero = number(0.0);
   auto negative = [&](const std::string &param) {
     return and_exprt(not_exprt(is_nan(value(param))), sign_bit(value(param)));
   };
@@ -673,7 +910,7 @@ void numpy_random::validate()
   auto outside_unit = [&](const irep_idt &lower) {
     return or_exprt(
       not_exprt(rel(value("p"), lower, zero)),
-      not_exprt(rel(value("p"), "<=", real(1.0))));
+      not_exprt(rel(value("p"), "<=", number(1.0))));
   };
 
   if (name_ == "normal" || name_ == "exponential")
@@ -691,7 +928,7 @@ void numpy_random::validate()
       "ValueError",
       "lam < 0 or lam is NaN");
     raise_if(
-      rel(value("lam"), ">", real(9.223372006484771e18)),
+      rel(value("lam"), ">", number(9.223372006484771e18)),
       "ValueError",
       "lam value too large");
   }
@@ -718,7 +955,7 @@ void numpy_random::validate()
       outside_unit(">"), "ValueError", "p <= 0, p > 1 or p contains NaNs");
   else if (name_ == "uniform")
     raise_if(
-      not_exprt(finite(arith(value("high"), "ieee_sub", value("low")))),
+      not_exprt(finite(ieee_op("ieee_sub", value("high"), value("low")))),
       "OverflowError",
       "Range exceeds valid bounds");
 }
@@ -726,20 +963,43 @@ void numpy_random::validate()
 void numpy_random::validate_randint()
 {
   const exprt zero = gen_zero(long_long_int_type());
-  if (!values_.count("high"))
+  const bool integers = name_ == "integers";
+  const bool has_high = values_.contains("high");
+  if (!values_.contains("high"))
     raise_if(rel(value("low"), "<=", zero), "ValueError", "high <= 0");
   else
-    raise_if(
-      rel(value("low"), ">=", value("high")), "ValueError", "low >= high");
+  {
+    const exprt upper =
+      endpoint_ && integers
+        ? plus_exprt(value("high"), gen_one(long_long_int_type()))
+        : value("high");
+    raise_if(rel(value("low"), ">=", upper), "ValueError", "low >= high");
+  }
 
+  const exprt low = has_high ? value("low") : zero;
+  const exprt high = has_high ? value("high") : value("low");
+  validate_integer_dtype(low, high, integers);
+}
+
+void numpy_random::validate_integer_dtype(
+  const exprt &low,
+  const exprt &high,
+  bool integers)
+{
+  const exprt dtype_high = endpoint_ && integers
+                             ? plus_exprt(high, gen_one(long_long_int_type()))
+                             : high;
   if (dtype_.empty() || dtype_ == "int64")
     return;
-  if (dtype_.find("float") == 0 || dtype_.find("complex") == 0)
-    return raise_if(
+  if (dtype_.starts_with("float") || dtype_.starts_with("complex"))
+  {
+    raise_if(
       true_exprt(),
       "TypeError",
       "Unsupported dtype dtype('" + dtype_ + "') for randint");
-  if (dtype_.find("int") == std::string::npos || dtype_ == "uint64")
+    return;
+  }
+  if (!dtype_.contains("int") || dtype_ == "uint64")
     throw std::runtime_error(
       "TypeError: numpy.random.randint() dtype " + dtype_ +
       " is not supported");
@@ -747,14 +1007,12 @@ void numpy_random::validate_randint()
   const bool is_unsigned = dtype_[0] == 'u';
   const long long min = is_unsigned ? 0 : -(1LL << (bits - 1));
   const long long max = is_unsigned ? (1LL << bits) : (1LL << (bits - 1));
-  const exprt low = values_.count("high") ? value("low") : zero;
-  const exprt high = values_.count("high") ? value("high") : value("low");
   raise_if(
     rel(low, "<", from_integer(min, long_long_int_type())),
     "ValueError",
     "low is out of bounds for " + dtype_);
   raise_if(
-    rel(high, ">", from_integer(max, long_long_int_type())),
+    rel(dtype_high, ">", from_integer(max, long_long_int_type())),
     "ValueError",
     "high is out of bounds for " + dtype_);
 }
@@ -777,19 +1035,41 @@ long long numpy_random::sample_count() const
 void numpy_random::validate_choice()
 {
   const typet &element = population_.type().subtype();
-  if (element.is_array() && element.subtype() != char_type())
-    return raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+  if (element.is_array() && !type_utils::is_char_integer(element.subtype()))
+  {
+    raise_if(true_exprt(), "ValueError", "a must be 1-dimensional");
+    return;
+  }
   const long long samples = sample_count();
   if (population_size() == 0 && samples != 0)
-    return raise_if(
+  {
+    raise_if(
       true_exprt(),
       "ValueError",
       "a cannot be empty unless no samples are taken");
+    return;
+  }
   if (has_probabilities_)
-    return raise_if(
-      true_exprt(),
-      "TypeError",
-      "numpy.random.choice() probabilities are not supported");
+  {
+    if (probabilities_.size() != static_cast<std::size_t>(population_size()))
+    {
+      raise_if(
+        true_exprt(),
+        "ValueError",
+        "numpy.random.choice() probabilities do not match population");
+      return;
+    }
+    const double total =
+      std::accumulate(probabilities_.begin(), probabilities_.end(), 0.0);
+    if (std::fabs(total - 1.0) > 1e-8)
+    {
+      raise_if(
+        true_exprt(),
+        "ValueError",
+        "numpy.random.choice() probabilities do not sum to 1");
+      return;
+    }
+  }
   if (!replace_ && samples > population_size())
     raise_if(
       true_exprt(),
@@ -829,28 +1109,28 @@ exprt numpy_random::nan_from_parameters(const exprt &sample)
   for (const std::string &param : signatures().at(name_))
     if (param != "size")
       any_nan = or_exprt(any_nan, is_nan(value(param)));
-  return if_exprt(any_nan, real(std::nan("")), sample);
+  return if_exprt(any_nan, number(std::nan("")), sample);
 }
 
 exprt numpy_random::sample_real()
 {
-  const exprt zero = real(0.0);
+  const exprt zero = number(0.0);
   const exprt x = fresh(double_type());
   if (name_ == "random" || name_ == "uniform")
   {
-    assume(and_exprt(rel(x, ">=", zero), rel(x, "<", real(1.0))));
+    assume(and_exprt(rel(x, ">=", zero), rel(x, "<", number(1.0))));
     if (name_ == "random")
       return x;
     // NumPy computes low + (high - low) * u, which may round up to high.
     const exprt low = value("low");
-    return arith(
-      low,
+    return ieee_op(
       "ieee_add",
-      arith(arith(value("high"), "ieee_sub", low), "ieee_mul", x));
+      low,
+      ieee_op("ieee_mul", ieee_op("ieee_sub", value("high"), low), x));
   }
   if (name_ == "beta")
   {
-    assume(and_exprt(rel(x, ">=", zero), rel(x, "<=", real(1.0))));
+    assume(and_exprt(rel(x, ">=", zero), rel(x, "<=", number(1.0))));
     return x;
   }
   if (name_ == "standard_normal" || name_ == "normal")
@@ -858,8 +1138,8 @@ exprt numpy_random::sample_real()
     assume(finite(x));
     if (name_ == "standard_normal")
       return x;
-    return arith(
-      value("loc"), "ieee_add", arith(value("scale"), "ieee_mul", x));
+    return ieee_op(
+      "ieee_add", value("loc"), ieee_op("ieee_mul", value("scale"), x));
   }
   // lognormal is exp() of a normal sample, which may overflow to infinity.
   assume(rel(x, ">=", zero));
@@ -872,7 +1152,7 @@ exprt numpy_random::sample_real()
     assume(
       implies(equality_exprt(value("shape"), zero), equality_exprt(x, zero)));
   if (name_ == "exponential" || name_ == "gamma")
-    return arith(value("scale"), "ieee_mul", x);
+    return ieee_op("ieee_mul", value("scale"), x);
   return x;
 }
 
@@ -880,7 +1160,8 @@ exprt numpy_random::sample_real()
 typet numpy_random::integer_sample_type() const
 {
   const auto dtype = numpy_dtype_from_name(dtype_);
-  return name_ == "randint" && dtype && dtype->is_integer() && dtype->bits != 64
+  return (name_ == "randint" || name_ == "integers") && dtype &&
+             dtype->is_integer() && dtype->bits != 64
            ? dtype->element_type()
            : long_long_int_type();
 }
@@ -892,10 +1173,21 @@ exprt numpy_random::sample_integer()
   const exprt zero = gen_zero(type);
   if (name_ == "randint")
   {
-    const bool has_high = values_.count("high");
+    const bool has_high = values_.contains("high");
+    exprt high = has_high ? value("high") : value("low");
     assume(and_exprt(
-      rel(k, ">=", has_high ? value("low") : zero),
-      rel(k, "<", has_high ? value("high") : value("low"))));
+      rel(k, ">=", has_high ? value("low") : zero), rel(k, "<", high)));
+    const typet stored = integer_sample_type();
+    return stored == type ? k : exprt(typecast_exprt(k, stored));
+  }
+  if (name_ == "integers")
+  {
+    const bool has_high = values_.contains("high");
+    exprt high = has_high ? value("high") : value("low");
+    if (endpoint_)
+      high = plus_exprt(high, gen_one(high.type()));
+    assume(and_exprt(
+      rel(k, ">=", has_high ? value("low") : zero), rel(k, "<", high)));
     const typet stored = integer_sample_type();
     return stored == type ? k : exprt(typecast_exprt(k, stored));
   }
@@ -903,7 +1195,7 @@ exprt numpy_random::sample_integer()
   {
     assume(rel(k, ">=", zero));
     assume(implies(
-      equality_exprt(value("lam"), real(0.0)), equality_exprt(k, zero)));
+      equality_exprt(value("lam"), number(0.0)), equality_exprt(k, zero)));
     return k;
   }
   const exprt one = from_integer(1, type);
@@ -911,14 +1203,15 @@ exprt numpy_random::sample_integer()
   {
     assume(rel(k, ">=", one));
     assume(
-      implies(equality_exprt(value("p"), real(1.0)), equality_exprt(k, one)));
+      implies(equality_exprt(value("p"), number(1.0)), equality_exprt(k, one)));
     return k;
   }
   const exprt n = value("n");
   assume(and_exprt(rel(k, ">=", zero), rel(k, "<=", n)));
   assume(
-    implies(equality_exprt(value("p"), real(0.0)), equality_exprt(k, zero)));
-  assume(implies(equality_exprt(value("p"), real(1.0)), equality_exprt(k, n)));
+    implies(equality_exprt(value("p"), number(0.0)), equality_exprt(k, zero)));
+  assume(
+    implies(equality_exprt(value("p"), number(1.0)), equality_exprt(k, n)));
   return k;
 }
 

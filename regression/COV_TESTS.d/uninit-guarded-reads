@@ -1,0 +1,13 @@
+regression/esbmc/uninit_call_result_index_fail
+regression/esbmc/uninit_guarded_read
+regression/esbmc/uninit_guarded_read_assume_fail
+regression/esbmc/uninit_guarded_read_binary
+regression/esbmc/uninit_guarded_read_fail
+regression/esbmc/uninit_guarded_read_nested
+regression/esbmc/uninit_guarded_read_nested_fail
+regression/esbmc/uninit_guarded_read_repeated
+regression/esbmc/uninit_guarded_read_repeated_assume
+regression/esbmc/uninit_guarded_read_repeated_assume_fail
+regression/esbmc/uninit_quantifier_body
+regression/esbmc/uninit_quantifier_body_fail
+regression/esbmc/uninit_quantifier_exists_fail

@@ -97,7 +97,7 @@ public:
   {
     for (const auto &[name, func] : prog.functions.function_map)
     {
-      if (name.as_string().find("@F@main") == std::string::npos)
+      if (!name.as_string().contains("@F@main"))
         continue;
       for (const auto &insn : func.body.instructions)
         if (insn.is_backwards_goto())
@@ -130,7 +130,7 @@ size_t assignments_to(const symex_target_equationt &eq, const char *var)
   for (const auto &step : eq.SSA_steps)
     if (
       step.is_assignment() && is_symbol2t(step.lhs) &&
-      to_symbol2t(step.lhs).thename.as_string().find(var) != std::string::npos)
+      to_symbol2t(step.lhs).thename.as_string().contains(var))
       ++found;
   return found;
 }
@@ -150,7 +150,7 @@ size_t unwinding_assertions(const symex_target_equationt &eq)
   for (const auto &step : eq.SSA_steps)
     if (
       step.is_assert() &&
-      step.comment.as_string().rfind("unwinding assertion loop", 0) == 0)
+      step.comment.as_string().starts_with("unwinding assertion loop"))
       ++found;
   return found;
 }
@@ -227,11 +227,11 @@ TEST_CASE("the same loop truncates when the exemption is dropped")
 }
 
 // Case names must not start with `--`: Catch2 registers them as CLI tokens.
-TEST_CASE("no-unwinding-assertions trades the claim for an assumption")
+TEST_CASE("no-unwinding-assertions drops the claim but keeps the assumption")
 {
-  // A5.3: exactly one of the three arms of loop_bound_exceeded is taken. The
-  // assumption arm is reachable *only* under no_unwinding_assertions, so the
-  // claim disappearing and an assumption appearing must happen together.
+  // A5.3: both arms of loop_bound_exceeded assume the loop exit, the claimed
+  // one too so the cut path stays dead after the claim (#11263); only the
+  // claim differs.
   engine base(long_loop);
   base.with("unwind", "3");
   auto claimed = base.run();
@@ -242,7 +242,7 @@ TEST_CASE("no-unwinding-assertions trades the claim for an assumption")
 
   REQUIRE(unwinding_assertions(*claimed) == 1);
   REQUIRE(unwinding_assertions(*assumed) == 0);
-  REQUIRE(assumptions(*assumed) == assumptions(*claimed) + 1);
+  REQUIRE(assumptions(*assumed) == assumptions(*claimed));
   REQUIRE(iterations(*assumed) == iterations(*claimed));
 }
 
@@ -258,7 +258,7 @@ TEST_CASE("partial-loops takes neither arm")
   auto partial = partial_e.run();
 
   REQUIRE(unwinding_assertions(*partial) == 0);
-  REQUIRE(assumptions(*partial) == assumptions(*claimed));
+  REQUIRE(assumptions(*partial) + 1 == assumptions(*claimed));
   REQUIRE(iterations(*partial) == iterations(*claimed));
 }
 

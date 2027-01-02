@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --ts-pdr --ts-fallback bogus
+^ERROR: --ts-fallback must be none, bmc or bidirectional; got .bogus.$

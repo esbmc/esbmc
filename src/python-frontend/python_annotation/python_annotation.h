@@ -1,5 +1,6 @@
 #pragma once
 
+#include <python-frontend/attribute_elements.h>
 #include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/module/global_scope.h>
@@ -37,6 +38,7 @@ using python_annotation_utils::get_base_var_name;
 using python_annotation_utils::get_type_from_json;
 using python_annotation_utils::has_annotation;
 using python_annotation_utils::has_return_none;
+using python_annotation_utils::has_return_value;
 using python_annotation_utils::infer_type_from_default_arg_shape;
 using python_annotation_utils::InferResult;
 using python_annotation_utils::invert_substrings;
@@ -68,13 +70,28 @@ public:
 
   // Entry points exercised by callers outside python_annotation.h.
   bool preprocess_constructor_calls(Json &node);
-  void preprocess_method_calls(const Json &node);
+  void preprocess_method_calls(const Json &node, bool in_class = false);
+  bool preprocess_def_method_calls(const Json &node, bool in_class);
   std::vector<std::pair<std::string, std::string>>
   preprocess_receiver_method_calls(bool inside_functions = false);
+  /// A call and the type of the argument it passes a parameter.
+  using site_typet = std::pair<Json *, std::string>;
+  using call_sitest =
+    std::map<std::pair<Json *, size_t>, std::vector<site_typet>>;
+  std::vector<std::pair<std::string, std::string>> split_static_method_calls(
+    const std::map<std::pair<Json *, size_t>, std::set<std::string>> &seen,
+    const std::map<Json *, std::pair<std::string, std::string>> &owner,
+    const call_sitest &sites);
   void retype_methods_called_on_receivers();
   bool preprocess_self_method_calls();
+  void settle_self_method_calls();
   std::string self_call_arg_type(const Json &arg, const Json &caller);
   bool is_instance_call(const Json &func) const;
+  bool receiver_method_call(
+    const Json &node,
+    Json &receiver,
+    std::string &method,
+    Json &args) const;
   Json *class_method(const std::string &cls, const Json &method);
   /// Sentinel recorded for a call-site argument this pass cannot type; never
   /// a valid Python type name, so it can only block, never be annotated.
@@ -83,10 +100,16 @@ public:
     static const std::string s = "<unresolved>";
     return s;
   }
+  /// Sentinel for an argument that is the called function's own result and
+  /// whose type is not settled yet, as in `f(f(x))`.
+  static const std::string &own_result_arg_type()
+  {
+    static const std::string s = "<own result>";
+    return s;
+  }
   /// @return true if this pass wrote at least one parameter annotation.
   bool preprocess_function_calls(Json &root);
-  std::string
-  promote_to_float_operand(const Json &stmt, const std::string &type);
+  std::string arithmetic_result_type(const Json &stmt, const std::string &type);
   bool annotate_from_call_sites(
     Json &root,
     Json &param,
@@ -114,6 +137,13 @@ private:
   class_init(const std::string &class_name, unsigned depth, bool &inherited);
   /// Argument types each inherited __init__ parameter receives, by parameter.
   std::map<Json *, std::set<std::string>> inherited_init_args_;
+  /// Argument types each constructor parameter receives, and the
+  /// parameters this pass typed from a call.
+  std::map<Json *, std::set<std::string>> constructor_arg_types_;
+  std::set<Json *> constructor_typed_params_;
+  void refuse_mixed_constructor_args() const;
+  void refuse_overriding_constructor_args();
+  void mark_mixed_constructor_classes();
   // Implementations live in annotation_conversion.inl unless noted.
 
   // ----- AST lookup and walk helpers -----
@@ -139,11 +169,18 @@ private:
   // ----- type inspectors -----
   std::string get_current_func_name();
   bool is_rebound_in_scope(const std::string &var_name);
+  bool rebinds_param_type(const std::string &name, const std::string &type);
+  std::set<std::string> params_in_rebind_check_;
   unsigned arg_type_depth_ = 0;
   std::string get_type_from_constant(const Json &element);
   std::string get_type_from_lhs(const std::string &id, const Json &body);
   std::string get_list_subtype(const Json &list);
   std::string get_list_type_from_literal(const Json &list_arg);
+  std::string common_literal_element_type(const Json &value);
+  std::string fixed_element_type(
+    const Json &subscript,
+    const Json &value,
+    const std::string &var_name);
   std::string subscript_annotation_type(const Json &annotation);
   std::string
   container_literal_type(const std::string &base_type, const Json &value);
@@ -156,6 +193,8 @@ private:
   // lists (issue #5022). Returns "" when no append is found or the element
   // type does not resolve concretely (then the caller keeps the bare list).
   std::string recover_list_type_from_appends(const std::string &var_name);
+  std::string heap_list_type(const Json &body, const std::string &var_name);
+  std::string extend_list_type(const Json &body, const std::string &var_name);
   std::string bare_list_subscript_type(
     const Json &var_node,
     const std::string &var_name,
@@ -173,10 +212,15 @@ private:
     std::string &base_type,
     std::string &element_type);
   std::string infer_dict_value_type(const Json &var_node);
+  // The type of `d[k0][k1]...[k<depth>]` for a dict `d` whose values are
+  // dicts, read from d's `dict[K, dict[...]]` annotation or else from the
+  // nested dict displays it is bound to; "Any" when neither says.
+  std::string nested_dict_value_type(const Json &var_node, unsigned depth);
+  // @p depth counts the subscripts applied above @p subscript_node.
   std::string resolve_subscript_type(
     const Json &subscript_node,
     const Json &body,
-    bool nested = false);
+    unsigned depth = 0);
 
   // The type of `f(...)[i]` read from f's `list[T]` return annotation, or "Any"
   // when the subscript's base is not such a call.
@@ -184,6 +228,25 @@ private:
 
   // The type every element of the literal in `[a, b, ...][i]` shares, or "Any".
   std::string subscript_type_from_list_literal(const Json &subscript_node);
+
+  // Whether @p body appends to the list @p name an item whose type is known
+  // and differs from @p element_type.
+  std::string comprehension_alias_subscript_type(
+    const Json &var_node,
+    const std::string &var_name,
+    bool is_slice);
+  std::string stored_element_type(
+    const Json &value,
+    const std::string &name,
+    const std::string &elem);
+  bool keeps_element_type(
+    const Json &node,
+    const std::string &name,
+    const std::string &elem);
+  bool list_gains_other_type(
+    const std::string &name,
+    const std::string &element_type,
+    const Json &body);
   bool
   is_imported_name_in_body(const std::string &name, const Json &stmts) const;
   bool is_imported_name(const std::string &name) const;
@@ -200,13 +263,29 @@ private:
   std::string get_argument_type(const Json &arg);
   std::string get_dict_literal_type(const Json &dict_value);
   std::string get_call_type(const Json &arg);
+  /// Whether a call of @p name in this module reaches the builtin: no def
+  /// of the module shadows it.
+  bool reaches_builtin(const std::string &name) const
+  {
+    return json_utils::try_find_function(ast_["body"], name).empty();
+  }
   std::string module_call_type(const Json &call);
+  std::string
+  specialised_call_type(const std::string &func_name, const Json &call);
+  std::string user_method_call_type(const Json &call);
+  std::string
+  user_method_type(const std::string &receiver, const std::string &method);
+  std::string
+  operator_result_type(const Json &binop, const std::string &left_type);
   std::string get_attribute_type(const Json &arg);
   std::string class_attribute_type(
     const std::string &cls,
     const std::string &attr,
     bool constructed_only = false);
   std::string self_attribute_type(const Json &node);
+  std::string attribute_sequence_type(const Json &node);
+  std::string sequence_operand_type(const Json &binop);
+  bool argument_has_type(const Json &arg, const std::string &type);
   InferResult
   infer_self_attribute_copy(const Json &stmt, std::string &inferred_type);
   std::string get_operand_type(const Json &node);
@@ -225,12 +304,24 @@ private:
     const Json &body);
   bool is_array_operand(const Json &operand, const Json &body);
   std::string operand_annotation_type(const Json &decl);
+  std::string name_operand_type(const Json &name, const Json &body);
+  bool is_str_operation(
+    const Json &stmt,
+    const std::string &left_type,
+    const Json &body);
   std::string get_type_from_rhs_variable(const Json &element, const Json &body);
   bool holds_callable_value(const std::string &name) const;
   std::string get_type_from_call(const Json &element);
   std::optional<std::string> get_type_from_literal_method(const Json &call);
   std::string get_type_from_method(const Json &call);
+
+  /// The type a method on a receiver with no name returns: a BinOp such as
+  /// `(a - b).pop()`, or a list or set display; empty for any other receiver.
+  std::string temporary_receiver_type(const Json &call);
+  std::string imported_call_type(const Json &call);
+  std::string random_choice_type(const Json &call);
   std::string get_type_from_call_or_random(const Json &element);
+  bool is_function_arm(const Json &arm);
   InferResult infer_type_from_ifexp(
     const Json &ifexp_node,
     const Json &body,
@@ -239,6 +330,8 @@ private:
   function_signature(const function_values::candidate &function);
   std::string
   function_value_return_type(const Json &value, const Json *call = nullptr);
+  std::optional<std::string>
+  named_call_type(const Json &call, const Json &body);
   InferResult
   infer_type(const Json &stmt, const Json &body, std::string &inferred_type);
   // True for a `np.<ctor>(...)` call node (module or aliased), where <ctor>
@@ -322,6 +415,27 @@ private:
 
   // ----- class inheritance and specialisation (annotation_symbolic.inl) -----
   bool are_all_user_classes(const std::vector<std::string> &types) const;
+  bool is_refinable_annotation(const std::string &type) const;
+  /// Argument types each parameter annotated with a subclassed class
+  /// receives from the calls not yet weighed, by parameter.
+  std::map<Json *, std::set<std::string>> base_annotated_args_;
+  /// The argument types each kind of call passes such a parameter.
+  std::map<Json *, std::map<std::string, std::set<std::string>>>
+    base_param_calls_;
+  bool has_base_annotated_params_ = false;
+  void mark_base_annotated_params();
+  void note_base_annotated_arg(Json &param, const Json &arg);
+  bool retype_base_annotated_param(Json &param, std::set<std::string> types);
+  bool retype_from_calls(
+    Json &param,
+    const std::string &calls,
+    const std::set<std::string> &types);
+  void retype_noted_base_params(const std::string &calls);
+  void note_self_call_base_args(
+    const std::string &cls,
+    const Json &call,
+    const Json &caller,
+    std::map<Json *, std::set<std::string>> &seen);
   bool are_specializable_types(const std::vector<std::string> &types) const;
   static bool are_scalar_list_types(const std::vector<std::string> &types);
   bool is_specialization_pending(
@@ -333,12 +447,23 @@ private:
     const std::string &class_name) const;
   std::string
   resolve_name_assigned_class(const std::string &name, const Json &node);
+  struct caller_scopet
+  {
+    std::string root;
+    std::string ctx;
+    std::string class_prefix;
+    bool in_lambda = false;
+  };
+  static caller_scopet
+  inner_scope(const Json &node, const caller_scopet &scope);
   void rewrite_specialized_calls(
     const std::string &original_name,
     size_t param_index,
     const std::unordered_map<std::string, std::string> &specialized_names,
-    Json &node);
+    Json &node,
+    const caller_scopet &scope);
   void apply_pending_specializations();
+  bool specialize_callees_of_copies();
   // Returns the ancestors of a class (including itself) in BFS order via
   // "bases". Handles multiple inheritance and cycle-safe (visited guard).
   // "object" is intentionally excluded — it has no ESBMC IR representation.
@@ -386,13 +511,6 @@ private:
   std::string infer_parameter_type_from_calls(
     size_t param_index,
     const std::vector<Json> &function_calls);
-  struct caller_scopet
-  {
-    std::string root;
-    std::string ctx;
-    std::string class_prefix;
-    bool in_lambda = false;
-  };
   std::string caller_arg_type(const Json &arg, const caller_scopet &scope);
   void collect_caller_arg_types(
     const std::string &callee,
@@ -403,7 +521,8 @@ private:
   std::vector<std::string> caller_arg_types(
     const std::string &func_name,
     size_t index,
-    const Json &search_context);
+    const Json &search_context,
+    const std::string &root);
   std::string infer_parameter_type_at_call_sites(
     const std::string &func_name,
     size_t param_index,
@@ -413,7 +532,8 @@ private:
     const std::string &func_name,
     size_t param_index,
     std::vector<std::string> &call_types,
-    const Json &search_context);
+    const Json &search_context,
+    const std::string &call_site_context);
   void infer_parameter_types(Json &function_element);
 
   // ----- top-level orchestration entry points -----
@@ -422,7 +542,9 @@ private:
   void annotate_class(Json &class_element);
   void infer_loop_variable_types(Json &while_stmt, bool synthesized_only);
   Json list_element_annotation(const Json &iter_node);
+  std::string returned_list_element_type(const Json &call);
   Json self_attr_list_element(const std::string &attr);
+  std::string appended_attr_element_type(const std::string &attr);
   void annotate_branch_blocks(Json &element);
   void add_annotation(Json &body);
   std::string widen_to_optional_scalar(
@@ -432,6 +554,8 @@ private:
   bool is_missing_method_call(const Json &value);
   bool stores_call_on_unannotated_param(const Json &element);
   std::string returned_optional_scalar(const Json &function, const Json &body);
+  bool returns_name_stored_none(const Json &function, const Json &body);
+  bool may_return_none(const Json &function);
   void collect_name_stores(
     const std::string &name,
     const Json &body,
@@ -460,6 +584,8 @@ private:
   // re-entry means the self-reference is indirect (the returned name's binding
   // calls the function), which the return-expression scan cannot see.
   std::set<std::string> functions_reentered_;
+  // Functions whose per-call return type specialised_call_type is computing.
+  std::set<std::string> specialising_calls_;
   std::set<std::string> resolving_rhs_vars_;
   // Per (scope, name): the Optional[T] annotation of a name stored None and
   // one scalar type T, decided before any of its stores is annotated.

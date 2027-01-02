@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+dereference failure: Access to object out of bounds
+^VERIFICATION FAILED$

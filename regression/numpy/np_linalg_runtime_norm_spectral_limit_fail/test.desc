@@ -1,0 +1,4 @@
+CORE
+main.py
+--incremental-bmc
+^ERROR: TypeError: numpy\.linalg\.norm orders 2, -2 and 'nuc' support only run-time matrices up to 3x3$

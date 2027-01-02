@@ -1,21 +1,6 @@
 #include "irep2/irep2_type.h"
 #include <goto-symex/equation/features.h>
 
-bool ssa_features::run(symex_target_equationt::SSA_stepst &steps)
-{
-  features.clear();
-
-  for (const auto &step : steps)
-  {
-    for (const expr2tc &e : std::array{step.cond, step.guard})
-      check(e);
-  }
-
-  print_result();
-
-  return false;
-}
-
 void ssa_features::check(const expr2tc &e)
 {
   if (!e)
@@ -78,17 +63,17 @@ void ssa_features::check(const expr2tc &e)
 
 void ssa_features::print_result() const
 {
-  if (features.count(SSA_FEATURES::NON_LINEAR))
+  if (features.contains(SSA_FEATURES::NON_LINEAR))
     log_status("SSA: Contains NON LINEAR");
-  if (features.count(SSA_FEATURES::NON_INTEGER_NUMERAL))
+  if (features.contains(SSA_FEATURES::NON_INTEGER_NUMERAL))
     log_status("SSA: Contains NON INTEGER NUMERAL");
-  if (features.count(SSA_FEATURES::BITWISE_OPERATIONS))
+  if (features.contains(SSA_FEATURES::BITWISE_OPERATIONS))
     log_status("SSA: Contains BITWISE OPERATIONS");
-  if (features.count(SSA_FEATURES::OVERFLOW_ASSERTIONS))
+  if (features.contains(SSA_FEATURES::OVERFLOW_ASSERTIONS))
     log_status("SSA: Contains OVERFLOW ASSERTIONS");
-  if (features.count(SSA_FEATURES::ARRAY))
+  if (features.contains(SSA_FEATURES::ARRAY))
     log_status("SSA: Contains ARRAY");
-  if (features.count(SSA_FEATURES::STRUCTS))
+  if (features.contains(SSA_FEATURES::STRUCTS))
     log_status("SSA: Contains STRUCTS");
 }
 

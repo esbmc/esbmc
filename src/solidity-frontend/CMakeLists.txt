@@ -1,6 +1,5 @@
 add_library(solidityfrontend_stuff
   solidity_language.cpp
-  typecast.cpp
   solidity_convert.cpp
   solidity_convert_decl.cpp
   solidity_convert_inheritance.cpp

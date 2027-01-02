@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED .*  LinearRegression is modelled with a 1-D float coef_$

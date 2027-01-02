@@ -1,0 +1,4 @@
+CORE
+main.c
+--interval-analysis --interval-analysis-arithmetic --interval-analysis-simplify --goto-functions-only
+^        ASSERT 1 // the range stays exact$

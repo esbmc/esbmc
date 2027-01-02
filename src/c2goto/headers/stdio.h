@@ -20,10 +20,25 @@ __ESBMC_C_CPP_BEGIN
  * in io.c (e.g. malloc(sizeof(FILE))).  The exact layout is irrelevant for
  * verification — ESBMC never reads its fields.
  */
+#if defined(__FILE_defined) || defined(__DEFINED_FILE)
+/* A header such as <pwd.h> declared FILE first, in glibc and musl as
+ * struct _IO_FILE. */
+#  ifndef __struct_FILE_defined
+#    define __struct_FILE_defined 1
+struct _IO_FILE
+{
+  unsigned char __dummy[64];
+};
+#  endif
+#else
+/* Keep those headers from declaring it again. */
+#  define __FILE_defined 1
+#  define __DEFINED_FILE
 typedef struct __esbmc_file_t
 {
   unsigned char __dummy[64];
 } FILE;
+#endif
 
 /* Standard streams */
 extern FILE *stdin;
@@ -38,6 +53,7 @@ extern FILE *stderr;
 #define FILENAME_MAX 4096
 #define FOPEN_MAX 16
 #define L_tmpnam 20
+#define TMP_MAX 238328
 
 /* setvbuf buffering modes, C17 7.21.1 */
 #define _IOFBF 0
@@ -137,7 +153,7 @@ int puts(const char *str);
 int getw(FILE *stream);
 int ungetc(int c, FILE *stream);
 
-/* getline is POSIX.1-2008, which also has <stdio.h> expose ssize_t. Guards
+/* getline and getdelim are POSIX.1-2008, which also has <stdio.h> expose ssize_t. Guards
  * and spelling as in <sys/socket.h>, so including both is not a redefinition. */
 #if !defined(_SSIZE_T_DEFINED) && !defined(__ssize_t_defined) &&               \
   !defined(_SSIZE_T)
@@ -155,12 +171,18 @@ ssize_t getline(
   char **__ESBMC_restrict lineptr,
   size_t *__ESBMC_restrict n,
   FILE *__ESBMC_restrict stream);
+ssize_t getdelim(
+  char **__ESBMC_restrict lineptr,
+  size_t *__ESBMC_restrict n,
+  int delim,
+  FILE *__ESBMC_restrict stream);
 
 /* Misc */
 int remove(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
 FILE *tmpfile(void);
 char *tmpnam(char *str);
+char *tempnam(const char *directory, const char *prefix);
 void perror(const char *s);
 void setbuf(FILE *__ESBMC_restrict stream, char *__ESBMC_restrict buf);
 int setvbuf(
@@ -168,5 +190,18 @@ int setvbuf(
   char *__ESBMC_restrict buf,
   int mode,
   size_t size);
+
+#ifndef _WIN32
+/* POSIX.1-2008 */
+FILE *popen(const char *command, const char *mode);
+int pclose(FILE *stream);
+int getc_unlocked(FILE *stream);
+int getchar_unlocked(void);
+int putc_unlocked(int c, FILE *stream);
+int putchar_unlocked(int c);
+void flockfile(FILE *stream);
+int ftrylockfile(FILE *stream);
+void funlockfile(FILE *stream);
+#endif
 
 __ESBMC_C_CPP_END

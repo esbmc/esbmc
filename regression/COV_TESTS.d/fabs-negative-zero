@@ -1,0 +1,4 @@
+regression/floats/fabs_negative_zero_pointer
+regression/floats/fabs_negative_zero_pointer_fail
+regression/python/ir_ieee_math_fabs_negative_zero
+regression/python/ir_ieee_math_fabs_negative_zero_fail

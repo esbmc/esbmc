@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: m\.get\(&Key::At \{ x: 5, y: true \}\)\.is_none\(\)$
+^VERIFICATION FAILED$

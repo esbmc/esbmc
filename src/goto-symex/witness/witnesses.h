@@ -31,7 +31,7 @@ public:
   std::string invariant;
   std::string invariant_scope;
   std::string cwe; // comma-separated CWE list (e.g. "CWE-476, CWE-125")
-  nodet(void)
+  nodet()
   {
     id = "N" + integer2string(_id);
     _id += 1;
@@ -61,12 +61,12 @@ public:
   bool enter_loop_head = false;
   nodet *from_node;
   nodet *to_node;
-  edget(void)
+  edget()
   {
     id = "E" + integer2string(_id);
     _id += 1;
-    from_node = NULL;
-    to_node = NULL;
+    from_node = nullptr;
+    to_node = nullptr;
   }
   edget(nodet *from_node, nodet *to_node)
   {
@@ -113,6 +113,8 @@ public:
   typet witness_type;
   std::string verified_file;
   std::vector<edget> edges;
+  /// Whether the violated claim is an invalid dereference or free.
+  bool invalid_memory_access = false;
   grapht(typet t)
   {
     witness_type = t;
@@ -141,7 +143,15 @@ public:
   typet witness_type;
   std::string verified_file;
   std::vector<waypoint> segments;
+  /// The earlier of two racing accesses; written beside the last waypoint
+  /// in a final segment of two targets, as a no-data-race witness requires.
+  std::optional<waypoint> racing_target;
+  /// Whether the waypoints carry thread IDs, registered by function_enter
+  /// waypoints on the thread-creating calls.
+  bool thread_ids = false;
   std::vector<invariant> invariants;
+  /// Whether the violated claim is an invalid dereference or free.
+  bool invalid_memory_access = false;
 
   yamlt(typet t)
   {
@@ -161,6 +171,10 @@ public:
  */
 void create_graphml(xmlnodet &graphml);
 
+/// Whether a violated claim with this comment is an invalid dereference or
+/// free, i.e. a valid-deref or valid-free violation; a leak is not one.
+bool is_invalid_memory_access(const std::string &comment);
+
 /**
  * Create a violation graph node.
  *
@@ -170,7 +184,8 @@ void create_graphml(xmlnodet &graphml);
 void create_violation_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode);
+  xmlnodet &graphnode,
+  bool invalid_memory_access);
 
 /**
  * Create a correctness graph node.
@@ -190,9 +205,16 @@ void create_correctness_yaml_emitter(
 void create_violation_yaml_emitter(
   std::string &verifiedfile,
   optionst &options,
-  YAML::Emitter &root);
+  YAML::Emitter &root,
+  const std::string &format_version,
+  bool invalid_memory_access);
 
-void create_waypoint(const waypoint &wp, YAML::Emitter &waypoint);
+/// @p any_thread writes `thread_id: any`, which format 2.4 allows only on a
+/// target waypoint.
+void create_waypoint(
+  const waypoint &wp,
+  YAML::Emitter &waypoint,
+  bool any_thread = false);
 void create_invariant(const invariant &inv, YAML::Emitter &out);
 
 /**
@@ -230,14 +252,15 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step);
  */
 void check_replace_invalid_assignment(std::string &assignment);
 
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp);
-
 /// The ')' of the __VERIFIER_nondet_*() call starting at @p call, read from
 /// the source; nullopt when the text there is not such a call. A YAML
 /// function_return waypoint sits on it (#9881).
 std::optional<locationt> nondet_call_rparen(const locationt &call);
+
+/// The ')' closing the call whose callee name starts at @p call, read from
+/// the source; nullopt when the text there is not such a call. A YAML
+/// function_enter waypoint sits on it.
+std::optional<locationt> call_rparen(const locationt &call);
 
 BigInt get_line_number(
   const std::string &verified_file,
@@ -276,6 +299,11 @@ struct collected_nondet_value
   expr2tc symbol_expr;     // The (renamed) symbol2tc as it appears in the SSA
   expr2tc value_expr;      // The concrete value expression
   type2tc type;            // The type
+  // Whether the run depends on padding, so that inputs may differ there only.
+  bool padding_read = false;
+  // That each pointer in symbol_expr is the one in value_expr; set by
+  // collect_enumeration_inputs.
+  std::vector<expr2tc> same_pointers;
 };
 
 /// Collect all nondet values from SSA. `harness_inputs_only` drops the
@@ -284,6 +312,13 @@ std::vector<collected_nondet_value> collect_nondet_values(
   const symex_target_equationt &target,
   smt_convt &smt_conv,
   bool harness_inputs_only = false);
+
+/// The inputs --all-witnesses blocks, in call order: collect_nondet_values
+/// plus every nondet an on-trace assume or assert outside library sources
+/// reads directly, then the uninitialised_heap_reads.
+std::vector<collected_nondet_value> collect_enumeration_inputs(
+  const symex_target_equationt &target,
+  smt_convt &smt_conv);
 
 /// Build a blocking clause that excludes the given input tuple from future
 /// solver queries: NOT (sym_1 == val_1 AND sym_2 == val_2 AND ...).

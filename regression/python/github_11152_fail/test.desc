@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  file .*main\.py line 11 column 15 function func$
+^  uncaught exception: AttributeError$

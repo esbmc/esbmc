@@ -1,0 +1,6 @@
+regression/python/deque_empty_elem_type
+regression/python/deque_empty_elem_type_fail
+regression/python/deque_class_element
+regression/python/deque_class_element_fail
+regression/python/deque_helper_append_fail
+regression/python/deque_branch_rebind_fail

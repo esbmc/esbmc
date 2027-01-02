@@ -45,7 +45,7 @@ public:
     goto_programt::const_targett from,
     goto_programt::const_targett to,
     ai_baset &ai,
-    const namespacet &ns) final override;
+    const namespacet &ns) final;
 
   void output(std::ostream &out) const override;
 
@@ -69,9 +69,11 @@ public:
     enable_wrapped_intervals; /// Enabled wrapped intervals (disables Integers)
   static bool enable_real_intervals; /// Enable real (floating-point) intervals
   static bool enable_assume_asserts; /// Asserts are propagates as assumptions
+  static bool skip_user_assertions;  /// --no-assertions
   static bool enable_eval_assumptions; /// Try to evaluate in a guard in a TVT
                                        /// to accelerate bottoms
   static bool enable_ibex_contractor;  /// Use ibex contractor
+  static bool keep_checked_arithmetic; /// Overflow or shift checks are on
 
   /// When set, the transformer skips any instruction whose
   /// `inductive_step_instruction` flag is true. Used by the post-k-induction
@@ -90,6 +92,13 @@ public:
   // Widening options
   static unsigned
     fixpoint_limit; /// Sets a limit for number of iterations before widening
+  /// Value of return_changes from which a join is widened. Far above
+  /// fixpoint_limit by default, as few of the calls that return are recursive.
+  static unsigned return_limit;
+  /// Value of return_changes from which a recursive call is widened without
+  /// widening_extrapolate. Each change nests a fixpoint per function in the
+  /// call cycle, so it bounds the memory the analysis takes.
+  static constexpr unsigned recursion_limit = 1000;
   static bool widening_under_approximate_bound; /// Whether to considers
                                                 /// overflows for Integers
   static bool widening_extrapolate; /// Extrapolate bound to infinity based on
@@ -116,15 +125,18 @@ protected:
    * @return True if the join increases the set represented by *this, False if
    *   there is no change.
    */
-  bool join(const interval_domaint &b, const goto_programt::const_targett &to);
+  bool join(
+    const interval_domaint &b,
+    const goto_programt::const_targett &from,
+    const goto_programt::const_targett &to);
 
 public:
   bool merge(
     const interval_domaint &b,
-    goto_programt::const_targett,
+    goto_programt::const_targett from,
     goto_programt::const_targett to)
   {
-    const bool result = join(b, to);
+    const bool result = join(b, from, to);
     copied = false;
     return result;
   }
@@ -137,30 +149,30 @@ public:
   }
 
   // no states
-  void make_bottom() final override
+  void make_bottom() final
   {
     clear_state();
     bottom = true;
   }
 
   // all states
-  void make_top() final override
+  void make_top() final
   {
     clear_state();
     bottom = false;
   }
 
-  void make_entry() final override
+  void make_entry() final
   {
     make_top();
   }
 
-  bool is_bottom() const override final
+  bool is_bottom() const final
   {
     return bottom;
   }
 
-  bool is_top() const override final
+  bool is_top() const final
   {
     return !bottom && intervals->empty();
   }
@@ -189,8 +201,11 @@ public:
    */
   void assume(const expr2tc &);
 
-  /// Under --interval-analysis-assume-asserts, narrows the state to \p guard.
-  void assume_assertion(const expr2tc &guard, const ai_baset &ai);
+  /// Under --interval-analysis-assume-asserts, narrows the state to the guard
+  /// of \p assertion, unless symex will not check it.
+  void assume_assertion(
+    const goto_programt::instructiont &assertion,
+    const ai_baset &ai);
 
   /**
    * @brief Updates the interval state based on a single goto-program
@@ -220,15 +235,27 @@ public:
    * @param expr
    */
   void havoc_rec(const expr2tc &expr);
-  void havoc_arguments(const irep_idt &function_id, const namespacet &ns);
-  void apply_return(
+  void restore_unwritten(
     goto_programt::const_targett call,
-    const ai_baset &ai,
-    const namespacet &ns);
+    const irep_idt &callee,
+    const ai_baset &ai);
+  /// Forgets what a write to the lvalue \p target may change, through a
+  /// pointer as havoc_through_pointer does.
+  void havoc_target(const expr2tc &target, const ai_baset *ai = nullptr);
+  void havoc_arguments(const irep_idt &function_id, const namespacet &ns);
+  /// Binds each parameter of the function @p call enters to its argument.
+  void assign_call_parameters(const code_function_call2t &call);
+  void apply_return(goto_programt::const_targett call, const ai_baset &ai);
 
   /// Forget what a body-less call that symex models may write through its
   /// pointer arguments (#8083).
-  void havoc_written_arguments(const code_function_call2t &call);
+  void havoc_written_arguments(
+    const code_function_call2t &call,
+    const ai_baset *ai = nullptr);
+
+  /// Forgets what a write through an unknown pointer may change: what \p ai
+  /// found address-taken, or everything without it.
+  void havoc_through_pointer(const ai_baset *ai);
 
   /// Havoc the variable @p arg points into; false when that is unknown and
   /// @p arg, a pointer or @p any_type, may still have been written through.
@@ -253,11 +280,19 @@ public:
    * results. For example negating a disjunction makes it easier for assume to
    * handle.
    */
-  virtual bool
-  ai_simplify(expr2tc &condition, const namespacet &ns) const override;
+  bool ai_simplify(expr2tc &condition, const namespacet &ns) const override;
 
   std::shared_ptr<interval_map> intervals;
   bool copied = false;
+  /// Times a join that closes a cycle changed this state; widening waits for
+  /// fixpoint_limit of them, so a variable with few values keeps its bounds.
+  unsigned cycle_changes = 0;
+  /// Whether this state crossed a recursive call, into the callee or back.
+  bool on_call_cycle = false;
+
+  /// Times a join where a call returns, or without widening_extrapolate a
+  /// recursive call enters or returns, changed this state.
+  unsigned return_changes = 0;
 
   static std::shared_ptr<interval_map> get_empty()
   {
@@ -270,7 +305,7 @@ public:
       return;
     std::shared_ptr<interval_map> cpy = std::make_shared<interval_map>();
     *cpy = *intervals;
-    intervals = cpy;
+    intervals = std::move(cpy);
     copied = true;
   }
 
@@ -304,14 +339,27 @@ protected:
    */
   void assume_rec(const expr2tc &lhs, expr2t::expr_ids id, const expr2tc &rhs);
 
+  /// Assumes symbol != value when value is a constant at an end of the range of
+  /// symbol.
+  void exclude_endpoint(const expr2tc &symbol, const expr2tc &value);
+
+  /// Narrows the operands of \p op to where op does not overflow its type.
+  void assume_no_overflow(const expr2tc &op);
+
   /**
    * @brief Computes an assignment expression.
    *
    * This recomputes the interval of the LHS to be of RHS, i.e. LHS == RHS.
    *
    * @param assignment
+   * @param recursive Join the interval with the one the LHS has
+   * @param ai The analysis, if a LHS that is no symbol may keep what
+   *           havoc_target keeps
    */
-  void assign(const expr2tc &assignment, const bool recursive = false);
+  void assign(
+    const expr2tc &assignment,
+    bool recursive = false,
+    const ai_baset *ai = nullptr);
 
   /**
    * @brief Applies LHS <= RHS and RHS <= LHS from assignment instructions
@@ -359,31 +407,6 @@ protected:
   template <class Interval>
   Interval
   extrapolate_intervals(const Interval &before, const Interval &after) const;
-
-  /**
-   * @brief Applies Interpolation narrowing algorithm
-   *
-   *
-   * Given two intervals: (a0, b0) (before the computation) and (a1, b1) (after
-   * the computation): The objective of the interpolation is to bring back some
-   * of the precision lost from an extrapolation.
-   *
-   * Example:
-   * int i = 0;
-   * while(i < 10)
-   *  i++;  <--- what is the interval for i before the increment?
-   *
-   * Coming back from an extrapolation [0, +inf] (which is a fixpoint)
-   * we can narrow the interval by checking the interval post the loop condition
-   * (i < 10) it 4 = narrowing([0, inf], [0, 9]) => [0,9] it 5 = [0,9]
-   *
-   * Narrowing((a0,b0), (a1,b1)) = (a0 == -inf ? a1 : a0, b0 = +inf ? b1 : b0)
-   * @tparam Interval interval template specialization (Integers, Reals)
-   * @param lhs
-   * @param rhs
-   */
-  template <class Interval>
-  Interval interpolate_intervals(const Interval &before, const Interval &after);
 
   /**
    * @brief Applies  LHS < RHS
@@ -468,6 +491,12 @@ public:
   Interval
   get_interval_from_typecast(const typecast2t &cast, Interval result) const;
 
+  /// The values of \p cast, whose operand has the values \p from: exact for
+  /// integers and booleans, unless they wrap around to more than one range.
+  integer_intervalt cast_integer_interval(
+    const integer_intervalt &from,
+    const typecast2t &cast) const;
+
   template <class Interval>
   Interval get_top_interval_from_expr(const expr2tc &sym) const;
 
@@ -488,7 +517,7 @@ protected:
   bool join(
     IntervalMap &new_map,
     const IntervalMap &previous_map,
-    const bool is_guard_instruction = true);
+    bool is_guard_instruction = true);
 
   /**
    * @brief Sets new interval for symbol

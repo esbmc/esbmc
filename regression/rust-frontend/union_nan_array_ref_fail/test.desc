@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a.wide == b.wide
+^VERIFICATION FAILED$

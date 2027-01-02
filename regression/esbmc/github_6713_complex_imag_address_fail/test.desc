@@ -1,0 +1,5 @@
+CORE
+main.c
+
+  assertion &__imag__ z == &__real__ z
+^VERIFICATION FAILED$

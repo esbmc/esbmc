@@ -47,12 +47,17 @@ const nlohmann::json &params(const nlohmann::json &fn)
 const std::string &builtin_kind(const std::string &name)
 {
   static const std::string none;
-  static const std::string str = "str", num = "num";
+  static const std::string str = "str";
+  static const std::string num = "num";
+  static const std::string real = "float";
   static const std::set<std::string> strs = {
     "str", "repr", "format", "chr", "hex", "oct", "bin"};
   static const std::set<std::string> nums = {
-    "int", "float", "len", "abs", "round", "ord", "bool", "isinstance"};
-  return strs.count(name) ? str : nums.count(name) ? num : none;
+    "int", "len", "round", "ord", "bool", "isinstance"};
+  return strs.contains(name)   ? str
+         : nums.contains(name) ? num
+         : name == "float"     ? real
+                               : none;
 }
 /// The kind of a literal, an f-string or a comparison, else null.
 const char *literal_kind(const nlohmann::json &expr)
@@ -69,20 +74,25 @@ const char *literal_kind(const nlohmann::json &expr)
     return "str";
   if (v.is_null())
     return "none";
+  if (v.is_number_float())
+    return "float";
   return v.is_number() || v.is_boolean() ? "num" : nullptr;
 }
 
 /// The kind of `a op b` from its operands' kinds: str only for two strs, a
-/// number for numbers, else unknown.
+/// float for `/` or a float operand, a number for numbers, else unknown.
 const char *binop_kind(
   const std::set<std::string> &left,
-  const std::set<std::string> &right)
+  const std::set<std::string> &right,
+  const std::string &op)
 {
   if (left == std::set<std::string>{"str"} && right == left)
     return "str";
-  if (left.count("str") || right.count("str"))
+  if (left.contains("str") || right.contains("str"))
     return nullptr;
-  return left.count("num") || right.count("num") ? "num" : nullptr;
+  if (op == "Div" || left.contains("float") || right.contains("float"))
+    return "float";
+  return left.contains("num") || right.contains("num") ? "num" : nullptr;
 }
 
 /// The value statement `n` binds to the plain name `name`, else null.
@@ -123,13 +133,14 @@ void value_kinds::index(const nlohmann::json &node, const nlohmann::json *scope)
   }
 }
 
-bool value_kinds::may_be_non_number(
+bool value_kinds::may_be_non_int(
   const nlohmann::json &expr,
   const nlohmann::json &scope)
 {
   std::set<std::string> kinds;
   kinds_of(expr, scope, kinds, 0);
-  return kinds.size() > 1 || kinds.count("str") || kinds.count("none");
+  return kinds.size() > 1 || kinds.contains("str") || kinds.contains("none") ||
+         kinds.contains("float");
 }
 
 const nlohmann::json &
@@ -319,7 +330,8 @@ std::vector<value_kinds::scoped> value_kinds::returned_functions(
   std::vector<scoped> out;
   for (const auto &[fn, fn_scope] : callees(call["func"], scope, depth + 1))
   {
-    bool returns, yields;
+    bool returns;
+    bool yields;
     for (const nlohmann::json *value : return_values(*fn, returns, yields))
     {
       if (!value)
@@ -340,6 +352,12 @@ void value_kinds::call_kinds(
   const nlohmann::json &func = call["func"];
   if (node_type(func) == "Name" && !top_level_def(func.value("id", "")))
   {
+    // abs() returns its argument's kind.
+    if (func.value("id", "") == "abs" && call["args"].size() == 1)
+    {
+      kinds_of(call["args"][0], scope, out, depth + 1);
+      return;
+    }
     const std::string kind = builtin_kind(func.value("id", ""));
     if (!kind.empty())
     {
@@ -350,7 +368,8 @@ void value_kinds::call_kinds(
 
   for (const auto &[fn, fn_scope] : callees(func, scope, depth))
   {
-    bool returns, yields;
+    bool returns;
+    bool yields;
     for (const nlohmann::json *value : return_values(*fn, returns, yields))
     {
       if (value)
@@ -388,10 +407,11 @@ void value_kinds::kinds_of(
   }
   else if (t == "BinOp")
   {
-    std::set<std::string> left, right;
+    std::set<std::string> left;
+    std::set<std::string> right;
     kinds_of(expr["left"], scope, left, depth + 1);
     kinds_of(expr["right"], scope, right, depth + 1);
-    if (const char *kind = binop_kind(left, right))
+    if (const char *kind = binop_kind(left, right, node_type(expr["op"])))
       out.insert(kind);
   }
   else if (t == "UnaryOp")

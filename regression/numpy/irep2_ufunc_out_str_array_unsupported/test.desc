@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 9
+^ERROR: TypeError: numpy\.add of a string array is not supported$

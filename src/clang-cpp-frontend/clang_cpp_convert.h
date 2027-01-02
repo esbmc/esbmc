@@ -6,6 +6,7 @@
 
 #include <clang-c-frontend/clang_c_convert.h>
 #include <optional>
+#include <unordered_map>
 
 class clang_cpp_convertert : public clang_c_convertert
 {
@@ -14,7 +15,7 @@ public:
     contextt &_context,
     std::unique_ptr<clang::ASTUnit> &_AST,
     irep_idt _mode);
-  virtual ~clang_cpp_convertert() = default;
+  ~clang_cpp_convertert() override = default;
 
 protected:
   // this_map contains key-value pairs in the form of <method address,
@@ -22,6 +23,10 @@ protected:
   typedef std::unordered_map<std::size_t, std::pair<std::string, typet>>
     this_mapt;
   this_mapt this_map;
+
+  // The functions with a default member initializer that is being converted,
+  // the innermost last.
+  std::vector<const clang::FunctionDecl *> default_init_function;
 
   bool get_decl(const clang::Decl &decl, exprt &new_expr) override;
 
@@ -105,6 +110,10 @@ protected:
     const clang::Expr &init,
     const typet &member_type,
     exprt &rhs);
+  bool get_base_initializer(
+    const clang::CXXCtorInitializer &init,
+    const irep_idt &this_id,
+    exprt &initializer);
 
   /** Body for a lambda's static invoker: forward to the closure's
    *  operator(). Clang synthesises this in CodeGen, so the AST has none. */
@@ -267,7 +276,7 @@ protected:
    * The `this` a base destructor is called with: the address of the derived
    * object's base subobject, not the derived object itself.
    */
-  exprt base_dtor_this(
+  exprt base_this(
     const clang::CXXRecordDecl &base,
     const exprt &deref,
     const irep_idt &this_id,
@@ -356,7 +365,6 @@ protected:
    */
   bool get_ctor_dtor_ref(const clang::CXXMethodDecl &md, exprt &new_expr);
   bool is_copy_or_move_ctor(const clang::DeclContext &dcxt);
-  bool is_defaulted_ctor(const clang::CXXMethodDecl &md);
 
   /*
    * When getting a function call to ctor, we might call the base ctor from a
@@ -451,15 +459,34 @@ protected:
    * std::map<class_id, pointer to clang AST of base class>
    *  - type: ESBMC IR representing the class' type
    */
-  /* When the class has any virtual base, nesting is disabled and the legacy
-   * flattened layout is used for all of its bases: a shared virtual base must
-   * appear once in the most-derived object, which nested per-path subobjects
-   * cannot express yet (P5). See #1866, #3894. */
+  /* A translation unit with a polymorphic virtual base keeps the legacy
+   * flattened layout: dispatching through the shared base needs thunks and
+   * dynamic_cast offsets that follow the complete object. Otherwise each class
+   * nests its bases and stores every virtual base once, reached through a
+   * "@vbaseoff@" offset. See #1866, #3894. */
   void get_base_components_methods(
     base_map &map,
     struct_union_typet &type,
     bool has_virtual_bases,
     const clang::CXXRecordDecl &cxxrd);
+
+  code_blockt wire_vbase_offsets(const exprt &this_expr);
+  void add_vbase_offset_wiring(
+    const clang::CXXConstructorDecl &cxxcd,
+    const code_typet &ctor_type,
+    exprt::operandst &initializers);
+  void add_vbase_components(
+    const clang::CXXRecordDecl &cxxrd,
+    struct_union_typet &type);
+
+  /* Whether virtual bases are stored once and reached through "@vbaseoff@"
+   * offsets. One layout applies to the whole translation unit, so a base never
+   * disagrees with the class derived from it: it is the flattened layout as
+   * soon as any class has a polymorphic virtual base, as the stream models do.
+   */
+  bool uses_vbase_offsets();
+  bool flattens_virtual_bases(bool has_virtual_bases) override;
+  std::optional<bool> vbase_offsets;
 
   /*
    * Methods for virtual tables and virtual pointers
@@ -484,6 +511,7 @@ protected:
   // if a class/struct has vptr component, it needs to be initialized in ctor
   bool has_vptr_component = false;
   std::string thunk_prefix = "thunk::";
+  std::string base_member_prefix = "base_member::";
   std::string vcall_prefix = "virtual_call::";
   using function_switch = std::map<irep_idt, exprt>;
   using switch_table = std::map<irep_idt, function_switch>;
@@ -518,6 +546,8 @@ protected:
   bool annotate_virtual_overriding_methods(
     const clang::CXXMethodDecl &md,
     struct_typet::componentt &comp);
+  /* Whether the conversion of the class with this type has finished. */
+  bool is_complete_class(const struct_typet &type) const;
   /*
    * Check the existence of virtual table type symbol.
    * If it exists, return its pointer. Otherwise, return nullptr.
@@ -783,6 +813,24 @@ protected:
   bool get_virtual_member_function_pointer(
     const clang::CXXMethodDecl &md,
     exprt &new_expr);
+  bool get_base_to_derived_member_pointer(
+    const clang::CastExpr &cast,
+    exprt &expr,
+    const typet &type) override;
+  /// Symbol, with argument symbols, of a function named after `method`.
+  symbolt make_forwarding_symbol(
+    const std::string &id,
+    const std::string &name_prefix,
+    const symbolt &method,
+    const type2tc &type);
+  /// Body of a function forwarding its arguments to `function`, with `this_arg`
+  /// in place of its own `this`; returns what `function` returns.
+  void set_forwarding_body(
+    symbolt &thunk_symb,
+    const exprt &function,
+    const exprt &this_arg,
+    const locationt &location);
+
   bool get_unary_operator_expr(
     const clang::UnaryOperator &uniop,
     exprt &new_expr) override;
@@ -809,6 +857,10 @@ protected:
    */
   void make_temporary(exprt &expr);
 
+  bool get_this(const clang::CXXThisExpr &this_expr, exprt &new_expr);
+  bool names_aggregate(const clang::CXXThisExpr &e) const;
+  bool initialize_members_in_order(const clang::Expr &init, exprt &literal);
+
   /* Lower a class-typed conditional operator to a single temporary_object whose
    * initializer branches, so both constructors target one object (guaranteed
    * elision). Sets `elided` when it applied; leaves it false for shapes that
@@ -817,6 +869,18 @@ protected:
     const clang::ConditionalOperator &ternary,
     exprt &new_expr,
     bool &elided);
+
+  // Lower the copy of an array, one element after the other.
+  bool
+  get_array_init_loop(const clang::ArrayInitLoopExpr &loop, exprt &new_expr);
+  bool get_array_init_element(
+    const clang::ArrayInitLoopExpr &loop,
+    const exprt &common,
+    exprt &new_expr);
+
+  // The element being copied, and the source array of every enclosing loop.
+  std::size_t array_init_index = 0;
+  std::unordered_map<const clang::Stmt *, exprt> array_init_sources;
 
   bool get_new_storage(const clang::CXXNewExpr &ne, exprt &new_expr);
   bool get_dealloc_function(const clang::CXXDeleteExpr &de, exprt &new_expr);

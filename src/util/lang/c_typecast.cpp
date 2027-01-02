@@ -305,16 +305,20 @@ c_typecastt::c_typet c_typecastt::rank_integer(unsigned width, bool is_signed)
 {
   if (width <= config.ansi_c.char_width)
     return is_signed ? CHAR : UCHAR;
-  if (width <= config.ansi_c.int_width)
+  // int holds every value of a narrower type, so that is promoted to int even
+  // when it is unsigned (C11 6.3.1.1p2, #14089).
+  if (width < config.ansi_c.int_width)
+    return INT;
+  if (width == config.ansi_c.int_width)
     return is_signed ? INT : UINT;
   // Above int, only the exact standard widths rank: a _BitInt(N) is a signedbv
   // of its own width, and ranking it as the next wider type makes
   // implicit_typecast_arithmetic widen it, moving the overflow boundary
   // --overflow-check tests (#7363). The #extint marker cannot gate this
   // instead: migrate_type rebuilds signedbv from width alone (migrate.cpp), so
-  // the expr2tc overload cannot see it and the two copies would diverge. That
-  // is also why a _BitInt narrower than int, indistinguishable from a
-  // bit-field, still promotes.
+  // the expr2tc overload cannot see it and the two copies would diverge. A
+  // _BitInt narrower than int is indistinguishable from a bit-field here, so
+  // clang_c_adjust keeps it unpromoted instead.
   if (width == config.ansi_c.long_int_width)
     return is_signed ? LONG : ULONG;
   if (width == config.ansi_c.long_long_int_width)
@@ -563,16 +567,16 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr)
 
 void c_typecastt::implicit_typecast(exprt &expr, const typet &type)
 {
-  typet src_type = follow_with_qualifiers(expr.type()),
-        dest_type = follow_with_qualifiers(type);
+  typet src_type = follow_with_qualifiers(expr.type());
+  typet dest_type = follow_with_qualifiers(type);
 
   implicit_typecast_followed(expr, src_type, dest_type);
 }
 
 void c_typecastt::implicit_typecast(expr2tc &expr, const type2tc &type)
 {
-  type2tc src_type = follow_with_qualifiers(expr->type),
-          dest_type = follow_with_qualifiers(type);
+  type2tc src_type = follow_with_qualifiers(expr->type);
+  type2tc dest_type = follow_with_qualifiers(type);
 
   implicit_typecast_followed(expr, src_type, dest_type);
 }
@@ -599,6 +603,33 @@ static void take_reference_address(exprt &expr)
   addr.location() = expr.location();
   addr.type().set("#reference", true);
   expr.swap(addr);
+}
+
+/// Array arms of the irept implicit_typecast_followed; true when the
+/// conversion is complete.
+static bool
+convert_to_array(exprt &expr, const typet &src_type, const typet &dest_type)
+{
+  if (expr.id() == "string-constant")
+  {
+    expr.type() = dest_type;
+
+    exprt dest;
+    string2array(expr, dest);
+    expr.swap(dest);
+
+    return true;
+  }
+
+  // An aligned array initialised from its unaligned initializer: alignment
+  // does not change the value, so retype rather than decay it to a pointer.
+  typet unaligned_dest = dest_type;
+  unaligned_dest.remove("alignment");
+  if (src_type != unaligned_dest)
+    return false;
+
+  expr.type() = dest_type;
+  return true;
 }
 
 void c_typecastt::implicit_typecast_followed(
@@ -745,32 +776,14 @@ void c_typecastt::implicit_typecast_followed(
       expr.swap(base_ptr);
     }
   }
-  else if (dest_type.id() == "array")
-  {
-    if (expr.id() == "string-constant")
-    {
-      expr.type() = dest_type;
-
-      exprt dest;
-      string2array(expr, dest);
-      expr.swap(dest);
-
-      return;
-    }
-  }
+  else if (
+    dest_type.id() == "array" && convert_to_array(expr, src_type, dest_type))
+    return;
 
   if (check_c_implicit_typecast(src_type, dest_type))
     errors.emplace_back("implicit conversion not permitted");
   else if (src_type != dest_type)
     do_typecast(expr, dest_type);
-}
-
-/// IREP2 form of is_lvalue_or_rvalue_reference (std_types.cpp), kept local
-/// until a second caller wants it.
-static bool is_reference_type(const type2tc &type)
-{
-  return is_pointer_type(type) &&
-         to_pointer_type(type).ref_kind != pointer_ref_kindt::NONE;
 }
 
 /// IREP2 form of take_reference_address; see the irept copy for why a
@@ -787,7 +800,9 @@ void take_reference_address(expr2tc &expr, pointer_ref_kindt rk)
     const if2t &i = to_if2t(expr);
     if (i.true_value->type == i.false_value->type)
     {
-      expr2tc cond = i.cond, t = i.true_value, f = i.false_value;
+      expr2tc cond = i.cond;
+      expr2tc t = i.true_value;
+      expr2tc f = i.false_value;
       take_reference_address(t, rk);
       take_reference_address(f, rk);
       expr = if2tc(t->type, cond, t, f);
@@ -908,7 +923,7 @@ bool c_typecastt::convert_to_pointer(
                                   : to_array_type(src_type).subtype;
 
     if (!pointer_subtypes_compatible(src_subtype, dest_ptr_type.subtype, ns))
-      warnings.push_back("incompatible pointer types");
+      warnings.emplace_back("incompatible pointer types");
 
     if (same_c_type(src_type, dest_type))
       // Re-attach the source type so any qualifier differences are discarded
@@ -953,7 +968,7 @@ void c_typecastt::implicit_typecast_followed(
   }
 
   if (check_c_implicit_typecast(src_type, dest_type))
-    errors.push_back("implicit conversion not permitted");
+    errors.emplace_back("implicit conversion not permitted");
   else if (!same_c_type(src_type, dest_type))
     do_typecast(expr, dest_type);
 }
@@ -963,7 +978,8 @@ void c_typecastt::implicit_typecast_arithmetic(exprt &expr1, exprt &expr2)
   const typet &type1 = ns.follow(expr1.type());
   const typet &type2 = ns.follow(expr2.type());
 
-  c_typet c_type1 = get_c_type(type1), c_type2 = get_c_type(type2);
+  c_typet c_type1 = get_c_type(type1);
+  c_typet c_type2 = get_c_type(type2);
 
   c_typet max_type = std::max(c_type1, c_type2);
   max_type = std::max(max_type, INT); // minimum promotion
@@ -986,7 +1002,8 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr1, expr2tc &expr2)
   const type2tc &type1 = ns.follow(expr1->type);
   const type2tc &type2 = ns.follow(expr2->type);
 
-  c_typet c_type1 = get_c_type(type1), c_type2 = get_c_type(type2);
+  c_typet c_type1 = get_c_type(type1);
+  c_typet c_type2 = get_c_type(type2);
 
   c_typet max_type = std::max(c_type1, c_type2);
   max_type = std::max(max_type, INT); // minimum promotion
@@ -1004,6 +1021,13 @@ void c_typecastt::implicit_typecast_arithmetic(expr2tc &expr1, expr2tc &expr2)
   }
 }
 
+/// Array types that differ only in attributes such as alignment (#10171).
+static bool same_array_shape(const typet &a, const typet &b)
+{
+  return a.is_array() && b.is_array() && a.subtype() == b.subtype() &&
+         to_array_type(a).size() == to_array_type(b).size();
+}
+
 void c_typecastt::do_typecast(exprt &dest, const typet &type)
 {
   // special case: array -> pointer is actually
@@ -1013,6 +1037,12 @@ void c_typecastt::do_typecast(exprt &dest, const typet &type)
 
   if (dest_type.is_array() || dest_type.is_incomplete_array())
   {
+    if (same_array_shape(dest_type, ns.follow(type)))
+    {
+      dest.type() = type;
+      return;
+    }
+
     if (dest.id() == "if")
     {
       // Special case: if expression
@@ -1070,7 +1100,8 @@ void c_typecastt::do_typecast(expr2tc &dest, const type2tc &type)
     if (is_if2t(dest))
     {
       const if2t &i = to_if2t(dest);
-      expr2tc taken = i.true_value, other = i.false_value;
+      expr2tc taken = i.true_value;
+      expr2tc other = i.false_value;
       do_typecast(taken, type);
       do_typecast(other, type);
       dest = if2tc(type, i.cond, taken, other, i.location);

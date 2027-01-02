@@ -16,6 +16,10 @@ import importlib.util
 import os
 import sys
 from collections import Counter
+from typing import NoReturn
+
+from preprocessor.binding_sites import classes_by_name
+from preprocessor.rejection import refuse_unsupported
 
 _MODULE = "_sv_verifier"
 _FUNCTIONS = ("check_type", "_matches_type")
@@ -38,15 +42,9 @@ def _bound_names(node):
     return []
 
 
-def _unsupported(node, module_name, detail):
-    exc = NotImplementedError(f"unsupported: {detail}")
-    exc.esbmc_location = (module_name, node.lineno, node.col_offset)
-    return exc
-
-
 def _parse(filename):
     try:
-        with open(filename, "r", encoding="utf-8") as src:
+        with open(filename, "rb") as src:
             return ast.parse(src.read())
     except (OSError, SyntaxError, ValueError):
         return None
@@ -159,7 +157,7 @@ class _Lowering:
         self.local_names = []
         self.origins, self.star_modules = _imports(module)
         self.star_exports = {m: _star_exports(m) for m in self.star_modules}
-        self.classes = {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+        self.classes = classes_by_name(module)
         self.fresh = 0
 
     def qualname(self, expr):
@@ -206,17 +204,17 @@ class _Lowering:
         """Whether `expr` denotes check_type or _matches_type of _sv_verifier."""
         if isinstance(expr, ast.Name) and expr.id in _FUNCTIONS and _MODULE in self.star_modules \
                 and self.counts[expr.id] == 0:
-            raise _unsupported(
-                expr, self.module_name, f"'{expr.id}' imported by 'from {_MODULE} import *'; "
-                "import it by name")
+            refuse_unsupported(
+                expr, f"'{expr.id}' imported by 'from {_MODULE} import *'; "
+                "import it by name", self.module_name)
         root, path = expr, []
         if isinstance(expr, ast.Attribute):
             root, path = expr.value, [expr.attr]
         if isinstance(root, ast.Name) and self.counts[root.id] > 1 \
                 and self.origins.get(root.id, []) + path in ([_MODULE, f] for f in _FUNCTIONS):
-            raise _unsupported(
-                expr, self.module_name, f"'{root.id}' is bound by an import from {_MODULE} "
-                "and again elsewhere")
+            refuse_unsupported(
+                expr, f"'{root.id}' is bound by an import from {_MODULE} "
+                "and again elsewhere", self.module_name)
         return self.function_name(expr) is not None
 
     def function_name(self, expr):
@@ -256,7 +254,7 @@ class _Lowering:
             return ast.Constant(True)
         if path is not None and self.is_class(path):
             return self.isinstance(value, hint)
-        raise self.refuse(hint)
+        self.refuse(hint)
 
     def generic_predicate(self, value, hint):
         path = self.qualname(hint.value)
@@ -264,7 +262,7 @@ class _Lowering:
         args = hint.slice.elts if isinstance(hint.slice, ast.Tuple) else [hint.slice]
         tests = self.element_tests(value, origin, args)
         if tests is None:
-            raise self.refuse(hint)
+            self.refuse(hint)
         return ast.BoolOp(op=ast.And(), values=[self.isinstance(value, hint.value)] + tests)
 
     def element_tests(self, value, origin, args):
@@ -321,16 +319,16 @@ class _Lowering:
                         args=[copy.deepcopy(value), copy.deepcopy(cls)],
                         keywords=[])
 
-    def refuse(self, hint):
-        return _unsupported(
-            hint, self.module_name,
-            f"{_MODULE}.check_type with the hint '{ast.unparse(hint)}', which is neither a "
-            "class, None, Any, a union of hints, nor list, set, tuple or dict of hints")
+    def refuse(self, hint) -> NoReturn:
+        refuse_unsupported(
+            hint, f"{_MODULE}.check_type with the hint '{ast.unparse(hint)}', which is neither a "
+            "class, None, Any, a union of hints, nor list, set, tuple or dict of hints",
+            self.module_name)
 
-    def refuse_use(self, func):
-        return _unsupported(
-            func, self.module_name, f"this use of {_MODULE}.{self.function_name(func)}; "
-            "only a statement check_type(value, hint) is modelled")
+    def refuse_use(self, func) -> NoReturn:
+        refuse_unsupported(
+            func, f"this use of {_MODULE}.{self.function_name(func)}; "
+            "only a statement check_type(value, hint) is modelled", self.module_name)
 
     def lower(self, stmt):
         """The statements that replace the call statement `stmt`."""
@@ -338,7 +336,7 @@ class _Lowering:
         if len(call.args) != 2 or call.keywords or any(
                 isinstance(a, ast.Starred)
                 for a in call.args) or self.function_name(call.func) != "check_type":
-            raise self.refuse_use(call.func)
+            self.refuse_use(call.func)
         value, hint = call.args
         prologue = []
         if not isinstance(value, ast.Name):
@@ -383,7 +381,7 @@ class _CallSites(ast.NodeTransformer):
 
     def refuse_other_use(self, node):
         if isinstance(node.ctx, ast.Load) and self.lowering.is_function(node):
-            raise self.lowering.refuse_use(node)
+            self.lowering.refuse_use(node)
         return self.generic_visit(node)
 
     def visit_ImportFrom(self, node):

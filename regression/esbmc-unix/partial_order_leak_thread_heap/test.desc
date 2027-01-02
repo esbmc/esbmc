@@ -1,0 +1,4 @@
+CORE
+main.c
+--partial-order --memory-leak-check
+^VERIFICATION SUCCESSFUL$

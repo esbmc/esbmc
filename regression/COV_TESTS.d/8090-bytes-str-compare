@@ -1,0 +1,11 @@
+regression/python/bytes_method_not_str
+regression/python/bytes_method_not_str_fail
+regression/python/bytes_slice_not_str
+regression/python/bytes_slice_not_str_fail
+regression/python/bytes_index_is_int
+regression/python/bytes_index_is_int_fail
+regression/python/bytes_iter_is_int_fail
+regression/python/bytes_str_call_fail
+regression/python/bytes_list_count_str
+regression/python/bytes_list_count_str_fail
+regression/python/bytes_concat_str_fail

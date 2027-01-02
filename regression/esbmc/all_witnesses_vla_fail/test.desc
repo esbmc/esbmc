@@ -1,0 +1,9 @@
+CORE
+main.c
+--all-witnesses
+\[0\] = 1501, \[1\] = ARRAY_OF\(0\) WITH \[1500:=5\]$
+\[0\] = 1501, \[1\] = ARRAY_OF\(0\) WITH \[1500:=6\]$
+\[0\] = 1502, \[1\] = ARRAY_OF\(0\) WITH \[1500:=5\]$
+\[0\] = 1502, \[1\] = ARRAY_OF\(0\) WITH \[1500:=6\]$
+UNSAT after 4 witnesses
+^VERIFICATION FAILED$

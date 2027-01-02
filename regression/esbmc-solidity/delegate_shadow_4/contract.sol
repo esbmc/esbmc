@@ -22,7 +22,8 @@ contract Proxy {
     function test() public {
         x = 0;
         marker = 0;
-        address(this).delegatecall(
+        Logic logic = new Logic();
+        address(logic).delegatecall(
             abi.encodeWithSignature("bump(uint256)", uint256(42))
         );
         // These two assignments MUST run. If the inlined `return v + 1;`

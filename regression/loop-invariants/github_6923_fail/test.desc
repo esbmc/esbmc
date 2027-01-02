@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 21 --loop-invariant-check
+^VERIFICATION FAILED$
+^  loop invariant base case$

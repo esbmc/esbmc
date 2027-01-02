@@ -59,7 +59,21 @@ public:
    * @param type The type to check
    * @return bool True if the type is a tuple struct type
    */
-  bool is_tuple_type(const typet &type) const;
+  static bool is_tuple_type(const type2tc &type);
+  static bool is_tuple_type(const typet &type);
+
+  /// What tells whether two tuples are equal.
+  enum class equality
+  {
+    never,   ///< their types: a different arity, or a str beside a number
+    bytes,   ///< their bytes, as for ints and strs held by value
+    members, ///< each member: 0.0 equals -0.0, 1 equals 1.0, a bool is followed
+             ///< by padding, and a str may be held by value or by pointer
+  };
+
+  /// What tells whether tuples of types @p a and @p b are equal. The bytes, if
+  /// a member is a list, an object or of unknown type.
+  static equality equality_of(const typet &a, const typet &b);
 
   /**
    * @brief Handle tuple unpacking assignments
@@ -134,6 +148,16 @@ public:
     const struct_typet &tuple_type,
     size_t idx) const;
 
+  /// get_tuple_element in IREP2.
+  expr2tc get_tuple_element2(
+    const exprt &array,
+    const struct_typet &tuple_type,
+    size_t idx) const;
+
+  /// @p value with any alignment padding members dropped, typed as the
+  /// unpadded tuple a literal of the same element types has.
+  exprt strip_padding(const exprt &value) const;
+
   /**
    * @brief Convert tuple @p value to the annotation-built tuple type @p target
    *
@@ -148,7 +172,31 @@ public:
     const locationt &loc,
     codet &target_block);
 
+  /// What an element of a tuple or list display, or the right operand of a
+  /// binary operation, finds before it is converted: the size of the current
+  /// block, and the element types if a walrus in it may change them.
+  struct before_element
+  {
+    size_t planted_from = 0;
+    std::optional<element_type_registry> types;
+  };
+  before_element before_converting(const nlohmann::json &element) const;
+
+  /// Python reads an element before a later one runs. When the statements the
+  /// later one planted may change an element of @p elems, binds those a call or
+  /// they may change to temporaries, in order, ahead of them (#12771, #12911).
+  void keep_overwritten_elements(
+    const nlohmann::json &element,
+    std::vector<exprt> &elems,
+    const before_element &before);
+
 private:
+  /// `lhs == member` for one element of a tuple membership test.
+  expr2tc member_equality(
+    const exprt &lhs,
+    const exprt &member,
+    const nlohmann::json &element);
+
   /**
    * @brief Build a unique tag name for a tuple based on element types
    * @param element_types Vector of types for tuple elements
@@ -167,8 +215,23 @@ private:
    */
   exprt pad_string_element(const exprt &elem) const;
 
+  /// A temporary holding @p value, declared and assigned in @p block.
+  exprt hold_value(
+    const nlohmann::json &element,
+    const exprt &value,
+    code_blockt &block);
+
   /// Index of the Starred node in @p targets, or targets.size() if none.
   exprt unpacked_list_source(const exprt &rhs, size_t i) const;
+
+  void raise_index_error(const nlohmann::json &element, const exprt &cond);
+
+  exprt tuple_index(const nlohmann::json &node);
+
+  exprt slice_through_list(
+    const nlohmann::json &element,
+    const struct_typet::componentst &members,
+    const std::string &symbolic_key);
 
   size_t starred_target_index(const nlohmann::json &targets) const;
 

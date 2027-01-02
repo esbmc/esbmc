@@ -124,9 +124,20 @@ public:
     return written_pointees_;
   }
 
+  /// Record the function pointer of a call the loop makes, whose callee may
+  /// write anything.
+  void add_indirect_callee(const expr2tc &function)
+  {
+    indirect_callees_.insert(function);
+  }
+
+  const loop_varst &get_indirect_callees() const
+  {
+    return indirect_callees_;
+  }
+
   /// Record a write through a pointer that neither add_written_pointer nor
-  /// add_written_pointee can name: a conditional l-value, or a call through
-  /// a function pointer.
+  /// add_written_pointee can name, such as a conditional l-value.
   void set_unnamed_pointer_write()
   {
     unnamed_pointer_write_ = true;
@@ -135,6 +146,12 @@ public:
   bool unnamed_pointer_write() const
   {
     return unnamed_pointer_write_;
+  }
+
+  /// Whether the loop or a callee writes through any pointer.
+  bool writes_memory() const
+  {
+    return writes_through_pointer_ || unnamed_pointer_write_;
   }
 
   void dump() const;
@@ -162,6 +179,7 @@ protected:
   loop_varst pointer_array_write_ptrs_;
   loop_varst written_pointers_;
   loop_varst written_pointees_;
+  loop_varst indirect_callees_;
   bool unnamed_pointer_write_ = false;
 };
 

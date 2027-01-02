@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --no-pointer-check --no-bounds-check --ts-pdr --ts-fallback bidirectional --max-k-step 2
+^PDR: frame limit reached; falling back to bidirectional k-induction$
+^VERIFICATION SUCCESSFUL$

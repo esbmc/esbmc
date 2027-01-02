@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^VERIFICATION FAILED$
+^  FAILED .*zero-initialised bytes do not load as one$

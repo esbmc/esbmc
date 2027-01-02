@@ -42,12 +42,11 @@ protected:
   value_setst &value_sets;
   dereferencet dereference;
 
-  bool has_failed_symbol(const expr2tc &expr, const symbolt *&symbol) override;
-
   void dereference_failure(
     const std::string &property,
     const std::string &msg,
-    const guard2tc &guard) override;
+    const guard2tc &guard,
+    const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
 
@@ -63,11 +62,8 @@ protected:
     goto_programt::targett target,
     bool checks_only = false);
 
-protected:
-  void dereference_expr(
-    expr2tc &expr,
-    const bool checks_only,
-    const dereferencet::modet mode);
+  void
+  dereference_expr(expr2tc &expr, bool checks_only, dereferencet::modet mode);
 
   locationt dereference_location;
   goto_programt::const_targett current_target;

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: h.tail.t\[1\] == 5
+^VERIFICATION FAILED$

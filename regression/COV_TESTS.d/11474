@@ -1,0 +1,4 @@
+regression/esbmc/github_11474
+regression/esbmc/github_11474_fail
+regression/goto-transcoder/cbmc_union_spans_elements
+regression/goto-transcoder/cbmc_union_spans_elements_fail

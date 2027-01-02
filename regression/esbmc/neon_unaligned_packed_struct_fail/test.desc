@@ -1,0 +1,6 @@
+CORE
+main.c
+
+REQUIRES arm_neon
+^  dereference failure: Access to object out of bounds$
+^VERIFICATION FAILED$

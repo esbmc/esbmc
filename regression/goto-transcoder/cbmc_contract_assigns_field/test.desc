@@ -1,0 +1,4 @@
+CORE
+cbmc_contract_assigns_field.goto
+--binary
+^VERIFICATION SUCCESSFUL$

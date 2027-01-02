@@ -27,9 +27,6 @@
 #define forall_expr_list(it, expr)                                             \
   for (expr_listt::const_iterator it = (expr).begin(); it != (expr).end(); it++)
 
-#define Forall_expr_list(it, expr)                                             \
-  for (expr_listt::iterator it = (expr).begin(); it != (expr).end(); it++)
-
 class exprt : public irept
 {
 public:
@@ -56,12 +53,12 @@ public:
 
   operandst &operands()
   {
-    return (operandst &)(add(o_operands).get_sub());
+    return (operandst &)add(o_operands).get_sub();
   }
 
   const operandst &operands() const
   {
-    return (const operandst &)(find(o_operands).get_sub());
+    return (const operandst &)find(o_operands).get_sub();
   }
 
   const irep_idt &value() const
@@ -178,15 +175,11 @@ public:
   void make_false();
   void make_bool(bool value);
   void negate();
-  bool sum(const exprt &expr);
-  bool mul(const exprt &expr);
-  bool subtract(const exprt &expr);
 
   bool is_constant() const;
   bool is_true() const;
   bool is_false() const;
   bool is_zero() const;
-  bool is_one() const;
   bool is_boolean() const;
 
   friend bool operator<(const exprt &X, const exprt &Y);

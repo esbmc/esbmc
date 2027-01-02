@@ -1,0 +1,6 @@
+CORE
+main.py
+--branch-coverage --generate-pytest-testcase
+^COVERAGE ANALYSIS COMPLETE$
+CHECK_FILE esbmc-pytest/test_main.py contains def test_check\(v\):
+CHECK_FILE esbmc-pytest/test_main.py absent arg[0-9]

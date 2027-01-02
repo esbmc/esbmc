@@ -10,8 +10,10 @@ class value_set_analysist : public value_setst,
                             public static_analysist<value_set_domaint>
 {
 public:
-  explicit value_set_analysist(const namespacet &_ns)
-    : static_analysist<value_set_domaint>(_ns)
+  /// With \p integers, the entries include each integer of pointer width: it
+  /// may hold an address (C11 7.20.1.4).
+  explicit value_set_analysist(const namespacet &_ns, bool integers = false)
+    : static_analysist<value_set_domaint>(_ns), integers(integers)
   {
   }
 
@@ -20,7 +22,7 @@ public:
   // value_setst and static_analysis_baset each declare a locationt (both
   // goto_programt::const_targett); name one to keep member declarations
   // unambiguous.
-  using locationt = baset::locationt;
+  using baset::locationt;
 
   // overloading
   void initialize(const goto_programt &goto_program) override;
@@ -46,11 +48,14 @@ public:
   void get_entries_rec(
     const std::string &identifier,
     const std::string &suffix,
-    const typet &type,
+    const type2tc &type,
     std::list<value_sett::entryt> &dest);
 
 protected:
-  bool check_type(const typet &type);
+  const bool integers;
+
+  /// Whether an entry is needed for a scalar of type \p type.
+  bool check_type(const type2tc &type) const;
   void add_vars(const goto_functionst &goto_functions);
   void add_vars(const goto_programt &goto_programa);
 

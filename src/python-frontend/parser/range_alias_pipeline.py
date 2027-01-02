@@ -16,7 +16,7 @@ __all__ = [
 
 def parse_file_canonicalised(filename: str) -> tuple[ast.AST, Preprocessor]:
     """Parse a file and run only the alias-canonicalisation pre-pass."""
-    with open(filename, "r", encoding="utf-8") as src:
+    with open(filename, "rb") as src:
         tree = ast.parse(src.read())
     preprocessor = Preprocessor(filename)
     preprocessor.prepare_module(tree)

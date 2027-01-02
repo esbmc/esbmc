@@ -1,0 +1,6 @@
+CORE
+main.goto
+--binary
+^Kani goto-binary: verifying by k-induction$
+^\*\* 1 of 1 properties failed$
+^VERIFICATION FAILED$

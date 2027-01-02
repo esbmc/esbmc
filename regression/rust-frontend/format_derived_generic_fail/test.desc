@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "Pair \{ a: 5, b: Pair \{ a: true, b: \(\) \} \}"
+^VERIFICATION FAILED$

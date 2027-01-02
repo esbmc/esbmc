@@ -1,0 +1,27 @@
+/* #10990: under --smt-during-symex, symex cannot run again once t1 points p
+ * at y through a local, after t2 has read p. */
+#include <pthread.h>
+#include <assert.h>
+int x, y = 1, z = 2;
+int *p = &x;
+void *t1(void *arg)
+{
+  int *q = &y;
+  p = q;
+  return 0;
+}
+void *t2(void *arg)
+{
+  int v = *p;
+  assert(v == 0);
+  return 0;
+}
+int main()
+{
+  pthread_t a, b;
+  pthread_create(&b, 0, t2, 0);
+  pthread_create(&a, 0, t1, 0);
+  pthread_join(a, 0);
+  pthread_join(b, 0);
+  return 0;
+}

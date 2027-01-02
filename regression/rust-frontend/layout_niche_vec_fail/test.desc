@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: zero\[0\].is_some\(\)
+^VERIFICATION FAILED$

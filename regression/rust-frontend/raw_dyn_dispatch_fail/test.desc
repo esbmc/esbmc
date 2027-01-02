@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 24 function rust::main$
+^\s+assertion failed: unsafe \{ \(\*p\)\.area\(\) \} == 9$
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^VERIFICATION FAILED$
+^  PASSED +\[main\.assertion\.[0-9]+\] +line 19 +assertion b\[150\] == 7$
+^  FAILED +\[main\.assertion\.[0-9]+\] +line 20 +assertion b\[250\] == 0$

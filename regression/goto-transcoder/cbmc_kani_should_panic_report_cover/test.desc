@@ -1,0 +1,6 @@
+CORE
+cbmc_kani_should_panic_report_cover.goto
+--binary --function _RNvCs5pzrwaTr3Gy_6panics7harness --ignore-property-class reachability_check --report-property-class cover --should-panic
+^  REACHABLE      \[harness.panic.1\] .*too small$
+^should_panic: a panic is reachable$
+^VERIFICATION SUCCESSFUL$

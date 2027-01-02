@@ -20,6 +20,7 @@
 
 #include <irep2/irep2.h>
 #include <irep2/irep2_utils.h>
+#include <util/config/config.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/namespace.h>
 #include <util/symtab/context.h>
@@ -30,7 +31,10 @@
 #include <util/lang/exception_specification.h>
 #include <util/lang/python_types.h>
 #include <util/arith/arith_tools.h>
+#include <cfloat>
 #include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <utility>
 
 namespace
@@ -102,6 +106,65 @@ type2tc make_nested_struct_type()
   std::vector<irep_idt> names{"a", "inner", "z"};
   return struct_type2tc(members, names, names, "outer");
 }
+
+struct restore_ansi_c
+{
+  const decltype(config.ansi_c) saved = config.ansi_c;
+  ~restore_ansi_c()
+  {
+    config.ansi_c = saved;
+  }
+};
+
+void require_same_type(const type2tc &native, const typet &legacy)
+{
+  const type2tc migrated = migrate_type(legacy);
+  REQUIRE(native == migrated);
+  // full_eq also compares the spelling and qualifier that == ignores.
+  REQUIRE(full_eq(migrate_type_back(native), migrate_type_back(migrated)));
+}
+
+void require_same_scalar_types()
+{
+  require_same_type(get_bool_type(), bool_type());
+  require_same_type(char_type2(), char_type());
+  require_same_type(int_type2(), int_type());
+  require_same_type(long_long_int_type2(), long_long_int_type());
+  require_same_type(size_type2(), size_type());
+  require_same_type(signed_size_type2(), signed_size_type());
+  require_same_type(double_type2(), double_type());
+  require_same_type(index_type2(), index_type());
+}
+
+void require_same_constant(const expr2tc &native, const exprt &legacy)
+{
+  expr2tc migrated;
+  migrate_expr(legacy, migrated);
+  REQUIRE(native == migrated);
+  REQUIRE(full_eq(migrate_expr_back(native), migrate_expr_back(migrated)));
+}
+
+void require_same_integer_constants(const type2tc &type, const typet &legacy)
+{
+  require_same_constant(gen_zero(type), gen_zero(legacy));
+  // 195 is a byte of a UTF-8 character, which a signed char wraps; the last is
+  // a std::hash value above INT64_MAX.
+  for (const BigInt &value :
+       {BigInt(0), BigInt(1), BigInt(-1), BigInt(195), BigInt(UINT64_MAX)})
+    require_same_constant(
+      from_integer(value, type), from_integer(value, legacy));
+}
+
+void require_same_integer_constants()
+{
+  require_same_integer_constants(char_type2(), char_type());
+  require_same_integer_constants(int_type2(), int_type());
+  require_same_integer_constants(long_long_int_type2(), long_long_int_type());
+  require_same_integer_constants(size_type2(), size_type());
+  require_same_integer_constants(signed_size_type2(), signed_size_type());
+  require_same_integer_constants(index_type2(), index_type());
+  require_same_integer_constants(get_int64_type(), signedbv_typet(64));
+}
 } // namespace
 
 TEST_CASE("migrate type round-trips for scalar kinds", "[migrate]")
@@ -110,6 +173,57 @@ TEST_CASE("migrate type round-trips for scalar kinds", "[migrate]")
   require_type_roundtrip(get_int_type(32));
   require_type_roundtrip(get_uint_type(64));
   require_type_roundtrip(get_empty_type());
+}
+
+TEST_CASE("the native C scalar types are the migrated legacy ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.char_is_unsigned = false;
+  config.ansi_c.use_fixed_for_float = false;
+  require_same_scalar_types();
+
+  config.ansi_c.set_data_model(configt::ILP32);
+  config.ansi_c.char_is_unsigned = true;
+  config.ansi_c.use_fixed_for_float = true;
+  require_same_scalar_types();
+}
+
+TEST_CASE("the native integer constants are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.char_is_unsigned = false;
+  require_same_integer_constants();
+
+  config.ansi_c.set_data_model(configt::ILP32);
+  config.ansi_c.char_is_unsigned = true;
+  require_same_integer_constants();
+}
+
+TEST_CASE("the native zeros and doubles are the migrated ones", "[migrate]")
+{
+  const restore_ansi_c restore;
+  config.ansi_c.set_data_model(configt::LP64);
+  config.ansi_c.use_fixed_for_float = false;
+
+  const typet str =
+    array_typet(char_type(), from_integer(BigInt(0), size_type()));
+  for (const typet &type :
+       {bool_type(),
+        int_type(),
+        size_type(),
+        long_long_int_type(),
+        double_type(),
+        typet(pointer_typet(char_type())),
+        str})
+    require_same_constant(gen_zero(migrate_type(type)), gen_zero(type));
+
+  for (const double value : {0.0, -0.0, 0.1, -2.5, DBL_MAX, 5e-324, HUGE_VAL})
+    require_same_constant(
+      from_double(value, double_type2()), from_double(value, double_type()));
 }
 
 TEST_CASE("migrate type round-trips for composite kinds", "[migrate]")
@@ -187,8 +301,7 @@ TEST_CASE("a struct component keeps its base name", "[migrate]")
   // irept::operator== and the round trip would stop being the identity.
   struct_typet plain;
   plain.tag("P");
-  plain.components().push_back(
-    struct_typet::componentt("P::g", "pretty_g", int_type()));
+  plain.components().emplace_back("P::g", "pretty_g", int_type());
   const typet plain_back = migrate_type_back(migrate_type(plain));
   REQUIRE(
     to_struct_type(plain_back).components().at(0).find("base_name").is_nil());
@@ -455,6 +568,32 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "migrate expr round-trips for an allocation with its own alignment",
+  "[migrate][expr_roundtrip]")
+{
+  use_test_ns();
+  const type2tc pointer = pointer_type2tc(get_empty_type());
+  const expr2tc size = constant_int2tc(get_uint_type(64), BigInt(4));
+  const std::vector<expr2tc> align{
+    constant_int2tc(get_uint_type(64), BigInt(2))};
+
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    size,
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::malloc));
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    gen_zero(pointer),
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::realloc));
+}
+
+TEST_CASE(
   "migrate cpp_new[] recovers size and initializer from frontend fields",
   "[migrate][v4-cf]")
 {
@@ -565,7 +704,8 @@ TEST_CASE("migrate preserves code_block end_location", "[migrate][v4-cf]")
   // exit; without it those instructions are unlocated. Equality ignores it, so
   // assert on it explicitly.
   use_test_ns();
-  locationt loc, end_loc;
+  locationt loc;
+  locationt end_loc;
   loc.set_file("contract.sol");
   loc.set_line(3);
   end_loc.set_file("contract.sol");
@@ -1065,7 +1205,9 @@ TEST_CASE("migrate carries the base-conversion markers", "[migrate]")
   typecast_exprt to_derived(operand, i32);
   to_derived.set("#base_to_derived", true);
 
-  expr2tc m_plain, m_base, m_derived;
+  expr2tc m_plain;
+  expr2tc m_base;
+  expr2tc m_derived;
   migrate_expr(plain, m_plain);
   migrate_expr(to_base, m_base);
   migrate_expr(to_derived, m_derived);
@@ -1185,6 +1327,64 @@ TEST_CASE("migrate_type_back re-flags union padding members", "[migrate]")
   REQUIRE(comps.size() == 2);
   REQUIRE_FALSE(comps[0].get_is_padding());
   REQUIRE(comps[1].get_is_padding());
+}
+
+// `alignment` is unreflected, so operator== cannot see it: assert on it in both
+// directions.
+TEST_CASE("migrate carries the explicit alignment of a union", "[migrate]")
+{
+  config.ansi_c.set_data_model(configt::LP64); // sizes size_type()
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = union_type2tc(members, names, names, "u");
+
+  typet aligned = migrate_type_back(plain);
+  aligned.set("alignment", constant_exprt(BigInt(32), size_type()));
+  const type2tc carried = migrate_type(aligned);
+
+  REQUIRE(to_union_type(carried).alignment == 32);
+  REQUIRE(carried == plain);
+  REQUIRE(carried->crc() == plain->crc());
+  REQUIRE(migrate_type_back(carried) == aligned);
+}
+
+TEST_CASE("migrate carries the packed flag of a union", "[migrate]")
+{
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = union_type2tc(members, names, names, "u");
+
+  typet packed = migrate_type_back(plain);
+  REQUIRE(packed.find("packed").is_nil());
+  packed.set("packed", true);
+  const type2tc carried = migrate_type(packed);
+
+  REQUIRE(to_union_type(carried).packed);
+  REQUIRE(carried != plain);
+  REQUIRE(migrate_type_back(carried) == packed);
+}
+
+// Unreflected, like `alignment`: assert on the field in both directions.
+TEST_CASE("migrate carries the pack(n) of a record", "[migrate]")
+{
+  const std::vector<type2tc> members{get_int_type(32)};
+  const std::vector<irep_idt> names{"a"};
+  const type2tc plain = GENERATE_COPY(
+    struct_type2tc(members, names, names, "s"),
+    union_type2tc(members, names, names, "u"));
+
+  typet capped = migrate_type_back(plain);
+  REQUIRE(capped.find("max_field_alignment").is_nil());
+  capped.set("max_field_alignment", 2);
+  const type2tc carried = migrate_type(capped);
+
+  REQUIRE(
+    (is_struct_type(carried)
+       ? to_struct_type(carried).max_field_alignment
+       : to_union_type(carried).max_field_alignment) == 2);
+  REQUIRE(carried == plain);
+  REQUIRE(carried->crc() == plain->crc());
+  REQUIRE(migrate_type_back(carried) == capped);
 }
 
 // A declared member cannot be mistaken for padding: every reserved pad name
@@ -1338,7 +1538,8 @@ TEST_CASE("a constant keeps its source spelling across the seam", "[migrate]")
     dec.set_value(integer2binary(BigInt(255), 32));
     dec.cformat("255");
 
-    expr2tc a, b;
+    expr2tc a;
+    expr2tc b;
     migrate_expr(hex, a);
     migrate_expr(dec, b);
     REQUIRE(a == b);
@@ -1435,13 +1636,12 @@ TEST_CASE("migrating a member access naming a method keeps it", "[migrate]")
 
   struct_typet st;
   st.tag("slice");
-  st.components().push_back(
-    struct_typet::componentt("slice::_start", "_start", int_type()));
+  st.components().emplace_back("slice::_start", "_start", int_type());
 
   code_typet mt;
   mt.return_type() = int_type();
-  mt.arguments().push_back(code_typet::argumentt(pointer_typet(st)));
-  st.methods().push_back(struct_typet::componentt("slice::size", "size", mt));
+  mt.arguments().emplace_back(pointer_typet(st));
+  st.methods().emplace_back("slice::size", "size", mt);
 
   symbolt obj;
   obj.id = obj.name = "sl";
@@ -1624,7 +1824,8 @@ TEST_CASE("a function type keeps its exception specification", "[migrate]")
 
   SECTION("a constructor and a destructor keep their pseudo return types")
   {
-    code_typet ctor = f, dtor = f;
+    code_typet ctor = f;
+    code_typet dtor = f;
     ctor.return_type() = typet("constructor");
     ctor.return_type().set("#implicit_union_copy_move_constructor", true);
     dtor.return_type() = typet("destructor");

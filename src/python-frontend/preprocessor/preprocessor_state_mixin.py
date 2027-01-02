@@ -18,11 +18,14 @@ class PreprocessorStateMixin:
         self.iterator_classes = set()
         self.iterator_params = set()
         self.helper_functions_added = False
+        self.range_getitem_helper_added = False
         self.functionKwonlyParams = {}
         self.static_methods = set()
         self.is_entry_module = False
         self.hoisted_classes = {}
         self._builtin_shadow_names = None
+        # The parameters of the defs being visited: a call through one is no call of a def.
+        self._enclosing_params = frozenset()
         self._unobservable_builtin_keys = frozenset()
         self._closed_lambda_bindings = {}
         self._fixed_length_starred = {}
@@ -55,6 +58,9 @@ class PreprocessorStateMixin:
         self.listcomp_counter = 0
         self.comprehension_targets = set()
         self.outer_stored_names = set()
+        self.literals_changed_across_scopes = set()
+        self.rebindable_names = None
+        self.rebindable_attributes = set()
         self.functools_reduce_names = set()
         self.functools_module_names = set()
         self.minmax_key_counter = 0
@@ -81,6 +87,8 @@ class PreprocessorStateMixin:
         self.generator_next_index = {}
         self.generator_emitted_init = set()
         self._gen_next_blacklist = set()
+        self._gen_dynamic = set()
+        self._gen_param_bindings = {}
         # Sequence-iterator protocol lowering (range_iter): maps a name bound to
         # a statically-sized sequence (range()/list/tuple literal) to that
         # length, an iterator var (from ``seq.__iter__()``) to its captured
@@ -92,6 +100,7 @@ class PreprocessorStateMixin:
         self.seq_iterator_index = {}
         self._seq_iter_blacklist = set()
         self.dict_items_vars = {}
+        self._class_defines_items = False
         self._defaultdict_factory = {}
         self._defaultdict_initialized_keys = {}
         self.het_dict_literals = {}
@@ -114,9 +123,12 @@ class PreprocessorStateMixin:
         # is never resolved at its calls.
         self.fixed_receivers = {}
         self.once_bound_names = set()
+        self.once_bound_values = {}
         self.module_statements = {}
+        self.unbound_checked_globals = set()
         # Name -> values stored by `name[key] = value` anywhere in the module.
         self.subscript_stored_values = {}
+        self.dict_merge_targets = set()
         self.variable_names = set()
         self.scope_binding_counts = {}
         self.in_order_bindings = set()
@@ -135,6 +147,7 @@ class PreprocessorStateMixin:
         # Module-level ``def f(p): return <expr>``: name -> (param, expr).
         self._single_return_funcs = {}
         self._param_subscripting_funcs = set()
+        self._plain_function_names = set()
         # Map var -> RHS Call node; used by _apply_assert_eq_rewrites to
         # substitute the Name back to its defining call.
         self._assignment_call_origins = {}

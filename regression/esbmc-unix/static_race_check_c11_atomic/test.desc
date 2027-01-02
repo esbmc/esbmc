@@ -1,0 +1,4 @@
+CORE
+main.c
+--static-race-check
+^Static race check: no data race$

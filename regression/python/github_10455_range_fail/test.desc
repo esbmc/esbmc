@@ -1,0 +1,5 @@
+CORE
+main.py
+--python-check-exceptions ValueError
+^VERIFICATION FAILED$
+line 3 +uncaught exception: ValueError

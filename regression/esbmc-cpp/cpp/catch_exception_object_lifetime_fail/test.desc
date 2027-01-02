@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++14
+^  FAILED .* line +29  assertion dtors == 1$
+^VERIFICATION FAILED$

@@ -252,7 +252,7 @@ public:
   smt_astt mk_int2real(smt_astt a) override;
   smt_astt mk_isint(smt_astt a) override;
 
-  void assert_ast(smt_astt a) override;
+  void assert_ast_in_solver(smt_astt a) override;
 
   smt_sortt mk_bool_sort() override;
   smt_sortt mk_real_sort() override;
@@ -391,7 +391,7 @@ public:
         BOOST_MULTI_INDEX_MEMBER(symbol_table_rec, std::string, ident)>,
       boost::multi_index::ordered_non_unique<
         BOOST_MULTI_INDEX_MEMBER(symbol_table_rec, unsigned int, level),
-        std::greater<unsigned int>>>>
+        std::greater<>>>>
     symbol_tablet;
 
   symbol_tablet symbol_table;

@@ -4,12 +4,14 @@
 #define __STDC_LIMIT_MACROS
 #define __STDC_FORMAT_MACROS
 
+#include <util/base/filesystem.h>
 #include <util/symtab/context.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_types.h>
 #include <util/symtab/symbol_generator.h>
 #include <unordered_map>
+#include <unordered_set>
 
 // Forward dec, to avoid bringing in clang headers
 namespace clang
@@ -19,6 +21,7 @@ class ASTContext;
 class SourceManager;
 class FunctionDecl;
 class Decl;
+class DeclContext;
 class LabelDecl;
 class VarDecl;
 class ParmVarDecl;
@@ -31,7 +34,11 @@ class BinaryOperator;
 class CompoundAssignOperator;
 class UnaryOperator;
 class AtomicExpr;
+class GCCAsmStmt;
+class CallExpr;
 class CastExpr;
+class CXXBaseSpecifier;
+class CXXRecordDecl;
 class NamedDecl;
 class PresumedLoc;
 class SourceLocation;
@@ -102,6 +109,14 @@ protected:
   std::string last_loc_function;
   bool last_loc_valid = false;
 
+  // One shared irep per builtin kind; building a fresh type for every
+  // builtin-typed AST node dominated conversion memory (#10190).
+  std::unordered_map<unsigned, typet> builtin_types;
+
+  // One shared column node per column value: a location's column changes from
+  // one AST node to the next, so it cannot be shared with the previous one.
+  std::unordered_map<unsigned, irept> column_nodes;
+
   // class symbol id prefix `tag-`
   std::string tag_prefix = "tag-";
 
@@ -113,16 +128,32 @@ protected:
    */
   code_blockt *current_block;
 
+  /** Set while converting a constructor's mem-initializers, which have no
+   *  enclosing block but run per object, so a compound literal there is
+   *  automatic, not static. */
+  bool in_ctor_initializer = false;
+
   /** A block-scope VLA's size, bound to a local just before its declarator
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
    *  expression typed by that declarator shares. */
   std::unordered_map<const clang::Expr *, exprt> vla_size_snapshots;
+
+  /** A side-effecting initializer that clang gives every element of a GNU
+   *  range designator (`[0 ... 3] = f()`), mapped to the local that holds its
+   *  value once its first use has run it, nil before (#13727). */
+  std::unordered_map<const clang::Expr *, exprt> range_init_values;
+
   bool snapshot_vla_sizes(const clang::Decl &decl, codet &dest);
   bool get_vla_size(const clang::Expr &size, exprt &new_expr);
 
   clang::SourceManager *sm;
 
   const clang::FunctionDecl *current_functionDecl;
+
+  /** The catch parameter whose copy-initialisation is being converted. Clang
+   *  gives that initialiser a sourceless OpaqueValueExpr for the exception
+   *  object; it converts to this parameter, which remove_exceptions rebinds. */
+  const exprt *catch_parameter = nullptr;
 
   /** Address-taken labels of the function being converted, in the order the
    *  addresses appear. A label has no storage, so `&&L` lowers to its 1-based
@@ -135,7 +166,6 @@ protected:
 
   void collect_address_taken_labels(const clang::Stmt &body);
 
-  bool convert_builtin_types();
   virtual bool convert_top_level_decl();
 
   /**
@@ -149,6 +179,7 @@ protected:
   virtual const clang::Expr &elided_copy_source(const clang::Expr &init);
   bool has_dynamic_local_init(const clang::VarDecl &vd) const;
   void add_init_guard(const symbolt &var);
+  bool add_cleanup(const clang::VarDecl &vd, const symbolt &var);
   bool get_static_var_init(
     const clang::VarDecl &vd,
     symbolt &symbol,
@@ -263,9 +294,18 @@ protected:
 
   virtual bool get_expr(const clang::Stmt &stmt, exprt &new_expr);
 
+  /** Convert the body of a selection or loop statement. A body that is not a
+   *  CompoundStmt is still a block of its own (C11 6.8.4p3, 6.8.5p5), so the
+   *  declarations it introduces, e.g. compound literals, end with it. */
+  bool get_scoped_body(const clang::Stmt &body, exprt &new_expr);
+
   bool get_base_flattened_inits(
     const clang::InitListExpr &init,
     std::vector<exprt> &flat);
+
+  bool
+  get_list_inits(const clang::InitListExpr &init, std::vector<exprt> &flat);
+  bool get_list_element(const clang::Expr &init, exprt &new_expr);
 
   /* The value `init`'s array filler gives each element past its explicit
    * initialisers, or nil where that value is zero. */
@@ -295,9 +335,40 @@ protected:
 
   bool get_atomic_expr(const clang::AtomicExpr &atm, exprt &new_expr);
 
+  /// Assign each output operand of a GCC asm statement the value the
+  /// uninterpreted assembly may leave in it.
+  bool get_gcc_asm_stmt(const clang::GCCAsmStmt &asm_stmt, exprt &new_expr);
+
   virtual bool get_member_expr(const clang::MemberExpr &memb, exprt &new_expr);
 
   bool get_cast_expr(const clang::CastExpr &cast, exprt &new_expr);
+
+  /// Convert `expr` to its base subobject along the cast path [path_begin,
+  /// path_end). `checked` maps a null pointer to null (CK_DerivedToBase);
+  /// `operand_is_pure` allows `expr` to be read twice for that check;
+  /// a side-effecting `operand_is_prvalue` is a temporary of its static class.
+  /// `derived` is the class `expr` is, or points to, before the conversion.
+  void convert_derived_to_base(
+    exprt &expr,
+    const typet &type,
+    const clang::CXXRecordDecl *derived,
+    const clang::CXXBaseSpecifier *const *path_begin,
+    const clang::CXXBaseSpecifier *const *path_end,
+    bool checked,
+    bool operand_is_pure,
+    bool operand_is_prvalue);
+
+  /// Whether a class with (`has_virtual_bases`) or without virtual bases holds
+  /// its bases' members directly instead of in base-subobject components.
+  virtual bool flattens_virtual_bases(bool)
+  {
+    return false;
+  }
+
+  virtual bool get_base_to_derived_member_pointer(
+    const clang::CastExpr &cast,
+    exprt &expr,
+    const typet &type);
 
   void get_default_symbol(
     symbolt &symbol,
@@ -317,10 +388,20 @@ protected:
   /// and source location. Always returns true (conversion failed).
   bool report_unsupported_init_list(const clang::InitListExpr &init_stmt);
 
+  /// Name in a NEON compare against zero's type code the lane type of the
+  /// vector its operand was cast from, as clang's own codegen does.
+  void set_neon_compare_zero_lane_type(
+    const clang::CallExpr &call,
+    side_effect_expr_function_callt &expr);
+
   void
   get_final_location_from_stmt(const clang::Stmt &stmt, locationt &location);
 
   void get_location_from_decl(const clang::Decl &decl, locationt &location);
+
+  /// "file_function_line_column" of where decl begins, to name a declaration
+  /// that has no name in the source.
+  std::string get_decl_location_name(const clang::Decl &decl);
 
   void set_location(
     clang::PresumedLoc &PLoc,
@@ -330,11 +411,6 @@ protected:
   void get_presumed_location(
     const clang::SourceLocation &loc,
     clang::PresumedLoc &PLoc);
-
-  std::string get_filename_from_path(std::string path);
-  std::string get_modulename_from_path(std::string path);
-
-  void convert_expression_to_code(exprt &expr);
 
   bool convert_character_literal(
     const clang::CharacterLiteral &char_literal,
@@ -351,10 +427,6 @@ protected:
   bool convert_float_literal(
     const clang::FloatingLiteral &floating_literal,
     exprt &dest);
-
-  const clang::Decl *get_DeclContext_from_Stmt(const clang::Stmt &stmt);
-
-  const clang::Decl *get_top_FunctionDecl_from_Stmt(const clang::Stmt &stmt);
 
   /*
    * Helper function to process an AlignedAttr and set the alignment on a type
@@ -461,7 +533,18 @@ protected:
     std::string &name,
     std::string &id) const;
 
-  bool is_unlowered_math_builtin(const std::string &name) const;
+  bool is_unlowered_libc_builtin(const std::string &name) const;
+
+  /// The structs and unions of C whose tag an earlier file defines with other
+  /// members. A tag has no linkage (C11 6.2.2p6), so both are valid.
+  std::unordered_set<const clang::RecordDecl *> later_tags;
+
+  void collect_later_tags(
+    const clang::DeclContext &context,
+    std::unordered_set<std::string> &seen);
+
+  /// What tells RECORD from the struct of the earlier file, or nothing.
+  std::string later_tag_suffix(const clang::RecordDecl &record);
 };
 
 #endif /* CLANG_C_FRONTEND_CLANG_C_CONVERT_H_ */

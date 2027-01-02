@@ -3,6 +3,9 @@
 import ast
 import copy
 
+from preprocessor.binding_sites import has_star_import, parent_map
+from preprocessor.kwargs_gets import kwargs_get_defaults, read_kwargs_gets_as_parameters
+
 
 class VarargMixin:
 
@@ -34,7 +37,7 @@ class VarargMixin:
         Only the entry module is scanned, so a module it imports is trusted not
         to construct its classes.
         """
-        if not self.is_entry_module or self._has_star_import(module):
+        if not self.is_entry_module or has_star_import(module):
             return
         parents, bind_counts, calls_to = self._index_module(module)
         if "type" in calls_to or any(map(self._constructs_without_name, parents)):
@@ -46,13 +49,50 @@ class VarargMixin:
             if not self._called_only_by(cls, calls, parents, bind_counts):
                 continue
             init = self._plain_init(cls)
-            if init is None or any(
-                    call.keywords or any(isinstance(arg, ast.Starred) for arg in call.args)
-                    for call in calls):
+            signatures = {self._construction_signature(call) for call in calls}
+            if init is None or None in signatures:
                 continue
-            arities = {len(call.args) for call in calls}
-            if len(arities) == 1:
-                self._fix_init_arity(init, arities.pop() + 1)
+            if len(signatures) == 1:
+                arity, kwnames = next(iter(signatures))
+                if self._fix_init_arity(init, arity + 1, kwnames):
+                    for call in calls:
+                        call.args += [kw.value for kw in call.keywords]
+                        call.keywords = []
+                    continue
+            self._kwargs_gets_as_parameters(init, signatures)
+
+    @staticmethod
+    def _kwargs_gets_as_parameters(init, signatures):
+        """Give `init` a defaulted parameter per key its body reads from
+        **kwargs, when it reads **kwargs only as `kwargs.get("key", constant)`
+        and every construction passes only those keys, and no more positional
+        arguments than `init` takes, so none can bind to them (#10346)."""
+        args = init.args
+        if args.kwarg is None or args.vararg is not None or args.kwonlyargs:
+            return
+        kwarg = args.kwarg.arg
+        nodes = [n for stmt in init.body for n in ast.walk(stmt)]
+        defaults = kwargs_get_defaults(nodes, kwarg)
+        if not defaults:
+            return
+        names = {n.id for n in nodes if isinstance(n, ast.Name)}
+        clash = names.union(a.arg for a in args.args + args.posonlyargs).intersection(defaults)
+        fits = all(arity + 1 <= len(args.args) and set(kwnames) <= defaults.keys()
+                   for arity, kwnames in signatures)
+        nested = any(isinstance(n, (ast.FunctionDef, ast.Lambda, ast.ClassDef)) for n in nodes)
+        if clash or not fits or nested:
+            return
+        read_kwargs_gets_as_parameters(init, defaults)
+
+    @staticmethod
+    def _construction_signature(call):
+        """The positional count and keyword names of `call`, or None when a
+        `*` or `**` splat or a repeated keyword hides what it passes."""
+        names = tuple(kw.arg for kw in call.keywords)
+        if (None in names or len(set(names)) != len(names)
+                or any(isinstance(arg, ast.Starred) for arg in call.args)):
+            return None
+        return len(call.args), names
 
     def _index_module(self, module):
         """Parent links, binding counts and calls by callee name for `module`."""
@@ -97,23 +137,45 @@ class VarargMixin:
             node.value.func, ast.Name) and node.value.func.id == "super")
 
     @staticmethod
-    def _fix_init_arity(init, arity):
-        """Replace `init`'s *args by the `arity` positional parameters it packs."""
+    def _can_pack_init(args, extra, kwnames):
+        if args.kwonlyargs or args.posonlyargs or extra < 0:
+            return False
+        if args.vararg is None and (extra or args.kwarg is None):
+            return False
+        if args.kwarg is None and kwnames:
+            return False
+        return not {arg.arg for arg in args.args}.intersection(kwnames)
+
+    @staticmethod
+    def _fix_init_arity(init, arity, kwnames=()):
+        """Replace `init`'s *args and **kwargs by the `arity` positional
+        parameters and the `kwnames` keywords they pack; whether it did (#9074)."""
         args = init.args
         extra = arity - len(args.args)
-        if args.vararg is None or args.kwarg or args.kwonlyargs or args.posonlyargs or extra < 0:
-            return
+        if not VarargMixin._can_pack_init(args, extra, kwnames):
+            return False
         pad = [f"_esbmc_va_{i}" for i in range(extra)]
-        pack = ast.Assign(targets=[ast.Name(id=args.vararg.arg, ctx=ast.Store())],
-                          value=ast.Tuple(elts=[ast.Name(id=name, ctx=ast.Load()) for name in pad],
-                                          ctx=ast.Load()))
-        args.args += [ast.arg(arg=name) for name in pad]
+        kw_pad = [f"_esbmc_kw_{i}" for i in range(len(kwnames))]
+        packs = []
+        if args.vararg is not None:
+            packs.append(
+                ast.Assign(targets=[ast.Name(id=args.vararg.arg, ctx=ast.Store())],
+                           value=ast.Tuple(elts=[ast.Name(id=name, ctx=ast.Load()) for name in pad],
+                                           ctx=ast.Load())))
+        if args.kwarg is not None:
+            packs.append(
+                ast.Assign(targets=[ast.Name(id=args.kwarg.arg, ctx=ast.Store())],
+                           value=ast.Dict(keys=[ast.Constant(value=name) for name in kwnames],
+                                          values=[ast.Name(id=n, ctx=ast.Load()) for n in kw_pad])))
+        args.args += [ast.arg(arg=name) for name in pad + kw_pad]
         args.vararg = None
+        args.kwarg = None
         # Every construction passes all the parameters, and a default would
         # otherwise attach to the trailing packed ones.
         args.defaults = []
-        init.body.insert(0, ast.copy_location(pack, init.body[0]))
+        init.body[:0] = [ast.copy_location(pack, init.body[0]) for pack in packs]
         ast.fix_missing_locations(init)
+        return True
 
     def _scan_vararg_alias_calls(self, module):
         """Map each call through a module-level alias of a variadic def to the def.
@@ -125,7 +187,7 @@ class VarargMixin:
         module without star imports qualifies.
         """
         self._vararg_alias_stmts = []
-        if not self.is_entry_module or self._has_star_import(module):
+        if not self.is_entry_module or has_star_import(module):
             return {}
         variadic = set()
         calls = {}
@@ -143,12 +205,6 @@ class VarargMixin:
                         and node.func.id == alias):
                     calls[node] = stmt.value.id
         return calls
-
-    @staticmethod
-    def _has_star_import(module):
-        return any(
-            isinstance(node, ast.ImportFrom) and any(a.name == "*" for a in node.names)
-            for node in ast.walk(module))
 
     def _vararg_alias_name(self, stmt, variadic):
         """The name `stmt` binds once to one of the `variadic` defs, or None."""
@@ -265,6 +321,8 @@ class VarargMixin:
         func_def = self._specialized_vararg_def(node.func.id)
         if func_def is None:
             self._call_imported_vararg_spec(node)
+            return
+        if self._specialize_star_call(node, func_def):
             return
         if not self._is_specializable_vararg_call(node, func_def):
             return
@@ -387,14 +445,62 @@ class VarargMixin:
         if kwnames:
             kw_suffix = "_kw" + kw_suffix
         spec_name = f"{prefix}{func_def.name}__esbmc_va{extra}{kw_suffix}"
+        return self._register_vararg_specialization(
+            func_def, spec_name,
+            lambda: self._build_vararg_specialization(func_def, spec_name, extra, kwnames))
+
+    def _register_vararg_specialization(self, func_def, spec_name, build):
         if spec_name not in self._vararg_specializations:
-            self._vararg_specializations[spec_name] = self._build_vararg_specialization(
-                func_def, spec_name, extra, kwnames)
+            self._vararg_specializations[spec_name] = build()
+            owner = self._vararg_def_owners.get(id(func_def))
             owner_key = id(owner) if owner is not None else None
             owned = self._vararg_owner_specs.setdefault(owner_key, {})
             owned.setdefault(id(func_def), []).append(spec_name)
         self._vararg_dropped_defs.add(id(func_def))
         return spec_name
+
+    def _star_call_fits(self, node, func_def, named):
+        """Whether `node` passes `named` positional arguments and then one starred list to
+        `func_def`, whose other parameter is its *args."""
+        args = node.args
+        if node.keywords or not args or not isinstance(args[-1], ast.Starred):
+            return False
+        if any(isinstance(arg, ast.Starred) for arg in args[:-1]) or len(args) - 1 != named:
+            return False
+        if func_def.args.vararg is None or func_def.args.kwarg is not None:
+            return False
+        return self._is_specializable_vararg_arity(func_def, named)
+
+    def _specialize_star_call(self, node, func_def):
+        """Point `f(a, b, *xs)`, where `xs` has no length known before the run and `a, b` fill
+        the named parameters, at a copy of `f` that takes its *args as one parameter (#10345).
+        The call passes the list `xs`: the copy only reads it, as a tuple is read."""
+        args = node.args
+        named = len(func_def.args.args)
+        if not self._star_call_fits(node, func_def, named):
+            return False
+        packed = func_def.args.vararg.arg
+        if not _reads_only_as_sequence(func_def, packed):
+            return False
+        owner = self._vararg_def_owners.get(id(func_def))
+        prefix = f"{owner.name}__" if owner is not None else ""
+        spec_name = f"{prefix}{func_def.name}__esbmc_vastar"
+
+        def build():
+            spec = copy.deepcopy(func_def)
+            spec.name = spec_name
+            spec.args.args = spec.args.args + [ast.arg(arg=packed)]
+            spec.args.vararg = None
+            spec.args.defaults = []
+            self.functionParams[spec_name] = [arg.arg for arg in spec.args.args]
+            self.functionKwonlyParams[spec_name] = []
+            return ast.fix_missing_locations(spec)
+
+        node.func = ast.Name(id=self._register_vararg_specialization(func_def, spec_name, build),
+                             ctx=ast.Load())
+        node.args = args[:named] + [args[-1].value]
+        ast.fix_missing_locations(node)
+        return True
 
     def _build_vararg_specialization(self, func_def, spec_name, extra, kwnames):
         spec = copy.deepcopy(func_def)
@@ -655,9 +761,11 @@ class VarargMixin:
                 self._record_fixed_length_starred(stmt, scope.body[index + 1:], bind_counts, unsafe,
                                                   fixed)
         for scope in defs:
+            calls = calls_to.get(scope.name, [])
             fixed.update(
-                self._fixed_length_starred_params(scope, calls_to.get(scope.name, []), parents,
-                                                  bind_counts, unsafe))
+                self._fixed_length_starred_params(scope, calls, parents, bind_counts, unsafe))
+            self._split_by_starred_length(module, scope, calls, (parents, bind_counts, unsafe),
+                                          fixed)
         return fixed
 
     def _fixed_length_starred_params(self, scope, calls, parents, bind_counts, unsafe):
@@ -682,6 +790,56 @@ class VarargMixin:
             fixed.update(
                 dict.fromkeys(self._starred_reads(scope, param.arg, parents, bind_counts), length))
         return fixed
+
+    def _split_by_starred_length(self, module, scope, calls, index_info, fixed):
+        """Replace a module-level `scope` by one copy per length of the
+        displays its `calls` pass for a parameter it unpacks into a call, when
+        those lengths differ (#9797). Each call goes to the copy for its
+        length, where the unpacking has that fixed length."""
+        parents, bind_counts, _ = index_info
+        inner = {id(node) for node in ast.walk(scope)}
+        if (scope not in module.body or scope.args.vararg or scope.args.kwarg
+                or any(id(call) in inner for call in calls)
+                or not self._called_only_by(scope, calls, parents, bind_counts)):
+            return
+        for index in range(len(scope.args.posonlyargs + scope.args.args)):
+            reads = self._length_split_reads(scope, index, calls, index_info)
+            if reads:
+                position = module.body.index(scope)
+                module.body[position:position + 1] = self._copy_per_length(
+                    scope, index, calls, reads, fixed)
+                return
+
+    def _length_split_reads(self, scope, index, calls, index_info):
+        """The `*p` reads in `scope` of its parameter p at `index` when `calls`
+        pass non-empty displays of one kind and more than one length there,
+        else None."""
+        parents, bind_counts, unsafe = index_info
+        name = (scope.args.posonlyargs + scope.args.args)[index].arg
+        displays = [self._passed_display(call, index) for call in calls]
+        if None in displays or len({kind for kind, _ in displays}) != 1:
+            return None
+        lengths = {length for _, length in displays}
+        if len(lengths) < 2 or not all(lengths) or name in unsafe or bind_counts.get(name) != 1:
+            return None
+        return self._starred_reads(scope, name, parents, bind_counts)
+
+    @staticmethod
+    def _copy_per_length(scope, index, calls, reads, fixed):
+        copies = {}
+        for call in calls:
+            length = len(call.args[index].elts)
+            if length not in copies:
+                memo = {}
+                copies[length] = copy.deepcopy(scope, memo)
+                copies[length].name = f"{scope.name}__esbmc_len{length}"
+                for node, known in list(fixed.items()):
+                    if id(node) in memo:
+                        fixed[memo[id(node)]] = known
+                for read in reads:
+                    fixed[memo[id(read)]] = length
+            call.func.id = copies[length].name
+        return list(copies.values())
 
     @staticmethod
     def _called_only_by(scope, calls, parents, bind_counts):
@@ -744,3 +902,32 @@ class VarargMixin:
                 args.append(arg)
         node.args = args
         ast.fix_missing_locations(node)
+
+
+_SEQUENCE_READERS = {"len", "sum", "min", "max", "any", "all", "sorted", "list"}
+
+
+def _reads_only_as_sequence(func_def, name):
+    """Whether `func_def` only reads `name` as a list reads like a tuple: iterated, indexed,
+    tested with `in` or passed to a builtin that only reads it, and never rebinds it."""
+    parents = parent_map(func_def)
+    for node in ast.walk(func_def):
+        if not (isinstance(node, ast.Name) and node.id == name):
+            continue
+        if not isinstance(node.ctx, ast.Load) or not _is_sequence_read(node, parents.get(id(node))):
+            return False
+    return True
+
+
+def _is_sequence_read(node, parent):
+    """Whether `parent` uses `node` only as a sequence is read: iterates it, indexes it, tests
+    membership in it or passes it to a builtin that only reads it."""
+    if isinstance(parent, (ast.For, ast.comprehension)):
+        return parent.iter is node
+    if isinstance(parent, ast.Subscript):
+        return parent.value is node and isinstance(parent.ctx, ast.Load)
+    if isinstance(parent, ast.Compare):
+        return node in parent.comparators and all(
+            isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops)
+    return (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+            and parent.func.id in _SEQUENCE_READERS and node in parent.args)

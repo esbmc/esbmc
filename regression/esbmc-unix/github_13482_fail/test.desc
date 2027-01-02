@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --smt-thread-guard
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line +20 +h is not 1$
+^\*\* 1 of [0-9]+ properties failed

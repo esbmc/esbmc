@@ -35,14 +35,15 @@ void clang_cpp_languaget::force_file_type(
     compiler_args.emplace_back("-std=" + cppstd);
 
   // Force clang see all files as .cpp
-  compiler_args.push_back("-x");
-  compiler_args.push_back("c++");
+  compiler_args.emplace_back("-x");
+  compiler_args.emplace_back("c++");
 
-  /* Clang gives std::addressof a BuiltinAttr and rewrites calls to it, which
+  /* Clang gives these a BuiltinAttr and rewrites calls to them, which
    * discards the operational model's definition and leaves symex a body-less
    * function returning a nondet pointer (github #6063). We need the real
    * body, so opt out of the builtin. */
-  compiler_args.emplace_back("-fno-builtin-std-addressof");
+  for (const char *name : {"addressof", "as_const", "move_if_noexcept"})
+    compiler_args.push_back(std::string("-fno-builtin-std-") + name);
 }
 
 void clang_cpp_languaget::build_include_args(
@@ -63,7 +64,7 @@ void clang_cpp_languaget::build_include_args(
     cppinc = esbmct::abstract_cpp_includes();
     log_debug("c++", "Adding CPP includes: {}", cppinc);
     // Let the cpp include "overtake" others.
-    compiler_args.push_back("-isystem");
+    compiler_args.emplace_back("-isystem");
     compiler_args.push_back(cppinc);
     // Suppress system C++ standard library headers on all platforms so that
     // ESBMC's bundled OMs are the sole source of C++ standard-library
@@ -77,7 +78,18 @@ void clang_cpp_languaget::build_include_args(
     // to reach a system header the bundled OMs don't cover, accepting the
     // ambiguous-name risk above) can pass --mix-cpp-host-headers instead.
     if (!config.options.get_bool_option("mix-cpp-host-headers"))
-      compiler_args.push_back("-nostdinc++");
+      compiler_args.emplace_back("-nostdinc++");
+  }
+  else if (
+    config.ansi_c.target.is_macos() &&
+    !config.options.get_bool_option("nostdinc"))
+  {
+    // libc++ rejects a C library's headers found before its own.
+    std::string sysroot = config.options.get_option("sysroot");
+    if (sysroot.empty())
+      sysroot = default_sysroot();
+    compiler_args.emplace_back("-isystem");
+    compiler_args.push_back(sysroot + "/usr/include/c++/v1");
   }
 
   clang_c_languaget::build_include_args(compiler_args);

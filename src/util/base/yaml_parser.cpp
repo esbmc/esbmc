@@ -98,14 +98,12 @@ void intern_location(waypoint &wp)
   wp.function_id = irep_idt(wp.function);
 }
 
-// Shared parse cache: get_waypoints and get_target_waypoint are both called
-// on the same file per run, so parse once and reuse.
+// Parse cache: get_waypoints is called several times on the same file per run,
+// so parse once and reuse.
 struct
 {
   std::string path;
   std::vector<waypoint> waypoints;
-  waypoint target;
-  bool has_target = false;
 } wp_cache;
 
 // Returns the 1-based column of the first '?' outside string/char literals and
@@ -158,7 +156,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
 
   wp_cache.path = path;
   wp_cache.waypoints.clear();
-  wp_cache.has_target = false;
   try
   {
     YAML::Node root = YAML::LoadFile(path);
@@ -196,11 +193,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
           if (wp.type == waypoint::unknown)
             continue;
           intern_location(wp);
-          if (wp.type == waypoint::target)
-          {
-            wp_cache.target = wp;
-            wp_cache.has_target = true;
-          }
           wp.segment_idx = seg_idx;
           wp_cache.waypoints.push_back(std::move(wp));
         }
@@ -215,15 +207,6 @@ std::vector<waypoint> &yaml_parser::get_waypoints(const std::string &path)
     wp_cache.path.clear();
   }
   return wp_cache.waypoints;
-}
-
-bool yaml_parser::get_target_waypoint(const std::string &path, waypoint &out)
-{
-  get_waypoints(path);
-  if (!wp_cache.has_target)
-    return false;
-  out = wp_cache.target;
-  return true;
 }
 
 void yaml_parser::fill_columns(
@@ -397,7 +380,8 @@ std::string yaml_parser::build_violation_witness_source(
 std::string yaml_parser::build_injected_source(
   const std::string &source_path,
   const std::string &original_path,
-  const std::vector<invariant> &invariants)
+  const std::vector<invariant> &invariants,
+  const std::map<size_t, size_t> &body_ends)
 {
   std::unordered_map<size_t, std::vector<const invariant *>> by_line;
   by_line.reserve(invariants.size());
@@ -408,9 +392,14 @@ std::string yaml_parser::build_injected_source(
   if (!in)
     return {};
 
+  std::map<size_t, size_t> closing_braces;
+  for (const auto &body : body_ends)
+    ++closing_braces[body.second];
+
   std::ostringstream out;
   std::string line_text;
   size_t line_num = 0;
+  size_t offset = 0;
 
   while (std::getline(in, line_text))
   {
@@ -418,6 +407,8 @@ std::string yaml_parser::build_injected_source(
     auto it = by_line.find(line_num);
     if (it != by_line.end())
     {
+      if (body_ends.contains(line_num))
+        out << '{';
       for (const invariant *inv : it->second)
       {
         switch (inv->type)
@@ -428,7 +419,7 @@ std::string yaml_parser::build_injected_source(
             "Injecting loop invariant at line {}: {}", line_num, inv->value);
           break;
         case invariant::location_invariant:
-          out << "__ESBMC_assert((_Bool)(" << inv->value
+          out << "__ESBMC_witness_assert((_Bool)(" << inv->value
               << "), \"witness invariant\");\n";
           out << "__ESBMC_assume((_Bool)(" << inv->value << "));\n";
           log_progress(
@@ -444,7 +435,19 @@ std::string yaml_parser::build_injected_source(
       }
       out << "#line " << line_num << " \"" << original_path << "\"\n";
     }
-    out << line_text << "\n";
+    size_t copied = 0;
+    while (!closing_braces.empty() &&
+           closing_braces.begin()->first <= offset + line_text.size())
+    {
+      const auto close = closing_braces.begin();
+      const size_t end = close->first - offset;
+      out << line_text.substr(copied, end - copied)
+          << std::string(close->second, '}');
+      copied = end;
+      closing_braces.erase(close);
+    }
+    out << line_text.substr(copied) << "\n";
+    offset += line_text.size() + 1;
   }
 
   return out.str();

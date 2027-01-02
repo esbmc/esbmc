@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17
+Dereference of an erased or end iterator
+^VERIFICATION FAILED$

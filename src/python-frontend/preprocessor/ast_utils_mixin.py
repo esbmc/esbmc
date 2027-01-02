@@ -5,10 +5,13 @@ import copy
 class AstUtilsMixin:
 
     @staticmethod
-    def subscripts_name(node, name):
-        """True when ``node`` contains a subscript of the bare name ``name``."""
+    def indexes_name(node, name):
+        """True when ``node`` subscripts the bare name ``name`` by anything but a
+        string constant: a string key reads a dict entry, while a position or
+        a slice can fall outside a sequence."""
         return any(
             isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id == name
+            and not (isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str))
             for n in ast.walk(node))
 
     @staticmethod

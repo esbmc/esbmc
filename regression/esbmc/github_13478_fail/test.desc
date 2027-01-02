@@ -1,0 +1,6 @@
+CORE
+main.c
+--array-flattener --multi-property
+^  PASSED .*assertion b\[0\] == 1$
+^  FAILED .*assertion b\[n - 1\] == 2$
+^VERIFICATION FAILED$

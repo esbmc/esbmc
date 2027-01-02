@@ -1,0 +1,6 @@
+CORE
+main.py
+--unwind 5 --no-pointer-check --no-align-check
+^\s+file .*main\.py line 2 column 14 function get$
+^  uncaught exception: TypeError$
+^VERIFICATION FAILED$

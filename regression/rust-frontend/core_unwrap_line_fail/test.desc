@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 5 function .*$
+^\s+called `Option::unwrap\(\)` on a `None` value$
+^VERIFICATION FAILED$

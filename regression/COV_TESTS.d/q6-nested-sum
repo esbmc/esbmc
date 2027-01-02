@@ -1,0 +1,4 @@
+regression/esbmc/q6_nested_sum
+regression/esbmc/q6_nested_sum_fail
+regression/esbmc/q6_nested_sum_outside_fail
+regression/esbmc/q6_nested_sum_formula

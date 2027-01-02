@@ -5,8 +5,39 @@
 #include <util/irep/irep.h>
 #include <util/symtab/symbol.h>
 #include <list>
+#include <map>
+#include <optional>
 #include <set>
 #include <string>
+#include <vector>
+
+// The functions \p entry reaches by direct calls, or nullopt when an indirect
+// call leaves that set unknown.
+static std::optional<std::set<irep_idt>>
+called_from(const goto_functionst &goto_functions, const irep_idt &entry)
+{
+  std::set<irep_idt> seen{entry};
+  std::vector<irep_idt> work{entry};
+  while (!work.empty())
+  {
+    const irep_idt f = work.back();
+    work.pop_back();
+    auto it = goto_functions.function_map.find(f);
+    if (it == goto_functions.function_map.end() || !it->second.body_available)
+      continue;
+    forall_goto_program_instructions (i, it->second.body)
+    {
+      if (!i->is_function_call())
+        continue;
+      const expr2tc &callee = to_code_function_call2t(i->code).function;
+      if (!is_symbol2t(callee))
+        return std::nullopt;
+      if (seen.insert(to_symbol2t(callee).thename).second)
+        work.push_back(to_symbol2t(callee).thename);
+    }
+  }
+  return seen;
+}
 
 // Process function contracts if enabled
 bool esbmc_parseoptionst::process_function_contracts(
@@ -27,42 +58,41 @@ bool esbmc_parseoptionst::process_function_contracts(
   // 1. Explicit contract clauses (__ESBMC_requires, __ESBMC_ensures,
   // __ESBMC_assigns)
   // 2. __attribute__((annotate("__ESBMC_contract"))) annotation
-  auto collect_functions_with_contracts =
-    [&contracts, &goto_functions, &ctx]() {
-      std::set<std::string> result;
-      forall_goto_functions (it, goto_functions)
+  auto collect_functions_with_contracts = [&contracts, &goto_functions, &ctx] {
+    std::set<std::string> result;
+    forall_goto_functions (it, goto_functions)
+    {
+      if (!it->second.body_available)
+        continue;
+
+      std::string func_name = id2string(it->first);
+
+      // Use is_compiler_generated (which correctly handles C++ USR IDs like
+      // "c:@F@fst#*1I#") instead of a raw '#' string filter, which would
+      // incorrectly skip all C++ functions with parameters.
+      if (contracts.is_compiler_generated(func_name))
+        continue;
+
+      // Check for explicit contract clauses in function body
+      if (contracts.has_contracts(it->second.body))
       {
-        if (!it->second.body_available)
-          continue;
-
-        std::string func_name = id2string(it->first);
-
-        // Use is_compiler_generated (which correctly handles C++ USR IDs like
-        // "c:@F@fst#*1I#") instead of a raw '#' string filter, which would
-        // incorrectly skip all C++ functions with parameters.
-        if (contracts.is_compiler_generated(func_name))
-          continue;
-
-        // Check for explicit contract clauses in function body
-        if (contracts.has_contracts(it->second.body))
-        {
-          result.insert(func_name);
-          continue;
-        }
-
-        // Check for __attribute__((annotate("__ESBMC_contract"))) annotation
-        symbolt *func_sym = ctx.find_symbol(it->first);
-        if (func_sym && contracts.is_annotated_contract_function(*func_sym))
-        {
-          result.insert(func_name);
-        }
+        result.insert(func_name);
+        continue;
       }
-      return result;
-    };
+
+      // Check for __attribute__((annotate("__ESBMC_contract"))) annotation
+      symbolt *func_sym = ctx.find_symbol(it->first);
+      if (func_sym && contracts.is_annotated_contract_function(*func_sym))
+      {
+        result.insert(func_name);
+      }
+    }
+    return result;
+  };
 
   // Lambda to collect ONLY functions with __ESBMC_contract annotation
   auto collect_annotated_contract_functions =
-    [&contracts, &goto_functions, &ctx]() {
+    [&contracts, &goto_functions, &ctx] {
       std::set<std::string> result;
       forall_goto_functions (it, goto_functions)
       {
@@ -143,7 +173,9 @@ bool esbmc_parseoptionst::process_function_contracts(
   // name that was used unusable, and would reject
   // `--enforce-contract f --replace-call-with-contract "*"`, which is how four
   // existing tests enforce one function and abstract the rest.
-  std::set<std::string> to_enforce, to_replace, annotated;
+  std::set<std::string> to_enforce;
+  std::set<std::string> to_replace;
+  std::set<std::string> annotated;
 
   if (has_enforce)
     to_enforce = process_function_list(cmdline.get_values("enforce-contract"));
@@ -177,6 +209,17 @@ bool esbmc_parseoptionst::process_function_contracts(
   const std::string entry_function =
     cmdline.isset("function") ? cmdline.getval("function") : "";
 
+  // Enforce checks a function where it is called, so one the entry point never
+  // calls is checked nowhere and the run verifies vacuously. Resolved before
+  // the pass, which renames the body each name refers to.
+  std::map<std::string, irep_idt> enforce_ids;
+  for (const auto *names : {&to_enforce, &annotated})
+    for (const auto &name : *names)
+      if (const symbolt *sym = contracts.find_function_symbol(name))
+        enforce_ids.emplace(name, sym->id);
+  const symbolt *entry_sym = contracts.find_function_symbol(
+    entry_function.empty() ? "main" : entry_function);
+
   // Assigns compliance check is always enabled: without it, functions can lie
   // about their assigns clause, causing false VERIFICATION SUCCESSFUL.
   if (has_enforce)
@@ -185,7 +228,7 @@ bool esbmc_parseoptionst::process_function_contracts(
       contracts.enforce_contracts(to_enforce, entry_function, true).size());
 
   if (has_replace)
-    contracts.replace_calls(to_replace);
+    contracts.replace_calls(to_replace, entry_sym);
 
   if (has_enforce_all)
     log_status(
@@ -193,7 +236,21 @@ bool esbmc_parseoptionst::process_function_contracts(
       contracts.enforce_contracts(annotated, entry_function, true).size());
 
   if (has_replace_all)
-    contracts.replace_calls(annotated);
+    contracts.replace_calls(annotated, entry_sym);
+
+  if (entry_sym != nullptr)
+  {
+    const auto reached = called_from(goto_functions, entry_sym->id);
+    for (const auto &[name, id] : enforce_ids)
+      if (reached && !reached->contains(id))
+        log_warning(
+          "--enforce-contract: '{}' is never called from '{}', so its "
+          "contract is checked nowhere and this run verifies it vacuously; "
+          "add --function {} to check it on its own",
+          name,
+          entry_sym->name,
+          name);
+  }
 
   contracts.remove_inactive_clauses();
   return false;

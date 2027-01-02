@@ -8,29 +8,32 @@
 
 /**
  * @Brief This class stores all asserts conditions and guards
- *        for a given SSA, if some pair was already added
- *        then it will assume that it is UNSAT.
+ *        for a given SSA, and ignores an assertion that an earlier
+ *        one implies: the same claim under the same guard conjuncts or,
+ *        with subsume_guards, under a subset of them.
+ *        The set lives for one run() only: it keys on SSA names, which
+ *        another equation reuses with different definitions (#10276).
  *        Currently, this works for the base case check only.
  */
 class assertion_cache : public ssa_step_algorithm
 {
 public:
-  assertion_cache(assert_db &db) : ssa_step_algorithm(true), db(db)
+  explicit assertion_cache(bool subsume_guards)
+    : ssa_step_algorithm(true), subsume_guards(subsume_guards)
   {
   }
 
   bool run(symex_target_equationt::SSA_stepst &) override;
 
   void run_on_assert(symex_target_equationt::SSA_stept &) override;
-  virtual BigInt ignored() const override
+  BigInt ignored() const override
   {
     return hits;
   }
 
-protected:
-  assert_db &db;
-
 private:
+  assert_db db;
+  const bool subsume_guards;
   BigInt hits = 0;
   BigInt total = 0;
 };

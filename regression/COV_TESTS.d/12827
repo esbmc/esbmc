@@ -1,0 +1,5 @@
+regression/esbmc-solidity/github_12827
+regression/esbmc-solidity/github_12827_fail
+regression/esbmc-solidity/github_12827_literal_fail
+regression/esbmc-solidity/github_12827_storage
+regression/esbmc-solidity/github_12827_storage_fail

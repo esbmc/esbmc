@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: a\.union\(&b\)\.next\(\) == Some\(&2\)
+^VERIFICATION FAILED$

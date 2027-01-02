@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line [0-9]+ function .*unchecked_mul::precondition_check
+  unsafe precondition\(s\) violated: i8::unchecked_mul cannot overflow
+^VERIFICATION FAILED$

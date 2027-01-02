@@ -36,6 +36,205 @@ bool python_annotation<Json>::are_all_user_classes(
   return true;
 }
 
+// Whether a parameter annotated `type` may be retyped from its call sites: a
+// bare container, whose element type they give, or a class the program
+// subclasses. Python does not enforce annotations, so `def run(a: A)` called
+// with a B must run B's overrides (#10304).
+template <class Json>
+bool python_annotation<Json>::is_refinable_annotation(
+  const std::string &type) const
+{
+  if (type == "list" || type == "dict" || type == "set")
+    return true;
+  if (!json_utils::is_class(type, ast_))
+    return false;
+  for (const Json &stmt : ast_["body"])
+    if (
+      stmt.value("_type", std::string()) == "ClassDef" &&
+      stmt.contains("bases"))
+      for (const Json &base : stmt["bases"])
+        if (base.value("id", std::string()) == type)
+          return true;
+  return false;
+}
+
+/// Marks each parameter of a module class's method annotated with a class
+/// the program subclasses, so that what every kind of call passes it is
+/// weighed together (#13679).
+template <class Json>
+void python_annotation<Json>::mark_base_annotated_params()
+{
+  for (Json &cls : ast_["body"])
+  {
+    if (cls.value("_type", "") != "ClassDef")
+      continue;
+    for (Json &method : cls["body"])
+    {
+      if (method.value("_type", "") != "FunctionDef")
+        continue;
+      for (Json &param : method["args"]["args"])
+      {
+        const Json annotation = param.value("annotation", Json());
+        const std::string type =
+          annotation.is_object() ? annotation.value("id", std::string()) : "";
+        if (
+          !type.empty() && is_refinable_annotation(type) &&
+          json_utils::is_class(type, ast_))
+        {
+          param["_annotated_base"] = type;
+          has_base_annotated_params_ = true;
+        }
+      }
+    }
+  }
+}
+
+/// Records the type @p arg passes to a parameter mark_base_annotated_params
+/// marked, for retype_noted_base_params.
+template <class Json>
+void python_annotation<Json>::note_base_annotated_arg(
+  Json &param,
+  const Json &arg)
+{
+  if (!param.contains("_annotated_base"))
+    return;
+  const Json &scope =
+    current_func != nullptr ? (*current_func)["body"] : ast_["body"];
+  base_annotated_args_[&param].insert(
+    is_dynamically_typed_name(arg, scope) ? "" : get_argument_type(arg));
+}
+
+/// Retypes @p param, annotated with a module class, to the subclass its
+/// calls pass (@p types) when that subclass overrides one of the class's
+/// methods: annotations are not enforced, so a method call through the
+/// parameter must run the override (#13679). A parameter holds one class,
+/// so such a subclass passed alongside another type is refused. Returns
+/// whether it retyped @p param.
+template <class Json>
+bool python_annotation<Json>::retype_base_annotated_param(
+  Json &param,
+  std::set<std::string> types)
+{
+  const Json annotation = param.value("annotation", Json());
+  const std::string declared =
+    annotation.is_object() ? annotation.value("id", std::string()) : "";
+  const std::string base = param.value("_annotated_base", declared);
+  types.erase("NoneType");
+  if (base.empty() || types.contains(""))
+    return false;
+  for (const std::string &type : types)
+  {
+    const std::vector<std::string> ancestors = get_class_ancestors(type);
+    const std::string method =
+      json_utils::overridden_method(ast_["body"], type, base);
+    if (
+      method.empty() ||
+      std::find(ancestors.begin(), ancestors.end(), base) == ancestors.end())
+      continue;
+    if (types.size() > 1)
+      throw std::runtime_error(
+        "unsupported: parameter '" + param["arg"].template get<std::string>() +
+        "' annotated '" + base + "' is passed a '" + type +
+        "', which overrides '" + method +
+        "', and another type; a method call through the parameter would run "
+        "one class's method for both");
+    if (declared == type)
+      return false;
+    param["_annotated_base"] = base;
+    add_parameter_annotation(param, type);
+    return true;
+  }
+  return false;
+}
+
+/// Retypes @p param from the types the calls of kind @p calls pass it
+/// (@p types, replacing what they passed before) together with what the
+/// other kinds pass it: a constructor, a method call on a temporary, on a
+/// named receiver or on `self`. A parameter that is not marked is retyped
+/// from @p types alone.
+template <class Json>
+bool python_annotation<Json>::retype_from_calls(
+  Json &param,
+  const std::string &calls,
+  const std::set<std::string> &types)
+{
+  if (!param.contains("_annotated_base"))
+    return retype_base_annotated_param(param, types);
+  auto &by_kind = base_param_calls_[&param];
+  by_kind[calls] = types;
+  std::set<std::string> all;
+  for (const auto &kind : by_kind)
+    all.insert(kind.second.begin(), kind.second.end());
+  return retype_base_annotated_param(param, all);
+}
+
+/// Retypes each parameter note_base_annotated_arg recorded from calls of
+/// kind @p calls.
+template <class Json>
+void python_annotation<Json>::retype_noted_base_params(const std::string &calls)
+{
+  for (const auto &[param, types] : base_annotated_args_)
+    retype_from_calls(*param, calls, types);
+  base_annotated_args_.clear();
+}
+
+/// Records in @p seen the class each argument of `self.m(args)` call @p call,
+/// made in method @p caller of class @p cls, passes to a marked parameter of
+/// each method the call can run: m as @p cls finds it, or an override of m in
+/// a subclass of @p cls.
+template <class Json>
+void python_annotation<Json>::note_self_call_base_args(
+  const std::string &cls,
+  const Json &call,
+  const Json &caller,
+  std::map<Json *, std::set<std::string>> &seen)
+{
+  const Json &attr = call["func"]["attr"];
+  std::vector<Json *> methods;
+  for (const std::string &owner : get_class_ancestors(cls))
+    if (Json *method = class_method(owner, attr))
+    {
+      methods.push_back(method);
+      break;
+    }
+  for (const Json &stmt : ast_["body"])
+  {
+    const std::string name = stmt.value("name", "");
+    if (stmt.value("_type", "") != "ClassDef" || name == cls)
+      continue;
+    Json *method = class_method(name, attr);
+    if (method == nullptr)
+      continue;
+    const std::vector<std::string> ancestors = get_class_ancestors(name);
+    if (std::find(ancestors.begin(), ancestors.end(), cls) != ancestors.end())
+      methods.push_back(method);
+  }
+  const Json &args = call["args"];
+  for (Json *method : methods)
+  {
+    Json &params = (*method)["args"]["args"];
+    for (size_t i = 1; i < params.size(); ++i)
+    {
+      if (
+        !(*method)["decorator_list"].empty() ||
+        !params[i].contains("_annotated_base"))
+        continue;
+      std::string type;
+      if (i - 1 < args.size() && call["keywords"].empty())
+      {
+        const Json &arg = args[i - 1];
+        const std::string name = arg.value("_type", "") == "Call"
+                                   ? arg["func"].value("id", std::string())
+                                   : "";
+        type = !name.empty() && json_utils::is_class(name, ast_)
+                 ? name
+                 : self_call_arg_type(arg, caller);
+      }
+      seen[&params[i]].insert(is_unresolved_arg_type(type) ? "" : type);
+    }
+  }
+}
+
 // Lists whose element types differ between call sites, e.g. list[str] and
 // list[int]: no one annotation types the parameter (#9545).
 template <class Json>
@@ -45,21 +244,25 @@ bool python_annotation<Json>::are_scalar_list_types(
   static const std::set<std::string> scalar_lists = {
     "list[int]", "list[float]", "list[str]", "list[bool]"};
   return std::all_of(types.begin(), types.end(), [](const std::string &t) {
-    return scalar_lists.count(t) != 0;
+    return scalar_lists.contains(t);
   });
 }
 
 // Whether call sites passing `types` get a copy of the function per type.
 // Besides user classes, a parameter given an int at one call and a float at
 // another gets one: widening it to float gives the int call a float result,
-// which then fails isinstance(..., int) (#8627).
+// which then fails isinstance(..., int) (#8627). So does one given a bool and
+// an int or float, as in f(0.5) and f(False).
 template <class Json>
 bool python_annotation<Json>::are_specializable_types(
   const std::vector<std::string> &types) const
 {
   if (are_all_user_classes(types) || are_scalar_list_types(types))
     return true;
-  bool has_int = false, has_float = false, has_str = false;
+  bool has_int = false;
+  bool has_float = false;
+  bool has_str = false;
+  bool has_bool = false;
   for (const auto &t : types)
   {
     if (t != "int" && t != "float" && t != "str" && t != "bool")
@@ -67,10 +270,14 @@ bool python_annotation<Json>::are_specializable_types(
     has_int |= t == "int";
     has_float |= t == "float";
     has_str |= t == "str";
+    has_bool |= t == "bool";
   }
-  // A str among numbers would otherwise leave the parameter void *, which a
-  // str comparison then dereferences as a pointer (#9284, #8314).
-  return (has_int && has_float) || (has_str && (has_int || has_float));
+  // A str or a bool among numbers would otherwise leave the parameter void *,
+  // which a str comparison then dereferences as a pointer (#9284, #8314), and
+  // a float model parameter such as math.radians's reads through its address,
+  // dropping any fraction.
+  return (has_int && has_float) ||
+         ((has_str || has_bool) && (has_int || has_float));
 }
 
 // Whether `func_name` already has a specialization pending that covers
@@ -160,7 +367,8 @@ void python_annotation<Json>::rewrite_specialized_calls(
   const std::string &original_name,
   size_t param_index,
   const std::unordered_map<std::string, std::string> &specialized_names,
-  Json &node)
+  Json &node,
+  const caller_scopet &scope)
 {
   if (node.is_object())
   {
@@ -172,7 +380,8 @@ void python_annotation<Json>::rewrite_specialized_calls(
       node.contains("args") && node["args"].is_array() &&
       param_index < node["args"].size())
     {
-      std::string arg_type = get_argument_type(node["args"][param_index]);
+      // Typed in the caller's scope, as specializable_at_call_sites typed it.
+      std::string arg_type = caller_arg_type(node["args"][param_index], scope);
       if (
         arg_type.empty() && node["args"][param_index].contains("_type") &&
         node["args"][param_index]["_type"] == "Name" &&
@@ -188,15 +397,16 @@ void python_annotation<Json>::rewrite_specialized_calls(
         node["func"]["id"] = it->second;
     }
 
+    const caller_scopet inner = inner_scope(node, scope);
     for (auto it = node.begin(); it != node.end(); ++it)
       rewrite_specialized_calls(
-        original_name, param_index, specialized_names, it.value());
+        original_name, param_index, specialized_names, it.value(), inner);
   }
   else if (node.is_array())
   {
     for (auto &element : node)
       rewrite_specialized_calls(
-        original_name, param_index, specialized_names, element);
+        original_name, param_index, specialized_names, element, scope);
   }
 }
 
@@ -327,9 +537,9 @@ void python_annotation<Json>::apply_pending_specializations()
       insert_it, specialized_nodes.begin(), specialized_nodes.end());
 
     rewrite_specialized_calls(
-      func_name, param_index, specialized_names, ast_);
+      func_name, param_index, specialized_names, ast_, caller_scopet());
 
-    if (deferred_none_functions_.count(func_name) != 0)
+    if (deferred_none_functions_.contains(func_name))
       for (Json &node : ast_["body"])
       {
         const std::string name = node.value("name", "");
@@ -350,6 +560,46 @@ void python_annotation<Json>::apply_pending_specializations()
   pending_specializations_.clear();
 }
 
+// A per-type copy passes its now-typed parameter on to top-level functions
+// whose parameters were inferred before the copy existed, and so stayed
+// untyped. Infer those again so the copies' calls specialize them in turn
+// (#10438). Returns whether a specialization is pending.
+template <class Json>
+bool python_annotation<Json>::specialize_callees_of_copies()
+{
+  for (Json &element : ast_["body"])
+  {
+    if (element.value("_type", "") != "FunctionDef")
+      continue;
+    const Json &params = element["args"]["args"];
+    if (std::all_of(params.begin(), params.end(), has_annotation))
+      continue;
+    current_func_name_context_ = element["name"].template get<std::string>();
+    current_func = &element;
+    infer_parameter_types(element);
+  }
+  current_func_name_context_.clear();
+  current_func = nullptr;
+  // A bool copy types `x + x` as bool rather than int, so such a callee is
+  // left untyped, where its arithmetic is refused rather than truncated. A
+  // function already copied is not copied again, which bounds the rounds.
+  pending_specializations_.erase(
+    std::remove_if(
+      pending_specializations_.begin(),
+      pending_specializations_.end(),
+      [&](const pending_specializationt &spec) {
+        return std::count(
+                 spec.class_types.begin(), spec.class_types.end(), "bool") ||
+               !json_utils::try_find_function(
+                  ast_["body"],
+                  build_specialized_function_name(
+                    spec.function_name, spec.class_types.front()))
+                  .empty();
+      }),
+    pending_specializations_.end());
+  return !pending_specializations_.empty();
+}
+
 // Returns the ancestors of a class (including itself) in BFS order via
 // "bases". Handles multiple inheritance and cycle-safe (visited guard).
 // "object" is intentionally excluded — it has no ESBMC IR representation.
@@ -364,7 +614,7 @@ python_annotation<Json>::get_class_ancestors(const std::string &class_name)
   while (idx < worklist.size())
   {
     std::string cur = worklist[idx++];
-    if (cur.empty() || cur == "object" || visited.count(cur))
+    if (cur.empty() || cur == "object" || visited.contains(cur))
       continue;
     visited.insert(cur);
     ancestors.push_back(cur);
@@ -389,7 +639,7 @@ std::string python_annotation<Json>::find_common_ancestor(
   for (const auto &anc : get_class_ancestors(type_b))
     ancestors_b_set.insert(anc);
   for (const auto &anc : ancestors_a)
-    if (ancestors_b_set.count(anc))
+    if (ancestors_b_set.contains(anc))
       return anc;
   return "";
 }

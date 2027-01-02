@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant
+^WARNING: loop variant at .* is checked only under --loop-invariant-check$
+^VERIFICATION SUCCESSFUL$

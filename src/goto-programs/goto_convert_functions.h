@@ -18,6 +18,8 @@ public:
 
   void goto_convert();
   void convert_function(symbolt &symbol);
+  void schedule_parameter_destructors(const code_typet &type);
+  void destroy_parameters(const locationt &end_location, goto_programt &body);
   void thrash_type_symbols();
   void collect_type(const irept &type, typename_sett &set);
   void collect_expr(const irept &expr, typename_sett &set);
@@ -48,6 +50,10 @@ protected:
 
   static bool hide(const goto_programt &goto_program);
 
+  /// Gives malloc, realloc and free a body when their address is taken.
+  /// A direct call is lowered at the call site and never runs it.
+  void add_allocator_bodies();
+
   //
   // function calls
   //
@@ -60,11 +66,8 @@ protected:
   // natively, emitting `dest` without the whole-body legacy round-trip and
   // inheriting each `code_*2t::location` onto its value operands at
   // consumption (design D3; Phase B proved this reproduces the round-trip's
-  // locations byte-identically). Returns true iff every statement kind in
-  // `body2` is supported by the native dispatcher; returns false — leaving
-  // `dest` untouched — the moment it meets an unsupported kind, so the caller
-  // falls back to `goto_convert_rec` and the native path stays byte-identical
-  // to the round-trip. Default on; --no-irep2-native-body forces the fallback.
+  // locations byte-identically). Returns false, leaving `dest` untouched, if
+  // the dispatcher declines a statement; convert_function aborts on that.
   bool try_convert_body_native(const expr2tc &body2, goto_programt &dest);
 
   // Consume one IREP2 statement `code2` natively, appending to `dest`. Returns

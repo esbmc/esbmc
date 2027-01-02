@@ -1,0 +1,6 @@
+CORE
+main.c
+--smt-during-symex --smt-symex-guard --smt-symex-probe-time-limit 1000 --bitwuzla
+^VERIFICATION FAILED$
+^  file .*main\.c line 14 column 3 function main$
+^  x is not 7$

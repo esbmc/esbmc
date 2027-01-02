@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_intrinsic_read
+regression/esbmc-unix/partial_order_intrinsic_read_memchr_fail
+regression/esbmc-unix/partial_order_intrinsic_read_memcmp_fail
+regression/esbmc-unix/partial_order_intrinsic_read_memcpy_fail
+regression/esbmc-unix/partial_order_intrinsic_read_memmove_fail

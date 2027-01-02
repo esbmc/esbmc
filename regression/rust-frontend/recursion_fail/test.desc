@@ -1,0 +1,6 @@
+CORE
+main.rs
+--incremental-bmc
+^Violated property:$
+assertion failed: sum\(n\) != 15
+^VERIFICATION FAILED$

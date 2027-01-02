@@ -1,4 +1,4 @@
 CORE
 main.py
 --no-unwinding-assertions --unwind 1
-^VERIFICATION FAILED$
+^ERROR: TypeError: rebinding the number .k. to a str inside a loop is not supported$

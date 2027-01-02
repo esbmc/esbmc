@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 1 --multi-property
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line +15 +f\(n\) != 0$

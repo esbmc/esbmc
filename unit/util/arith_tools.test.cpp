@@ -84,7 +84,8 @@ TEST_CASE(
     expr2tc migrated;
     migrate_expr(legacy, migrated);
 
-    BigInt vl, v2;
+    BigInt vl;
+    BigInt v2;
     bool fl = to_integer(legacy, vl);
     bool f2 = to_integer(migrated, v2);
     REQUIRE(fl == f2);
@@ -92,4 +93,14 @@ TEST_CASE(
     REQUIRE(vl == v2);
     REQUIRE(v2 == value);
   }
+}
+
+TEST_CASE("from_double rounds to the type it is given", "[util][arith]")
+{
+  const type2tc single = ieee_float_spect::single_precision().get_type();
+  const expr2tc tenth = from_double(0.1, single);
+
+  REQUIRE(tenth->type == single);
+  REQUIRE(to_constant_floatbv2t(tenth).value.to_float() == 0.1f);
+  REQUIRE_THROWS_AS(from_double(0.0, get_int_type(32)), const char *);
 }

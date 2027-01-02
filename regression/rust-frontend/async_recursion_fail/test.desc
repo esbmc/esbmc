@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^  assertion failed: block_on\(sum\(1\)\) == 2$
+^VERIFICATION FAILED$

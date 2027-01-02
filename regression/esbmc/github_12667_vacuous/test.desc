@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --check-vacuity --smt-during-symex --smt-symex-assert
+^VERIFICATION UNKNOWN$
+vacuous discharge

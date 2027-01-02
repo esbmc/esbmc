@@ -1,4 +1,4 @@
 CORE
 main.py
 --unwind 3
-^ERROR: bytearray is not supported; use bytes for an immutable byte sequence$
+^ERROR: .*main\.py:4:4: unsupported: bytearray is modelled only with no argument, an int, a list or tuple literal, or a bytes literal$

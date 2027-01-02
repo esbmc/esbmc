@@ -1,0 +1,4 @@
+CORE
+main.c
+--enforce-contract h
+^WARNING: --enforce-contract: 'h' is never called from 'main'

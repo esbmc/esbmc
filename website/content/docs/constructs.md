@@ -18,10 +18,10 @@ injected rather than included, a file that calls them will not compile with an
 ordinary compiler — see [The `esbmc.h` Header](#the-esbmch-header) for the
 supported way to keep such a file buildable.
 
-{{< callout type="info" >}} ESBMC is also compatible with the SV-COMP
-constructs. They can be used instead of these constructs. However, the ESBMC
-constructs are more powerful. It is recommended to use the ESBMC constructs if
-you're planning to verify your code with only ESBMC.
+{{< callout type="info" >}} ESBMC also accepts the SV-COMP constructs (see
+[SV-COMP compatibility](#sv-comp-compatibility)). The ESBMC constructs cover
+more, such as memory-model queries and assertions with a message, so prefer
+them when the code is verified only with ESBMC.
 
 SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 
@@ -40,7 +40,7 @@ SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 | [`__ESBMC_POINTER_OBJECT(p)`](#pointers-as-object--offset) | The object component of `p` |
 | [`__ESBMC_POINTER_OFFSET(p)`](#pointers-as-object--offset) | The byte offset component of `p` |
 | [`__ESBMC_same_object(p, q)`](#pointers-as-object--offset) | True when `p` and `q` address the same object |
-| [`__ESBMC_get_object_size(p)`](#object-sizes) | Size in bytes of the object `p` points at |
+| [`__ESBMC_get_object_size(p)`](#object-sizes) | Number of elements in the array object `p` points into |
 | [`__builtin_object_size(p, t)`](#object-sizes) | GCC builtin, answered from the memory model |
 | [`__ESBMC_alloc[]`, `__ESBMC_is_dynamic[]`, `__ESBMC_alloc_size[]`](#allocation-bookkeeping) | Per-object allocation bookkeeping |
 | [`__ESBMC_r_ok(p, n)`](#access-validity) | True when `n` bytes at `p` may be read |
@@ -55,7 +55,7 @@ SV-COMP Document: https://sv-comp.sosy-lab.org/2025/rules.php {{< /callout >}}
 | [`__ESBMC_unroll(n)`](#unroll) | Bound the next loop to `n` iterations |
 | [`__ESBMC_forall` / `__ESBMC_exists`](#quantifiers) | Quantified predicates |
 | [`__ESBMC_requires` / `__ESBMC_ensures` / `__ESBMC_assigns` / `__ESBMC_old` / `__ESBMC_return_value` / `__ESBMC_is_fresh`](#function-contracts-and-loop-invariants) | Function contracts |
-| [`__ESBMC_loop_invariant` / `__ESBMC_loop_assigns`](#function-contracts-and-loop-invariants) | Loop contracts |
+| [`__ESBMC_loop_invariant` / `__ESBMC_loop_assigns` / `__ESBMC_loop_decreases`](#function-contracts-and-loop-invariants) | Loop contracts |
 | [`__ESBMC_and` / `__ESBMC_or` / `__ESBMC_implies`](#non-short-circuiting-connectives) | Non-short-circuiting connectives |
 | [`__esbmc_cheri_*`](#cheri-c) | CHERI capability accessors (CHERI builds only) |
 
@@ -99,9 +99,11 @@ The `#include` has to sit inside the guard as well: the header `#error`s when
 the ordinary compile the guard exists to protect. Code that is compiled only by
 ESBMC can use the `__ESBMC_`-prefixed intrinsics directly and skip the header.
 
-`__ESBMC_alloca` is the one entry in that table that is not an injected
-declaration: ESBMC passes `-D__ESBMC_alloca=__builtin_alloca` to clang, so it
-allocates with the lifetime of the enclosing function.
+`__ESBMC_alloca` is the alloca ESBMC's own models use, and its storage is not
+released when the calling function returns, unlike `alloca` and
+`__builtin_alloca`, whose storage dies with their frame
+([#8727](https://github.com/esbmc/esbmc/pull/8727)). A pointer it returns
+therefore stays valid after the function that allocated it has returned.
 
 ```c
 #include <esbmc.h>
@@ -116,11 +118,9 @@ int main() {
 
 ## Non-Deterministic Functions
 
-`nondet_X()` where `X` is a primitive C data type. This will mark the variable
-as non-deterministic, meaning it can have any value.
-
-In this example, ESBMC will find a verification failed outcome because `x` is
-marked as being able to hold any value:
+`nondet_X()`, where `X` names a primitive C type, returns a non-deterministic
+value of that type: ESBMC considers every value the type can hold. Here
+verification fails, because `x` can be 10 or more:
 
 ```c
 #include <assert.h>
@@ -132,10 +132,14 @@ int main() {
 ```
 
 `X` ranges over `bool`, `char`, `schar`, `uchar`, `short`, `ushort`, `int`,
-`uint`, `long`, `ulong`, `float` and `double`. More generally, **any function
-whose body is unavailable returns a fresh non-deterministic value of its return
-type**, so an external function that is declared but never defined behaves like
-a `nondet_` call. See [Modeling with
+`uint`, `long`, `ulong`, `longlong`, `ulonglong`, `float` and `double`; ESBMC
+declares all of them, so none needs a prototype in the program
+([#11892](https://github.com/esbmc/esbmc/pull/11892) added the `long long`
+pair). More generally, **any function whose body is unavailable returns a fresh
+non-deterministic value of its return type**, so an external function that is
+declared but never defined behaves like a `nondet_` call. A call to a function
+that is not declared at all is implicitly `int` in C, so declare any other
+`nondet_` name with its real return type. See [Modeling with
 Non-determinism](/docs/theory/non-determinism) for the underlying model.
 
 ### Havocking an object
@@ -169,10 +173,16 @@ alternative — it writes `n` non-deterministic bytes and so can havoc part of a
 object, or an object whose type is not known at the call. Note that a reachable
 call to it disables k-induction's inductive step.
 
+Both are checked as writes: havocking a `const` object or a string literal
+fails with `write access to const object` or `write access to string
+constant` ([#10809](https://github.com/esbmc/esbmc/pull/10809)), and
+`__ESBMC_init_object` on a function fails with `Program code accessed in write
+or free mode` ([#10828](https://github.com/esbmc/esbmc/pull/10828)).
+
 ## Assert and Assume
 
-`__ESBMC_assert(cond, reason)` can be used instead of `assert()`, this brings
-the benefit of not needing to use `#include <assert.h>`.
+`__ESBMC_assert(cond, reason)` works like `assert(cond)`, needs no
+`#include <assert.h>`, and reports `reason` when the assertion fails.
 
 ```c
 int main() {
@@ -182,9 +192,9 @@ int main() {
 }
 ```
 
-`__ESBMC_assume(int)` can be used to narrow down the possible values of `x`. In
-this case, the verification will succeed because it narrows the possible values
-of `x` to be less than 5.
+`__ESBMC_assume(cond)` discards the executions in which `cond` is false. Here it
+restricts `x` to values below 5, so the assertion holds and verification
+succeeds:
 
 ```c
 #include <assert.h>
@@ -472,9 +482,23 @@ These are the entry points that `<string.h>`'s `memset`, `memcpy`, `memmove`,
 `memchr` and `memcmp` call, so ordinary code reaches them without naming them.
 ESBMC encodes each one directly rather than unwinding a byte loop — for example
 `memchr` folds the candidate bytes into a single nested-`ite` pointer expression
-instead of branching per byte. That optimisation needs a **constant** length;
-when `n` is non-deterministic ESBMC falls back to the loop-based operational
-model, which is correct but costs an unwind bound.
+instead of branching per byte. A non-deterministic `n` is also encoded without
+a loop in bounded cases: for `memcmp` when both operands are single objects at
+constant offsets and at most 64 bytes are compared (a constant `n` has the same
+cap); for `memcpy` and `memmove` between single scalar or fixed-size array
+objects (not structs or unions) when at most 4096 bytes are reachable from the
+offsets (1024 when an offset is symbolic, which also needs an unsigned `n`, and
+a symbolic destination offset needs a byte-array destination); and, while only
+one thread exists, for `memset` into an integer or integer-array object of at
+most 4096 bytes (1024 at a symbolic offset), or over a symbolic-size byte
+buffer such as `calloc` returns when the fill starts at its beginning and `n`
+is the buffer's own size
+([#11010](https://github.com/esbmc/esbmc/pull/11010),
+[#11018](https://github.com/esbmc/esbmc/pull/11018),
+[#11032](https://github.com/esbmc/esbmc/pull/11032),
+[#11080](https://github.com/esbmc/esbmc/pull/11080)). Otherwise, and for
+`memchr` with a non-deterministic `n`, ESBMC falls back to the loop-based
+operational model, which is correct but costs an unwind bound.
 
 Call them by name when you want the encoded form regardless of what the program
 includes:
@@ -641,19 +665,16 @@ model can branch on it. It follows `--big-endian` / `--little-endian`.
 
 ## Pragma Utils
 
-The verification paramters can be modified using `#pragma` keyword. The
-following constructs are made available.
+A `#pragma` can set a verification parameter for the code that follows it.
 
 ### Unroll
 
-Unroll can be used to set the loop unwind bound for a loop. This is equivalent
-to using `--unwindset id:bound` where `id` is the loop ID and `bound` is `N`.
-This inlining, however, allows us to specify the parameter in a more stable
-manner as the `id` won't shift as the code changes. It also frees us from
-needing to specify the loop bound when invoking ESBMC.
-
-`#pragma unroll [N]` sets the next loop to be unwound `N` times. In the
-following example, the loop will be unwound 80 times max.
+`#pragma unroll N` sets the unwind bound of the next loop to `N`, as
+`--unwindset id:N` does for loop `id`. The bound stays with the loop when other
+loops are added or removed, the command line does not need to give it, and it
+takes priority over a global `--unwind` (with `--unwind 5`, the loop below is
+still unwound up to `N` times).
+In this example the loop is unwound at most 80 times:
 
 ```c
 int main() {
@@ -661,7 +682,7 @@ int main() {
     __ESBMC_assume(x > 50 && x < 100);
     unsigned int y = 0;
     #pragma unroll 80
-    for (int i = x - 1; x >= 0; x--) {
+    for (int i = x - 1; x > 0; x--) {
         y += x;
     }
     assert(y > 100);
@@ -669,19 +690,24 @@ int main() {
 }
 ```
 
-You can also use `#pragma unroll` without `N` to make the loop unroll fully in
-the cases where `--unwind` is set. In this example, the loop will unroll fully
-regardless of the global unwind bound set.
+`x` can be as large as 99, so 80 copies are too few and the run fails with
+`unwinding assertion loop 3`; `#pragma unroll 100` verifies successfully. As
+with `--unwind`, a loop that runs exactly `N` times needs a bound of `N + 1`
+for its unwinding assertion to hold.
 
-{{< callout type="warning" >}} Be careful that the loop you use this construct
-to terminate, otherwise ESBMC will never stop verifying it. {{< /callout >}}
+`#pragma unroll` without `N` unwinds the next loop fully, whatever bound
+`--unwind` sets for the other loops:
+
+{{< callout type="warning" >}} Use it only on a loop that terminates;
+otherwise ESBMC never stops unwinding it. {{< /callout >}}
 
 ```c
 int main() {
     unsigned int x = nondet_uint();
     __ESBMC_assume(x > 50 && x < 100);
+    unsigned int y = 0;
     #pragma unroll
-    for (int i = x - 1; x >= 0; x--) {
+    for (int i = x - 1; x > 0; x--) {
         y += x;
     }
     assert(y > 100);
@@ -689,16 +715,17 @@ int main() {
 }
 ```
 
-`N` can also be specified as a `#define` macro; however, if a value isn't found,
-it will throw a parsing error.
+`N` can be a macro defined with `#define`; an undefined name is a parsing
+error.
 
 ```c
 #define LOOP_BOUND 80
 int main() {
     unsigned int x = nondet_uint();
     __ESBMC_assume(x > 50 && x < 100);
+    unsigned int y = 0;
     #pragma unroll LOOP_BOUND
-    for (int i = x - 1; x >= 0; x--) {
+    for (int i = x - 1; x > 0; x--) {
         y += x;
     }
     assert(y > 100);
@@ -706,16 +733,16 @@ int main() {
 }
 ```
 
-Alternatively, the same behavior can be obtained through the
-`__ESBMC_unroll(LOOP_BOUND)` intrinsic.
+The `__ESBMC_unroll(N)` intrinsic does the same:
 
 ```c
 #define LOOP_BOUND 80
 int main() {
     unsigned int x = nondet_uint();
     __ESBMC_assume(x > 50 && x < 100);
+    unsigned int y = 0;
     __ESBMC_unroll(LOOP_BOUND);
-    for (int i = x - 1; x >= 0; x--) {
+    for (int i = x - 1; x > 0; x--) {
         y += x;
     }
     assert(y > 100);
@@ -764,6 +791,7 @@ extern _Bool __ESBMC_exists(void *, _Bool);
 ```c
 int main() {
   unsigned n;
+  __ESBMC_assume(n > 0 && n <= 100);
   int arr[n];
   unsigned i;
 
@@ -831,7 +859,8 @@ bound variable and make the quantifier vacuous).
 
 ### Limitations
 
-- Supported solvers are Z3 and CVC5 (no SMT-LIB support).
+- Supported solvers are Bitwuzla (the default), Z3 and CVC5 (no SMT-LIB
+  support).
 - Z3 supports only one symbol per quantifier; CVC5 supports multiple.
 - Recursive quantifiers (e.g. nested `forall`) are supported.
 - A constant-bounded symbol might cause incorrect simplifications (known issue).
@@ -842,12 +871,18 @@ These constructs have pages of their own:
 
 | Construct | Documented in |
 | --- | --- |
-| `__ESBMC_requires`, `__ESBMC_ensures`, `__ESBMC_assigns`, `__ESBMC_old`, `__ESBMC_return_value`, `__ESBMC_is_fresh`, `__ESBMC_contract` | [Function Contracts](/docs/function-contracts) |
-| `__ESBMC_loop_invariant`, `__ESBMC_loop_assigns` | [Loop Invariants](/docs/loop-invariants) |
+| `__ESBMC_requires`, `__ESBMC_ensures`, `__ESBMC_assigns`, `__ESBMC_old`, `__ESBMC_return_value`, `__ESBMC_is_fresh`, `__ESBMC_contract`, `__ESBMC_stack_used`, `__ESBMC_frame_size` | [Function Contracts](/docs/function-contracts) |
+| `__ESBMC_loop_invariant`, `__ESBMC_loop_assigns`, `__ESBMC_loop_decreases` | [Loop Invariants](/docs/loop-invariants) |
 
 Contract annotations are always declared, so an annotated file compiles under
-any ESBMC mode; in plain BMC they are dropped, and enforcement only starts with
-`--enforce-contract` or `--replace-call-with-contract`.
+any ESBMC mode; in plain BMC they are dropped. Function contracts take effect
+only with `--enforce-contract`, `--replace-call-with-contract` or their
+`--*-all-contracts` forms, and loop contracts only with `--loop-invariant`,
+`--loop-invariant-check` or `--synthesise-loop-invariants`. The assigns
+macros take a limited number of targets: `__ESBMC_assigns` zero to sixteen and
+`__ESBMC_loop_assigns` one to sixteen
+([#11947](https://github.com/esbmc/esbmc/pull/11947); see [Internal
+intrinsics](#internal-intrinsics)).
 
 ### Non-short-circuiting connectives
 
@@ -868,7 +903,9 @@ __ESBMC_requires(__ESBMC_implies(n > 0, p != 0));
 ## CHERI-C
 
 When ESBMC is built with CHERI support and run with `--cheri hybrid` or
-`--cheri purecap`, a further set of capability accessors is declared:
+`--cheri purecap`, a further set of capability accessors is declared
+(`--cheri-uncompressed` models the full capability format instead of the
+compressed one):
 
 ```c
 __SIZE_TYPE__     __esbmc_cheri_length_get(void *__capability);
@@ -902,5 +939,6 @@ so that a name encountered in a counterexample or a GOTO dump can be identified.
 | `__ESBMC_atexit_handler` | Runs functions registered with `atexit` |
 | `__ESBMC_memory_leak_checks` | Emits the memory-leak claims at program exit |
 | `__ESBMC_witness_assume` | Injected by the witness validator to replay an assumption waypoint |
-| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count and accept **at most six** (`__ESBMC_assigns`) and **five** (`__ESBMC_loop_assigns`) targets |
+| `__ESBMC_witness_assert` | Injected by the witness validator to check a location invariant; kept under `--no-assertions` |
+| `__ESBMC_assigns_impl`, `__ESBMC_loop_assigns_impl` | Variadic backends behind the `__ESBMC_assigns` / `__ESBMC_loop_assigns` macros, which dispatch on argument count: `__ESBMC_assigns` takes zero to sixteen targets and `__ESBMC_loop_assigns` one to sixteen. A seventeenth target fails with the static assertion `__ESBMC_assigns takes at most 16 targets` (or `__ESBMC_loop_assigns ...`) |
 | `__ESBMC_old_raw` | Backend behind the `__ESBMC_old` macro |

@@ -1,0 +1,5 @@
+regression/python/deque_function_call
+regression/python/deque_function_call_append
+regression/python/deque_from_name_function_call
+regression/python/deque_function_call_fail
+regression/python/deque_from_name_function_call_fail

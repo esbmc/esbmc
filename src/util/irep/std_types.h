@@ -77,27 +77,26 @@ extern inline symbol_typet &to_symbol_type(typet &type)
 class struct_union_typet : public typet
 {
 public:
-  inline explicit struct_union_typet() = default;
+  explicit struct_union_typet() = default;
 
-  inline explicit struct_union_typet(const irep_idt &_id) : typet(_id)
+  explicit struct_union_typet(const irep_idt &_id) : typet(_id)
   {
   }
 
   class componentt : public exprt
   {
   public:
-    inline componentt() : exprt(a_component)
+    componentt() : exprt(a_component)
     {
     }
 
-    inline componentt(const irep_idt &_name, const typet &_type)
-      : exprt(a_component)
+    componentt(const irep_idt &_name, const typet &_type) : exprt(a_component)
     {
       set_name(_name);
       type() = _type;
     }
 
-    inline componentt(
+    componentt(
       const irep_idt &_name,
       const irep_idt &_pretty_name,
       const typet &_type)
@@ -115,47 +114,32 @@ public:
 
     void set_name(const irep_idt &name)
     {
-      return set(a_name, name);
+      set(a_name, name);
     }
 
-    inline const irep_idt &get_base_name() const
+    const irep_idt &get_base_name() const
     {
       return get("base_name");
     }
 
-    inline void set_base_name(const irep_idt &base_name)
+    void set_base_name(const irep_idt &base_name)
     {
-      return set("base_name", base_name);
+      set("base_name", base_name);
     }
 
-    inline const irep_idt &get_access() const
+    void set_access(const irep_idt &access)
     {
-      return get("access");
+      set("access", access);
     }
 
-    inline void set_access(const irep_idt &access)
-    {
-      return set("access", access);
-    }
-
-    inline const irep_idt &get_pretty_name() const
+    const irep_idt &get_pretty_name() const
     {
       return get("pretty_name");
     }
 
-    inline void set_pretty_name(const irep_idt &name)
+    void set_pretty_name(const irep_idt &name)
     {
-      return set("pretty_name", name);
-    }
-
-    inline bool get_anonymous() const
-    {
-      return get_bool("anonymous");
-    }
-
-    inline void set_anonymous(bool anonymous)
-    {
-      return set("anonymous", anonymous);
+      set("pretty_name", name);
     }
 
     bool get_is_padding() const
@@ -165,7 +149,7 @@ public:
 
     void set_is_padding(bool is_padding)
     {
-      return set("is_padding", is_padding);
+      set("is_padding", is_padding);
     }
 
     bool get_is_unnamed_bitfield() const
@@ -175,7 +159,7 @@ public:
 
     void set_is_unnamed_bitfield(bool is_unnamed_bitfield)
     {
-      return set("is_unnamed_bitfield", is_unnamed_bitfield);
+      set("is_unnamed_bitfield", is_unnamed_bitfield);
     }
   };
 
@@ -183,12 +167,12 @@ public:
 
   const componentst &components() const
   {
-    return (const componentst &)(find(a_components).get_sub());
+    return (const componentst &)find(a_components).get_sub();
   }
 
   componentst &components()
   {
-    return (componentst &)(add(a_components).get_sub());
+    return (componentst &)add(a_components).get_sub();
   }
 
   bool has_component(const irep_idt &component_name) const
@@ -203,12 +187,12 @@ public:
 
   const componentst &methods() const
   {
-    return (const componentst &)(find(a_methods).get_sub());
+    return (const componentst &)find(a_methods).get_sub();
   }
 
   componentst &methods()
   {
-    return (componentst &)(add(a_methods).get_sub());
+    return (componentst &)add(a_methods).get_sub();
   }
 };
 
@@ -370,14 +354,9 @@ public:
     return (argumentst &)add(a_arguments).get_sub();
   }
 
-  inline bool get_inlined() const
+  bool get_inlined() const
   {
     return get_bool("#inlined");
-  }
-
-  inline void set_inlined(bool value)
-  {
-    set("#inlined", value);
   }
 };
 

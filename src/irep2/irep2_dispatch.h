@@ -5,16 +5,10 @@
 // Include AFTER irep2_expr.h: this depends on the full definitions of
 // every concrete kind. Do NOT pull this into irep2.h or irep2_expr.h.
 //
-// Each concrete kind exposes a `static constexpr auto fields` tuple of
-// member pointers covering its user-visible fields, plus a static
-// `field_names` array naming them in tuple order. The generic_*<K>
-// helpers below walk that tuple via std::apply to implement cmp/lt/
-// tostring/get_sub_expr/foreach_operand uniformly (crc and clone are built
-// on the same `fields` tuple in irep2_crc.cpp and irep2_expr.cpp /
-// irep2_type.cpp). The
-// switch-on-id dispatchers on expr2t / type2t pick the right helper
-// per kind from the X-macro manifests (`expr_kinds.inc`,
-// `type_kinds.inc`).
+// The generic_*<K> helpers walk K::fields via std::apply to implement
+// cmp/lt/tostring/get_sub_expr/foreach_operand for every kind. crc and clone
+// use the same tuple in irep2_crc.cpp, irep2_expr.cpp and irep2_type.cpp. See
+// namespace esbmct in irep2.h for the per-kind layout.
 
 #include <cassert>
 #include <tuple>
@@ -115,18 +109,33 @@ bool do_get_sub_expr(const T &, size_t, size_t &, const expr2tc *&)
 }
 
 template <>
-bool do_get_sub_expr<expr2tc>(
+inline bool do_get_sub_expr<expr2tc>(
   const expr2tc &item,
   size_t idx,
   size_t &it,
-  const expr2tc *&ptr);
+  const expr2tc *&ptr)
+{
+  if (idx != it++)
+    return false;
+  ptr = &item;
+  return true;
+}
 
 template <>
-bool do_get_sub_expr<std::vector<expr2tc>>(
+inline bool do_get_sub_expr<std::vector<expr2tc>>(
   const std::vector<expr2tc> &item,
   size_t idx,
   size_t &it,
-  const expr2tc *&ptr);
+  const expr2tc *&ptr)
+{
+  if (idx < it + item.size())
+  {
+    ptr = &item[idx - it];
+    return true;
+  }
+  it += item.size();
+  return false;
+}
 
 template <class T>
 size_t do_count_sub_exprs(T &)
@@ -135,11 +144,17 @@ size_t do_count_sub_exprs(T &)
 }
 
 template <>
-size_t do_count_sub_exprs<const expr2tc>(const expr2tc &);
+inline size_t do_count_sub_exprs<const expr2tc>(const expr2tc &)
+{
+  return 1;
+}
 
 template <>
-size_t do_count_sub_exprs<const std::vector<expr2tc>>(
-  const std::vector<expr2tc> &item);
+inline size_t
+do_count_sub_exprs<const std::vector<expr2tc>>(const std::vector<expr2tc> &item)
+{
+  return item.size();
+}
 
 // Field-dispatch for expr2t::foreach_operand. Primary template is a no-op;
 // the specialisations below match expr2tc and std::vector<expr2tc> fields.
@@ -149,47 +164,50 @@ void call_expr_delegate(T &, U &)
 }
 
 template <>
-void call_expr_delegate<const expr2tc, expr2t::const_op_delegate>(
+inline void call_expr_delegate<const expr2tc, expr2t::const_op_delegate>(
   const expr2tc &ref,
-  expr2t::const_op_delegate &f);
+  expr2t::const_op_delegate &f)
+{
+  f(ref);
+}
 
 template <>
-void call_expr_delegate<expr2tc, expr2t::op_delegate>(
+inline void call_expr_delegate<expr2tc, expr2t::op_delegate>(
   expr2tc &ref,
-  expr2t::op_delegate &f);
+  expr2t::op_delegate &f)
+{
+  f(ref);
+}
 
 template <>
-void call_expr_delegate<const std::vector<expr2tc>, expr2t::const_op_delegate>(
+inline void
+call_expr_delegate<const std::vector<expr2tc>, expr2t::const_op_delegate>(
   const std::vector<expr2tc> &ref,
-  expr2t::const_op_delegate &f);
+  expr2t::const_op_delegate &f)
+{
+  for (const expr2tc &r : ref)
+    f(r);
+}
 
 template <>
-void call_expr_delegate<std::vector<expr2tc>, expr2t::op_delegate>(
+inline void call_expr_delegate<std::vector<expr2tc>, expr2t::op_delegate>(
   std::vector<expr2tc> &ref,
-  expr2t::op_delegate &f);
+  expr2t::op_delegate &f)
+{
+  for (expr2tc &r : ref)
+    f(r);
+}
 
-// Same shape as call_expr_delegate, but for type2t::foreach_subtype.
+// Same shape as call_expr_delegate, but for type2t::Foreach_subtype.
 template <typename T, typename U>
 void call_type_delegate(T &, U &)
 {
 }
 
 template <>
-void call_type_delegate<const type2tc, type2t::const_subtype_delegate>(
-  const type2tc &ref,
-  type2t::const_subtype_delegate &f);
-
-template <>
 void call_type_delegate<type2tc, type2t::subtype_delegate>(
   type2tc &ref,
   type2t::subtype_delegate &f);
-
-template <>
-void call_type_delegate<
-  const std::vector<type2tc>,
-  type2t::const_subtype_delegate>(
-  const std::vector<type2tc> &ref,
-  type2t::const_subtype_delegate &f);
 
 template <>
 void call_type_delegate<std::vector<type2tc>, type2t::subtype_delegate>(
@@ -206,10 +224,8 @@ namespace esbmct
 // generic_cmp: structural equality over K::fields.
 // Precondition: a.expr_id == o.expr_id (checked at the switch boundary).
 //
-// Also acts as the canonical instantiation site for the per-kind
-// `assert_kind_invariants<K>()` static_assert chain: every expr dispatcher
-// case lands here, so adding a new kind without a valid `fields` tuple
-// fails to compile at the dispatcher, not silently at cmp/crc/hash time.
+// Also instantiates `assert_kind_invariants<K>()` for every expr kind, so a
+// new kind without a valid `fields` tuple fails to compile.
 // --------------------------------------------------------------------------
 template <class K>
 bool generic_cmp(const K &a, const expr2t &o)
@@ -253,14 +269,15 @@ list_of_memberst generic_tostring(const K &a, unsigned int indent)
   unsigned int idx = 0;
   std::apply(
     [&](auto... mp) {
-      (..., ([&]() {
+      (...,
+       [&] {
          using FieldT = std::remove_cvref_t<decltype(a.*mp)>;
          if constexpr (
            std::is_same_v<FieldT, type2tc> && std::is_base_of_v<expr2t, K>)
            (void)indent; // skip — shown by the type banner
          else
            do_type2string(a.*mp, idx++, K::field_names, vec, indent);
-       }()));
+       }());
     },
     K::fields);
   return vec;
@@ -318,11 +335,9 @@ void generic_foreach_operand_impl(K &a, expr2t::op_delegate &f)
 }
 
 // --------------------------------------------------------------------------
-// Type-side generic helpers. Identical shape to the expr-side ones above
-// but typed against type2t and folding type_id (instead of expr_id) into
-// crc/hash. Type kinds' `fields` tuples list only user-visible fields —
-// type_id is mixed in here at the head of crc/hash and is short-circuited
-// by the outer switch boundary for cmp/lt.
+// Type-side generic helpers: as the expr-side ones above, but for type2t.
+// `fields` tuples list only user-visible fields, so type_id is folded into
+// crc/hash here; for cmp/lt the switch boundary has already compared it.
 // --------------------------------------------------------------------------
 
 template <class K>
@@ -359,21 +374,11 @@ list_of_memberst generic_tostring_type(const K &a, unsigned int indent)
   unsigned int idx = 0;
   std::apply(
     [&](auto... mp) {
-      (..., ([&]() {
-         do_type2string(a.*mp, idx++, K::field_names, vec, indent);
-       }()));
+      (...,
+       [&] { do_type2string(a.*mp, idx++, K::field_names, vec, indent); }());
     },
     K::fields);
   return vec;
-}
-
-template <class K>
-void generic_foreach_subtype_const(
-  const K &a,
-  type2t::const_subtype_delegate &f)
-{
-  std::apply(
-    [&](auto... mp) { (call_type_delegate(a.*mp, f), ...); }, K::fields);
 }
 
 template <class K>

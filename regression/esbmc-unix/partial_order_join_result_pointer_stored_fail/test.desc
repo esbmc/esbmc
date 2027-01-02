@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^  FAILED .* line +6 +assertion \*\(int \*\)p == 6$
+^VERIFICATION FAILED$

@@ -7,6 +7,7 @@
 #include <util/expr/expr_util.h>
 #include <util/irep/migrate.h>
 #include <irep2/irep2_guard.h>
+#include <irep2/irep2_utils.h>
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 #include <util/symtab/symbol_generator.h>
@@ -26,9 +27,27 @@ public:
     return get_guard_symbol_expr(entry.original_expr);
   }
 
-  expr2tc get_assertion(const rw_sett::entryt &entry)
+  // The value that records a write in its flag. Two conditional writes of one
+  // statement can name the same object, so the one not taken keeps the flag.
+  expr2tc get_w_guard_value(const rw_sett::entryt &entry)
   {
-    return not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (entry.get_guard().is_true())
+      return gen_true_expr();
+    return or2tc(get_w_guard_expr(entry), entry.get_guard().as_expr());
+  }
+
+  // An access that is conditional races only when its guard holds. The guard is
+  // read again here, so it counts only if its value is the statement's own. The
+  // guard of a memory function's byte always counts: past the length, the
+  // arbitrary byte index names memory that the function does not access.
+  expr2tc get_assertion(const rw_sett::entryt &entry, const rw_sett &rw_set)
+  {
+    expr2tc no_race = not2tc(get_guard_symbol_expr(entry.original_expr));
+    if (
+      entry.guarded ||
+      !rw_set.may_change_unreported(entry.get_guard().as_expr()))
+      entry.get_guard().guard_expr(no_race);
+    return no_race;
   }
 
   void add_initialization(goto_programt &goto_program);
@@ -59,7 +78,7 @@ void w_guardst::add_initialization(goto_programt &goto_program)
   new_symbol.name = new_symbol.id;
   set_symbol_type(new_symbol, flag_type);
   new_symbol.static_lifetime = true;
-  new_symbol.set_value(migrate_expr_back(all_false));
+  new_symbol.set_value(all_false);
   const symbolt &flag = *context.move_symbol_to_context(new_symbol);
 
   expr2tc flag_symbol;
@@ -69,55 +88,36 @@ void w_guardst::add_initialization(goto_programt &goto_program)
     goto_program.insert(goto_program.instructions.begin());
   t->type = ASSIGN;
   t->code = code_assign2tc(flag_symbol, all_false);
+
+  symbolt byte_index;
+  byte_index.id = byte_index.name = to_symbol2t(race_byte_index()).thename;
+  set_symbol_type(byte_index, race_byte_index()->type);
+  byte_index.lvalue = true;
+  context.move_symbol_to_context(byte_index);
 }
 
-// Collect the root symbol of every object whose address is taken in `expr`,
-// recording it in `out`. The root is obtained by walking through member, index
-// and typecast selectors (`&s.f` -> s, `&a[k]` -> a, `&(T)x` -> x); a
-// dereference under address-of (`&*p`) yields no new escapee because it just
-// re-forms an existing pointer.
-static void
-collect_address_taken(const expr2tc &expr, rw_sett::shared_localst &out)
+// The operational models' own bookkeeping (thread counters, join waiters, end
+// values). The program cannot name these objects, so a flag set on one is only
+// observed through a pointer the solver aims at it. pthread_trampoline writes
+// them in an atomic region that ends the thread, so the deferred reset never
+// runs and the flag would stay set for the rest of the run.
+// A CUDA launch stores the kernel's arguments in the atomic region that starts
+// its threads, so they would see the flag of a write that precedes them.
+static bool is_model_internal(const expr2tc &access, const namespacet &ns)
 {
-  if (is_nil_expr(expr))
-    return;
-
-  if (is_address_of2t(expr))
-  {
-    expr2tc obj = to_address_of2t(expr).ptr_obj;
-    while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-    {
-      if (is_member2t(obj))
-        obj = to_member2t(obj).source_value;
-      else if (is_index2t(obj))
-        obj = to_index2t(obj).source_value;
-      else
-        obj = to_typecast2t(obj).from;
-    }
-    if (is_symbol2t(obj))
-      out.insert(to_symbol2t(obj).thename);
-  }
-
-  expr->foreach_operand(
-    [&out](const expr2tc &op) { collect_address_taken(op, out); });
+  const expr2tc root = root_symbol(access);
+  if (is_nil_expr(root))
+    return false;
+  const symbolt *s = ns.lookup(to_symbol2t(root).thename);
+  return s &&
+         (has_prefix(id2string(s->name), "__ESBMC_") ||
+          s->location.get_file().as_string().ends_with("CUDA/call_kernel.h"));
 }
 
-// Root symbol an lvalue denotes, looking through the selectors that do not
-// change which object is written (`s.f` -> s, `a[k]` -> a, `(T)x` -> x). A
-// dereference yields nil: `*p = &x` names no statically-known destination.
-static expr2tc lvalue_root(const expr2tc &e)
+static bool
+flags_atomic_write(const rw_sett::entryt &entry, const namespacet &ns)
 {
-  expr2tc obj = e;
-  while (is_member2t(obj) || is_index2t(obj) || is_typecast2t(obj))
-  {
-    if (is_member2t(obj))
-      obj = to_member2t(obj).source_value;
-    else if (is_index2t(obj))
-      obj = to_index2t(obj).source_value;
-    else
-      obj = to_typecast2t(obj).from;
-  }
-  return is_symbol2t(obj) ? obj : expr2tc();
+  return entry.w && !is_model_internal(entry.original_expr, ns);
 }
 
 // A stack local becomes shared between threads when its address reaches a newly
@@ -145,12 +145,11 @@ static void collect_thread_escaped_locals(
     const code_function_call2t &call = to_code_function_call2t(i_it->code);
     if (!is_symbol2t(call.function))
       continue;
-    if (
-      id2string(to_symbol2t(call.function).thename).find("pthread_create") ==
-      std::string::npos)
+    if (!id2string(to_symbol2t(call.function).thename)
+           .contains("pthread_create"))
       continue;
     for (const expr2tc &arg : call.operands)
-      collect_address_taken(arg, out);
+      get_address_taken(arg, out);
   }
 
   /* Propagate through stores until nothing new escapes. Bounded by the number
@@ -165,14 +164,17 @@ static void collect_thread_escaped_locals(
         continue;
       const code_assign2t &a = to_code_assign2t(i_it->code);
 
-      const expr2tc dest = lvalue_root(a.target);
+      const expr2tc dest = root_symbol(a.target);
       if (!is_nil_expr(dest))
       {
         const irep_idt &dname = to_symbol2t(dest).thename;
         const symbolt *dsym = ns.lookup(dname);
         if (!dsym)
           continue;
-        if (!dsym->static_lifetime && out.count(dname) == 0)
+        // Another thread cannot read this thread's copy of a thread-local.
+        if (
+          (!dsym->static_lifetime || dsym->is_thread_local) &&
+          !out.contains(dname))
           continue;
       }
       /* A nil root means the destination is a dereference (`*p = &i`), whose
@@ -180,28 +182,12 @@ static void collect_thread_escaped_locals(
        * the alternative is to drop the store, which loses the race outright. */
 
       rw_sett::shared_localst taken;
-      collect_address_taken(a.source, taken);
+      get_address_taken(a.source, taken);
       for (const irep_idt &n : taken)
         if (out.insert(n).second)
           changed = true;
     }
   }
-}
-
-// Does `e` mention symbol `name` as a value (not merely as the object of an
-// address-of)? Used to see a pointer parameter being stored somewhere.
-static bool mentions_symbol(const expr2tc &e, const irep_idt &name)
-{
-  if (is_nil_expr(e))
-    return false;
-  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
-    return true;
-  bool found = false;
-  e->foreach_operand([&](const expr2tc &op) {
-    if (!found)
-      found = mentions_symbol(op, name);
-  });
-  return found;
 }
 
 // Parameter positions whose incoming pointer a function parks somewhere a
@@ -236,7 +222,7 @@ static escaping_paramst compute_escaping_params(
 
       for (unsigned i = 0; i < pnames.size(); i++)
       {
-        if (pnames[i].empty() || esc[f_it->first].count(i))
+        if (pnames[i].empty() || esc[f_it->first].contains(i))
           continue;
 
         bool escapes = false;
@@ -248,7 +234,7 @@ static escaping_paramst compute_escaping_params(
             if (!mentions_symbol(a.source, pnames[i]))
               continue;
             /* A nil root is a store through a pointer: destination unknown. */
-            const expr2tc dest = lvalue_root(a.target);
+            const expr2tc dest = root_symbol(a.target);
             if (is_nil_expr(dest))
               escapes = true;
             else
@@ -268,7 +254,7 @@ static escaping_paramst compute_escaping_params(
               continue;
             for (unsigned j = 0; j < c.operands.size(); j++)
               if (
-                cit->second.count(j) &&
+                cit->second.contains(j) &&
                 mentions_symbol(c.operands[j], pnames[i]))
                 escapes = true;
           }
@@ -306,8 +292,8 @@ static void collect_escapes_through_calls(
       if (cit == esc.end())
         continue;
       for (unsigned j = 0; j < c.operands.size(); j++)
-        if (cit->second.count(j))
-          collect_address_taken(c.operands[j], out);
+        if (cit->second.contains(j))
+          get_address_taken(c.operands[j], out);
     }
   }
 }
@@ -328,9 +314,7 @@ static void collect_address_taken_functions(
   if (is_symbol2t(e))
   {
     const irep_idt &name = to_symbol2t(e).thename;
-    if (
-      goto_functions.function_map.find(name) !=
-      goto_functions.function_map.end())
+    if (goto_functions.function_map.contains(name))
       escaped.insert(name);
   }
 
@@ -421,7 +405,7 @@ closure(const goto_functionst &goto_functions, const std::set<irep_idt> &seeds)
     std::set<irep_idt> callees;
     collect_callees(it->second.body, callees);
     for (const irep_idt &c : callees)
-      if (!seen.count(c))
+      if (!seen.contains(c))
         work.push_back(c);
   }
   return seen;
@@ -458,12 +442,13 @@ compute_pre_thread_functions(const goto_functionst &goto_functions)
         ordered.push_back(to_symbol2t(call.function).thename);
     }
 
-  std::set<irep_idt> before, after;
+  std::set<irep_idt> before;
+  std::set<irep_idt> after;
   bool seen_spawner = false;
   for (const irep_idt &callee : ordered)
   {
     const std::set<irep_idt> reach = closure(goto_functions, {callee});
-    if (!seen_spawner && reach.count("c:@F@__ESBMC_spawn_thread"))
+    if (!seen_spawner && reach.contains("c:@F@__ESBMC_spawn_thread"))
       seen_spawner = true;
     (seen_spawner ? after : before).insert(callee);
   }
@@ -548,12 +533,12 @@ compute_always_atomic_functions(const goto_functionst &goto_functions)
     for (const auto &entry : callsites)
     {
       const irep_idt &callee = entry.first;
-      if (always_atomic.count(callee) || escaped.count(callee))
+      if (always_atomic.contains(callee) || escaped.contains(callee))
         continue;
 
       bool all_atomic = true;
       for (const callsitet &cs : entry.second)
-        if (!cs.lexically_atomic && !always_atomic.count(cs.caller))
+        if (!cs.lexically_atomic && !always_atomic.contains(cs.caller))
         {
           all_atomic = false;
           break;
@@ -570,22 +555,50 @@ compute_always_atomic_functions(const goto_functionst &goto_functions)
   return always_atomic;
 }
 
-// Whether a call runs a function body at this instruction; rw_sett uses the
-// same test to read a body-less callee's arguments at the call site.
-static bool call_runs_body(const expr2tc &code, const namespacet &ns)
-{
-  const code_function_call2t &call = to_code_function_call2t(code);
-  if (!is_symbol2t(call.function))
-    return true;
-  return !ns.lookup(to_symbol2t(call.function).thename)->get_value().is_nil();
-}
-
 static bool has_write(const rw_sett &rw_set)
 {
   return std::any_of(
     rw_set.entries.begin(), rw_set.entries.end(), [](const auto &entry) {
       return entry.second.w;
     });
+}
+
+// Declare the byte index before pos, with a nondeterministic value, if an
+// access in rw_set uses it.
+static void declare_byte_index(
+  goto_programt &goto_program,
+  goto_programt::targett pos,
+  const goto_programt::instructiont &access,
+  const rw_sett &rw_set)
+{
+  const expr2tc index = race_byte_index();
+  const irep_idt &name = to_symbol2t(index).thename;
+  if (
+    std::none_of(
+      rw_set.entries.begin(), rw_set.entries.end(), [&](const auto &entry) {
+        return mentions_symbol(entry.second.original_expr, name);
+      }))
+    return;
+
+  const auto add = [&](goto_program_instruction_typet type, expr2tc code) {
+    goto_programt::targett t = goto_program.insert(pos);
+    t->type = type;
+    t->code = code;
+    t->function = access.function;
+    t->location = access.location;
+  };
+  add(DECL, code_decl2tc(index->type, name));
+  add(
+    ASSIGN,
+    code_assign2tc(
+      index,
+      sideeffect2tc(
+        index->type,
+        expr2tc(),
+        expr2tc(),
+        std::vector<expr2tc>(),
+        type2tc(),
+        sideeffect2t::allockind::nondet)));
 }
 
 // For a call that runs a body, rw_sett records a write only for its `ret`.
@@ -618,48 +631,130 @@ is_exception_dispatch(const goto_programt::instructiont &instruction)
          to_symbol2t(instruction.guard).thename == exception_globals::thrown_id;
 }
 
-// Rewrite `ret = f(...)` as `DECL tmp; tmp = f(...); ret = tmp; DEAD tmp`.
+// Pass one value of the call at call_it through the local tmp:
+// `DECL tmp; load; call; store; DEAD tmp`, where load or store may be nil.
 // The DECL takes the call's place, so a jump to the call still declares tmp.
 // The store goes after the exception-dispatch guards remove_exceptions puts
-// behind the call: a callee that throws does not assign `ret`.
-static void store_call_result_via_local(
-  contextt &context,
+// behind the call: a callee that throws does not assign its result.
+static void split_call(
   goto_programt &goto_program,
   goto_programt::targett call_it,
-  symbol_generator &tmp_sym)
+  const expr2tc &tmp,
+  const expr2tc &load,
+  const expr2tc &call,
+  const expr2tc &store)
 {
   goto_programt::instructiont original;
   original.swap(*call_it);
-
-  const code_function_call2t &call = to_code_function_call2t(original.code);
-  const type2tc type = call.ret->type;
-  const irep_idt tmp_id = tmp_sym.new_symbol(context, type, "call_result$").id;
-  const expr2tc tmp = symbol2tc(type, tmp_id);
-  const expr2tc store = code_assign2tc(call.ret, tmp);
-  original.code = code_function_call2tc(tmp, call.function, call.operands);
-
-  call_it->type = DECL;
-  call_it->code = code_decl2tc(type, tmp_id);
-  call_it->function = original.function;
-  call_it->location = original.location;
-
+  const auto fill = [&original](
+                      goto_programt::instructiont &instruction,
+                      goto_program_instruction_typet type,
+                      const expr2tc &code) {
+    instruction.type = type;
+    instruction.code = code;
+    instruction.function = original.function;
+    instruction.location = original.location;
+  };
+  const irep_idt &id = to_symbol2t(tmp).thename;
   goto_programt::targett next = std::next(call_it);
+
+  fill(*call_it, DECL, code_decl2tc(tmp->type, id));
+  if (!is_nil_expr(load))
+    fill(*goto_program.insert(next), ASSIGN, load);
+  original.code = call;
   *goto_program.insert(next) = original;
   while (next != goto_program.instructions.end() &&
          is_exception_dispatch(*next))
     ++next;
+  if (!is_nil_expr(store))
+    fill(*goto_program.insert(next), ASSIGN, store);
+  fill(*goto_program.insert(next), DEAD, code_dead2tc(tmp->type, id));
+}
 
-  goto_programt::targett t = goto_program.insert(next);
-  t->type = ASSIGN;
-  t->code = store;
-  t->function = original.function;
-  t->location = original.location;
+static bool is_thread_join(const expr2tc &function)
+{
+  if (!is_symbol2t(function))
+    return false;
+  const std::string name = to_symbol2t(function).thename.as_string();
+  return name.starts_with("c:@F@pthread_join") || name == "c:@F@thrd_join";
+}
 
-  t = goto_program.insert(next);
-  t->type = DEAD;
-  t->code = code_dead2tc(type, tmp_id);
-  t->function = original.function;
-  t->location = original.location;
+// Access the shared memory of a call that runs a body in statements of their
+// own, which are instrumented in turn: wrapping the call in an atomic block
+// would run the callee under the atomic lock and hide its races. rw_sett
+// records no argument of such a call, since the callee sees just its own copy.
+// Moves one value; the new call is visited again.
+static bool split_shared_call(
+  contextt &context,
+  goto_programt &goto_program,
+  goto_programt::targett call_it,
+  const rw_sett &rw_set,
+  const rw_sett::shared_localst &shared_locals,
+  symbol_generator &tmp_sym)
+{
+  const namespacet ns(context);
+  if (!call_it->is_function_call() || !call_runs_body(call_it->code, ns))
+    return false;
+
+  const code_function_call2t call = to_code_function_call2t(call_it->code);
+  const auto local = [&](const type2tc &type, const char *name) {
+    return symbol2tc(type, tmp_sym.new_symbol(context, type, name).id);
+  };
+  if (stores_call_result_in_shared(*call_it, rw_set, ns))
+  {
+    const expr2tc tmp = local(call.ret->type, "call_result$");
+    split_call(
+      goto_program,
+      call_it,
+      tmp,
+      expr2tc(),
+      code_function_call2tc(tmp, call.function, call.operands),
+      code_assign2tc(call.ret, tmp));
+    return true;
+  }
+
+  // Reading a global thread id at every join would add switch points while the
+  // threads are still running, for a value that is rarely written again.
+  if (is_thread_join(call.function))
+    return false;
+
+  std::vector<expr2tc> operands = call.operands;
+  for (expr2tc &operand : operands)
+  {
+    rw_sett accesses(ns, call_it, &shared_locals);
+    accesses.read_rec(operand);
+    if (accesses.entries.empty())
+      continue;
+    const expr2tc tmp = local(operand->type, "call_argument$");
+    const expr2tc load = code_assign2tc(tmp, operand);
+    operand = tmp;
+    split_call(
+      goto_program,
+      call_it,
+      tmp,
+      load,
+      code_function_call2tc(call.ret, call.function, operands),
+      expr2tc());
+    return true;
+  }
+  return false;
+}
+
+// The pthread operational models take their locks inside atomic regions;
+// flagging those writes would make every lock operation an interleaving point.
+static bool is_sync_primitive(const irep_idt &function)
+{
+  const std::string name = id2string(function);
+  return name.contains("@F@pthread_") || name.contains("@F@__ESBMC_");
+}
+
+// The loops symex runs when it cannot model a call to __ESBMC_memcpy and the
+// like in one step. The call itself is checked for a race, and its write flag
+// is still set while the loop runs.
+static bool is_memory_function_fallback(const irep_idt &function)
+{
+  return function == "c:@F@__memcpy_impl" ||
+         function == "c:@F@__memmove_impl" || function == "c:@F@__memset_impl";
 }
 
 static goto_programt::instructiont
@@ -679,6 +774,7 @@ void add_race_assertions(
   w_guardst &w_guards,
   const rw_sett::shared_localst &shared_locals,
   bool body_is_atomic,
+  bool track_atomic_writes,
   symbol_generator &tmp_sym)
 {
   namespacet ns(context);
@@ -727,7 +823,7 @@ void add_race_assertions(
     // we still need to know whether the region touched shared state so a
     // context-switch point can be created at its boundary (see note above).
     if (
-      races_only && is_atomic && !atomic_region_touched_shared &&
+      track_atomic_writes && is_atomic && !atomic_region_touched_shared &&
       (instruction.is_assign() || instruction.is_other() ||
        instruction.is_return() || instruction.is_goto() ||
        instruction.is_assert() || instruction.is_function_call() ||
@@ -758,7 +854,7 @@ void add_race_assertions(
     // assertion is added inside the atomic region on purpose: two
     // mutually-exclusive atomic writers must never race with each other, and a
     // check here would turn that race-free pattern into a spurious violation.
-    if (races_only && is_atomic && instruction.is_assign())
+    if (track_atomic_writes && is_atomic && instruction.is_assign())
     {
       rw_sett rw_set(ns, i_it, instruction.code, &shared_locals);
 
@@ -773,14 +869,15 @@ void add_race_assertions(
         i_it++;
 
         // set the write flag(s) immediately before the original write -- set
-        forall_rw_set_entries(e_it, rw_set) if (e_it->second.w)
+        forall_rw_set_entries(
+          e_it, rw_set) if (flags_atomic_write(e_it->second, ns))
         {
           const expr2tc guard_expr = w_guards.get_w_guard_expr(e_it->second);
 
           goto_programt::targett t = goto_program.insert(i_it);
           t->type = ASSIGN;
-          t->code =
-            code_assign2tc(guard_expr, e_it->second.get_guard().as_expr());
+          t->code = code_assign2tc(
+            guard_expr, w_guards.get_w_guard_value(e_it->second));
           t->location = original_instruction.location;
           i_it = ++t;
 
@@ -808,23 +905,21 @@ void add_race_assertions(
 
       rw_sett rw_set(ns, i_it, rw_expr, &shared_locals);
 
-      if (rw_set.entries.empty())
+      if (
+        split_shared_call(
+          context, goto_program, i_it, rw_set, shared_locals, tmp_sym))
         continue;
 
-      // Storing a call's result into shared memory is instrumented as a write
-      // of its own, after the call: wrapping the call in the atomic block below
-      // would run the callee under the atomic lock and hide its races.
-      if (stores_call_result_in_shared(instruction, rw_set, ns))
-      {
-        store_call_result_via_local(context, goto_program, i_it, tmp_sym);
+      if (rw_set.entries.empty())
         continue;
-      }
 
       goto_programt::instructiont original_instruction;
       original_instruction.swap(instruction);
 
       instruction.make_skip();
       i_it++;
+
+      declare_byte_index(goto_program, i_it, original_instruction, rw_set);
 
       {
         goto_programt::targett t = goto_program.insert(i_it);
@@ -846,7 +941,7 @@ void add_race_assertions(
       {
         goto_programt::targett t = goto_program.insert(i_it);
 
-        t->make_assertion(w_guards.get_assertion(e_it->second));
+        t->make_assertion(w_guards.get_assertion(e_it->second, rw_set));
         t->location = original_instruction.location;
         t->location.user_provided(false);
         t->location.comment(e_it->second.get_comment());
@@ -861,7 +956,7 @@ void add_race_assertions(
         t->type = ASSIGN;
         t->code = code_assign2tc(
           w_guards.get_w_guard_expr(e_it->second),
-          e_it->second.get_guard().as_expr());
+          w_guards.get_w_guard_value(e_it->second));
 
         t->location = original_instruction.location;
         i_it = ++t;
@@ -929,7 +1024,7 @@ void add_race_assertions(
       // atomic regions. Restricted to regions that touched shared state to
       // avoid growing the interleaving space for purely thread-local atomics.
       // See https://github.com/esbmc/esbmc/issues/4423
-      if (races_only && atomic_region_touched_shared)
+      if (track_atomic_writes && atomic_region_touched_shared)
       {
         atomic_region_touched_shared = false;
 
@@ -978,6 +1073,7 @@ void add_race_assertions(contextt &context, goto_programt &goto_program)
     w_guards,
     shared_locals,
     /*body_is_atomic=*/false,
+    config.options.get_bool_option("data-races-check-only"),
     tmp_sym);
 
   w_guards.add_initialization(goto_program);
@@ -986,6 +1082,8 @@ void add_race_assertions(contextt &context, goto_programt &goto_program)
 
 void add_race_assertions(contextt &context, goto_functionst &goto_functions)
 {
+  const bool races_only =
+    config.options.get_bool_option("data-races-check-only");
   w_guardst w_guards(context);
   namespacet ns(context);
   symbol_generator tmp_sym("race_check::");
@@ -1010,13 +1108,16 @@ void add_race_assertions(contextt &context, goto_functionst &goto_functions)
     always_atomic.insert(f);
 
   Forall_goto_functions (f_it, goto_functions)
-    if (f_it->first != goto_functions.main_id())
+    if (
+      f_it->first != goto_functions.main_id() &&
+      !is_memory_function_fallback(f_it->first))
       add_race_assertions(
         context,
         f_it->second.body,
         w_guards,
         shared_locals,
-        always_atomic.count(f_it->first) > 0,
+        always_atomic.contains(f_it->first),
+        races_only || !is_sync_primitive(f_it->first),
         tmp_sym);
 
   // get "main"

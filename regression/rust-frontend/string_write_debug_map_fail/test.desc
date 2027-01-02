@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "m=\{1: 2\}"
+^VERIFICATION FAILED$

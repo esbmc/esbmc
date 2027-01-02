@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 20 function rust::main$
+^\s+assertion failed: table\[i\]\(x\) > 0 \|\| x == 1$
+^VERIFICATION FAILED$

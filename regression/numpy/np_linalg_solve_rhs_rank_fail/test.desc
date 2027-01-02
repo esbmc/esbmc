@@ -1,0 +1,4 @@
+CORE
+main.py
+--incremental-bmc
+^ERROR: TypeError: numpy\.linalg\.solve supports only 1D or 2D right-hand sides$

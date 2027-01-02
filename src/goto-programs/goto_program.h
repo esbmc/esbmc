@@ -4,8 +4,10 @@
 /*! \defgroup gr_goto_programs Goto programs */
 
 #include <cassert>
+#include <optional>
 #include <ostream>
 #include <set>
+#include <utility>
 #include <vector>
 #include <irep2/irep2_utils.h>
 #include <util/irep/location.h>
@@ -55,6 +57,11 @@ typedef enum
 
 std::ostream &operator<<(std::ostream &, goto_program_instruction_typet);
 
+/// Comment on the GOTO and SKIP that bracket a loop invariant operand's side
+/// effects, which run only when the operand is evaluated (#12290).
+inline constexpr const char *guarded_effects_marker =
+  "loop invariant guarded side effects";
+
 /*! \brief A generic container class for a control flow graph
            for one function, in the form of a goto-program
     \ingroup gr_goto_programs
@@ -65,7 +72,7 @@ public:
   /*! \brief copy constructor
       \param[in] src the goto program to copy from
   */
-  inline goto_programt(const goto_programt &src)
+  goto_programt(const goto_programt &src)
   {
     // CBMC didn't permit copy-construction, instead requiring calling
     // copy_from instead. While explicit is better than implicit though,
@@ -78,7 +85,7 @@ public:
   /*! \brief assignment operator
       \param[in] src the goto program to copy from
   */
-  inline goto_programt &operator=(const goto_programt &src)
+  goto_programt &operator=(const goto_programt &src)
   {
     // DO NOT COPY ME! I HAVE POINTERS IN ME!
     instructions.clear();
@@ -116,6 +123,7 @@ public:
     {
       std::list<expr2tc> invariants;
       std::list<expr2tc> assigns_targets; // for frame rule enforcement
+      expr2tc decreases;                  // the loop's variant, if any
     };
     std::unique_ptr<loop_contract_datat> loop_contract_data;
 
@@ -170,16 +178,41 @@ public:
     // reached.
     bool flipped_guard;
 
-    // Set on the nondet assignments the standalone --loop-invariant-check
-    // schema emits in place of a loop. Every claim symex reaches after one of
-    // them is checked against the invariant's over-approximation, so a
-    // violation there means the invariant is too weak to carry the claim, not
-    // that the program can reach the state (issue #7480). A boolean rather
-    // than a test on location.comment(): the combined --loop-invariant pass
-    // emits "loop invariant havoc (verification branch)", whose downstream
-    // claims are *not* abstracted, and that comment is user-visible text
-    // rather than an interface.
+    // Set on the nondet assignments a loop-invariant schema emits: the
+    // standalone --loop-invariant-check havoc in place of a loop, and the
+    // combined pass's verification-branch havoc. A claim violated on a path
+    // that runs one of them is checked against the invariant's
+    // over-approximation, so the violation means the invariant is too weak to
+    // carry the claim, not that the program can reach the state (issues #7480,
+    // #10641). A boolean rather than a test on location.comment(), which is
+    // user-visible text rather than an interface.
     bool loop_invariant_havoc;
+
+    // Set by goto_k_induction on the back edge of a loop whose havoc covers
+    // every state the loop reaches. The inductive step then assumes that
+    // loop exits at the unwinding bound, despite --partial-loops (#1320).
+    bool exits_at_bound;
+
+    // Set by goto_k_induction on a call or assignment whose pointers the
+    // inductive step need not resolve. Any other that symex cannot resolve may
+    // have lost its target to a havoc of the step.
+    bool may_stay_unresolved;
+
+    // Set by goto_k_induction on a claim it restates at a loop head for the
+    // inductive step, and on each copy: the node the claim first occupied,
+    // whose property both report as. Compared, never dereferenced.
+    const instructiont *restates = nullptr;
+
+    // The pass that placed a LOOP_INVARIANT marker, if one did. Such a marker
+    // sits immediately before its own loop head, so the extractor binds it
+    // only there (#7690).
+    enum class invariant_ownert : unsigned char
+    {
+      user,
+      synthesis,
+      cbmc_contract
+    };
+    invariant_ownert invariant_owner;
 
     // Set by convert_switch: decimal strings of all case constants whose
     // target is this GOTO, used by witness waypoint matching.  Contains more
@@ -187,13 +220,13 @@ public:
     std::vector<std::string> switch_case_ids;
 
     //! is this node a branch target?
-    inline bool is_target() const
+    bool is_target() const
     {
       return target_number != unsigned(-1);
     }
 
     //! clear the node
-    inline void clear(goto_program_instruction_typet _type)
+    void clear(goto_program_instruction_typet _type)
     {
       type = _type;
       targets.clear();
@@ -204,186 +237,193 @@ public:
       inductive_assertion = false;
       flipped_guard = false;
       loop_invariant_havoc = false;
+      exits_at_bound = false;
+      may_stay_unresolved = false;
+      restates = nullptr;
+      invariant_owner = invariant_ownert::user;
     }
 
-    inline void make_goto()
+    void make_goto()
     {
       clear(GOTO);
     }
 
-    inline void make_location(const locationt &l)
+    void make_location(const locationt &l)
     {
       clear(LOCATION);
       location = l;
     }
 
-    inline void make_return()
+    void make_return()
     {
       clear(RETURN);
     }
 
-    inline void make_function_call(const expr2tc &_code)
+    void make_function_call(const expr2tc &_code)
     {
       clear(FUNCTION_CALL);
       code = _code;
     }
 
-    inline void make_skip()
+    void make_skip()
     {
       clear(SKIP);
     }
 
-    inline void make_throw()
+    void make_throw()
     {
       clear(THROW);
     }
 
-    inline void make_catch()
+    void make_catch()
     {
       clear(CATCH);
     }
 
-    inline void make_assertion(const expr2tc &g)
+    void make_assertion(const expr2tc &g)
     {
       clear(ASSERT);
       guard = g;
     }
 
-    inline void make_assumption(const expr2tc &g)
+    void make_assumption(const expr2tc &g)
     {
       clear(ASSUME);
       guard = g;
     }
 
-    inline void make_assignment()
+    void make_assignment()
     {
       clear(ASSIGN);
     }
 
-    inline void make_other()
+    void make_other()
     {
       clear(OTHER);
     }
 
-    inline void make_decl()
+    void make_decl()
     {
       clear(DECL);
     }
 
-    inline void make_dead()
+    void make_dead()
     {
       clear(DEAD);
     }
 
-    inline void make_atomic_begin()
+    void make_atomic_begin()
     {
       clear(ATOMIC_BEGIN);
     }
 
-    inline void make_atomic_end()
+    void make_atomic_end()
     {
       clear(ATOMIC_END);
     }
 
-    inline void make_goto(targett _target)
+    void make_goto(targett _target)
     {
       make_goto();
       targets.push_back(_target);
     }
 
-    inline void make_goto(targett _target, const expr2tc &g)
+    void make_goto(targett _target, const expr2tc &g)
     {
       make_goto(_target);
       guard = g;
     }
 
-    inline bool is_goto() const
+    bool is_goto() const
     {
       return type == GOTO;
     }
 
-    inline bool is_return() const
+    bool is_return() const
     {
       return type == RETURN;
     }
 
-    inline bool is_assign() const
+    bool is_assign() const
     {
       return type == ASSIGN;
     }
 
-    inline bool is_function_call() const
+    bool is_function_call() const
     {
       return type == FUNCTION_CALL;
     }
 
-    inline bool is_throw() const
+    bool is_throw() const
     {
       return type == THROW;
     }
 
-    inline bool is_catch() const
+    bool is_catch() const
     {
       return type == CATCH;
     }
 
-    inline bool is_skip() const
+    bool is_skip() const
     {
       return type == SKIP;
     }
 
-    inline bool is_location() const
+    bool is_location() const
     {
       return type == LOCATION;
     }
 
-    inline bool is_other() const
+    bool is_other() const
     {
       return type == OTHER;
     }
 
-    inline bool is_decl() const
+    bool is_decl() const
     {
       return type == DECL;
     }
 
-    inline bool is_assume() const
+    bool is_assume() const
     {
       return type == ASSUME;
     }
 
-    inline bool is_assert() const
+    bool is_assert() const
     {
       return type == ASSERT;
     }
 
-    inline bool is_loop_invariant() const
+    bool is_loop_invariant() const
     {
       return type == LOOP_INVARIANT;
     }
 
-    inline bool is_atomic_begin() const
+    bool is_atomic_begin() const
     {
       return type == ATOMIC_BEGIN;
     }
 
-    inline bool is_atomic_end() const
+    bool is_atomic_end() const
     {
       return type == ATOMIC_END;
     }
 
-    inline bool is_end_function() const
+    bool is_end_function() const
     {
       return type == END_FUNCTION;
     }
 
-    inline instructiont()
+    instructiont()
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(NO_INSTRUCTION_TYPE),
         inductive_step_instruction(false),
         inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
+        exits_at_bound(false),
+        may_stay_unresolved(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -392,13 +432,16 @@ public:
       guard = gen_true_expr();
     }
 
-    inline instructiont(goto_program_instruction_typet _type)
+    instructiont(goto_program_instruction_typet _type)
       : location(static_cast<const locationt &>(get_nil_irep())),
         type(_type),
         inductive_step_instruction(false),
         inductive_assertion(false),
         flipped_guard(false),
         loop_invariant_havoc(false),
+        exits_at_bound(false),
+        may_stay_unresolved(false),
+        invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
         pragma_unroll_count(0),
@@ -426,10 +469,15 @@ public:
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        may_stay_unresolved(other.may_stay_unresolved),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(other.source_loop),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -458,10 +506,15 @@ public:
         inductive_assertion(other.inductive_assertion),
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
+        exits_at_bound(other.exits_at_bound),
+        may_stay_unresolved(other.may_stay_unresolved),
+        restates(other.restates),
+        invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(std::move(other.source_loop)),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -497,12 +550,17 @@ public:
       std::swap(inductive_assertion, instruction.inductive_assertion);
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
+      std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(may_stay_unresolved, instruction.may_stay_unresolved);
+      std::swap(restates, instruction.restates);
+      std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
       // Swap location_number too — same copy-assign-through-swap
       // reasoning as for labels.
       std::swap(instruction.location_number, location_number);
       std::swap(instruction.loop_number, loop_number);
       std::swap(instruction.pragma_unroll_count, pragma_unroll_count);
+      std::swap(instruction.source_loop, source_loop);
       std::swap(target_number, instruction.target_number);
       std::swap(scope_id, instruction.scope_id);
       std::swap(parent_scope_id, instruction.parent_scope_id);
@@ -530,6 +588,16 @@ public:
                                 : std::list<expr2tc>{};
     }
 
+    void set_loop_decreases(const expr2tc &variant)
+    {
+      assert(is_loop_invariant());
+      loop_contract_payload().decreases = variant;
+    }
+    expr2tc get_loop_decreases() const
+    {
+      return loop_contract_data ? loop_contract_data->decreases : expr2tc();
+    }
+
     //! A globally unique number to identify a program location.
     //! It's guaranteed to be ordered in program order within
     //! one goto_program.
@@ -540,6 +608,11 @@ public:
 
     //! Pragma-specified unroll count (0 = not specified, UINT_MAX = unlimited)
     unsigned pragma_unroll_count;
+
+    //! The function and index that CBMC names this back edge's loop by, set
+    //! when a CBMC goto-binary is read. Later passes may remove other loops of
+    //! the function or inline it, so neither can be recomputed (#14392).
+    std::optional<std::pair<irep_idt, unsigned>> source_loop;
 
     //! A number to identify branch targets.
     //! This is -1 if it's not a target.
@@ -628,27 +701,27 @@ public:
 
   //! Insertion before the given target
   //! \return newly inserted location
-  inline targett insert(targett target)
+  targett insert(targett target)
   {
     return instructions.insert(target, instructiont());
   }
 
   //! Appends the given program, which is destroyed
-  inline void destructive_append(goto_programt &p)
+  void destructive_append(goto_programt &p)
   {
     instructions.splice(instructions.end(), p.instructions);
   }
 
   //! Inserts the given program at the given location.
   //! The program is destroyed.
-  inline void destructive_insert(targett target, goto_programt &p)
+  void destructive_insert(targett target, goto_programt &p)
   {
     instructions.splice(target, p.instructions);
   }
 
   //! Adds an instruction at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction()
+  targett add_instruction()
   {
     instructions.emplace_back();
     targett tmp = instructions.end();
@@ -657,7 +730,7 @@ public:
 
   //! Adds a copy of the given instruction at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction(instructiont &instruction)
+  targett add_instruction(instructiont &instruction)
   {
     instructions.emplace_back(instruction);
     targett tmp = instructions.end();
@@ -666,7 +739,7 @@ public:
 
   //! Adds an instruction of given type at the end.
   //! \return The newly added instruction.
-  inline targett add_instruction(goto_program_instruction_typet type)
+  targett add_instruction(goto_program_instruction_typet type)
   {
     instructions.emplace_back(type);
     targett tmp = instructions.end();
@@ -712,7 +785,7 @@ public:
   }
 
   //! Compute location numbers
-  inline void compute_location_numbers()
+  void compute_location_numbers()
   {
     unsigned nr = 0;
     compute_location_numbers(nr);
@@ -725,7 +798,7 @@ public:
   void update();
 
   //! Is the program empty?
-  inline bool empty() const
+  bool empty() const
   {
     return instructions.empty();
   }
@@ -737,13 +810,13 @@ public:
   virtual ~goto_programt() = default;
 
   //! Swap the goto program
-  inline void swap(goto_programt &program)
+  void swap(goto_programt &program)
   {
     program.instructions.swap(instructions);
   }
 
   //! Clear the goto program
-  inline void clear()
+  void clear()
   {
     instructions.clear();
   }
@@ -757,8 +830,8 @@ public:
 };
 
 bool operator<(
-  const goto_programt::const_targett i1,
-  const goto_programt::const_targett i2);
+  goto_programt::const_targett i1,
+  goto_programt::const_targett i2);
 
 /// Whether \p it is the last case test of a switch, so failing it takes the
 /// default. convert_switch emits the tests back to back, separated only by

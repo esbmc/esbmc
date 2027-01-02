@@ -1,0 +1,9 @@
+regression/esbmc/github_13759_bindtextdomain
+regression/esbmc/github_13759_bindtextdomain_fail
+regression/esbmc/github_13759_setlocale
+regression/esbmc/github_13759_setlocale_fail
+regression/esbmc/github_13759_setlocale_query_fail
+regression/esbmc/github_13759_textdomain
+regression/esbmc/github_13759_textdomain_fail
+regression/esbmc/github_13759_textdomain_heap_fail
+regression/esbmc/github_13759_textdomain_race

@@ -1,0 +1,11 @@
+CORE
+main.py
+--ir-ieee --z3 --multi-property
+^VERIFICATION FAILED$
+^  FAILED .* line +4  assertion 
+^  FAILED .* line +5  assertion 
+^  FAILED .* line +6  assertion 
+^  FAILED .* line +7  assertion 
+^  FAILED .* line +10  assertion 
+^  FAILED .* line +11  assertion 
+^  FAILED .* line +13  assertion 

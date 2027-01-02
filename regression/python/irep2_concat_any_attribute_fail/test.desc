@@ -1,0 +1,5 @@
+CORE
+main.py
+--unwind 6
+FAILED .*___ESBMC_list_size\$[0-9]+ == 2
+^VERIFICATION FAILED$

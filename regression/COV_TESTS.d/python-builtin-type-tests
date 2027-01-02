@@ -1,0 +1,8 @@
+regression/numpy/irep2_minmax_mixed_width_fail
+regression/numpy/irep2_minmax_mixed_width_success
+regression/python/irep2_any_number_truthiness
+regression/python/irep2_any_number_truthiness_fail
+regression/python/irep2_minmax_bool_args
+regression/python/irep2_minmax_bool_args_fail
+regression/python/irep2_minmax_fixedbv
+regression/python/irep2_minmax_fixedbv_fail

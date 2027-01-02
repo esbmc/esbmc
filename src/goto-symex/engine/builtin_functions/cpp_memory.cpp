@@ -5,6 +5,7 @@
 #include <util/expr/base_type.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/type_byte_size.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
@@ -15,7 +16,10 @@ void goto_symext::symex_cpp_new(
   const sideeffect2t &code,
   const guard2tc &guard)
 {
+  // The object's type outlives the variables its size is written in.
   expr2tc size = code.size;
+  cur_state->rename(size);
+  do_simplify(size);
 
   bool do_array = (code.kind == sideeffect2t::allockind::cpp_new_arr);
 
@@ -38,17 +42,28 @@ void goto_symext::symex_cpp_new(
   type2tc renamedtype2 = ptr_ref.subtype;
   base_type(renamedtype2, ns);
 
-  type2tc newtype = do_array
-                      ? type2tc(array_type2tc(renamedtype2, code.size, false))
-                      : renamedtype2;
+  type2tc newtype =
+    do_array ? type2tc(array_type2tc(renamedtype2, size, false)) : renamedtype2;
 
   {
     typet t = migrate_type_back(newtype);
     t.dynamic(true);
+    // Before C++17, new ignores an extended alignment (P0035R4). A goto binary
+    // does not record the standard.
+    const cxx_stdt std_version = config.language.cpp_std;
+    if (
+      std_version != cxx_stdt::unknown && std_version < cxx_stdt::cpp17 &&
+      alignment(t, ns) > config.ansi_c.max_alignment())
+      t.set(
+        "alignment",
+        constant_exprt(config.ansi_c.max_alignment(), size_type()));
+    // [basic.stc.dynamic.allocation]
+    raise_to_allocated_alignment(t, newtype, ns);
     symbol.set_type(std::move(t));
   }
 
   new_context.add(symbol);
+  declare_dynamic_object(symbol.id);
   // References rebuilt from the context carry its type, as in symex_mem.
   newtype = migrate_symbol_type(symbol);
 
@@ -92,7 +107,7 @@ void goto_symext::symex_cpp_delete(const expr2tc &expr)
 
   // we need to check the memory deallocation operator:
   // new and delete, new[] and delete[]
-  if (internal_deref_items.size())
+  if (!internal_deref_items.empty())
   {
     bool is_arr = is_array_type(internal_deref_items.front().object->type);
     bool is_del_arr = is_code_cpp_del_array2t(expr);

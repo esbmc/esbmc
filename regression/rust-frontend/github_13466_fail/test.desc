@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 2 function rust::main
+  assertion failed: .*rfind.*
+^VERIFICATION FAILED$

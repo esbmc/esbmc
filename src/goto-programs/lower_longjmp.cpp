@@ -20,6 +20,29 @@ bool is_setjmp(const goto_programt::instructiont &insn)
          calls(insn, "c:@F@sigsetjmp") || calls(insn, "c:@F@__sigsetjmp");
 }
 
+/// On a declaration, the number of its block.
+const char block_attr[] = "#block";
+/// On a setjmp call, the numbers of the blocks around it.
+const char around_attr[] = "#blocks_around";
+
+/// The declarations in blocks a jump back to \p site leaves, which ends the
+/// lifetime of their objects (C17 6.2.4p6).
+std::vector<expr2tc>
+locals_left(const goto_programt &body, const goto_programt::instructiont &site)
+{
+  const irept &around = site.location.find(around_attr);
+  std::vector<expr2tc> left;
+  for (const auto &insn : body.instructions)
+  {
+    if (!insn.is_decl())
+      continue;
+    const irep_idt &block = insn.location.get(block_attr);
+    if (!block.empty() && !around.get_bool(block))
+      left.push_back(insn.code);
+  }
+  return left;
+}
+
 bool mentions_longjmp(const expr2tc &e)
 {
   if (is_nil_expr(e))
@@ -39,8 +62,8 @@ bool mentions_longjmp(const expr2tc &e)
 // A call through a pointer counts too, so any reference to longjmp does.
 bool program_uses_longjmp(const goto_functionst &goto_functions)
 {
-  // The library's longjmp wrappers are linked whenever <setjmp.h> is
-  // included, so their references do not count.
+  // The library's wrappers mention longjmp themselves, so their references do
+  // not count.
   for (const auto &[id, f] : goto_functions.function_map)
     if (id != "c:@F@_longjmp" && id != "c:@F@siglongjmp")
       for (const auto &insn : f.body.instructions)
@@ -49,10 +72,40 @@ bool program_uses_longjmp(const goto_functionst &goto_functions)
   return false;
 }
 
+bool is_main(const irep_idt &id)
+{
+  return id == "c:@F@main" || has_prefix(id, "c:@F@main#");
+}
+
+bool mentions_main(const expr2tc &e)
+{
+  if (is_nil_expr(e))
+    return false;
+  if (is_symbol2t(e) && is_main(to_symbol2t(e).thename))
+    return true;
+  bool found = false;
+  e->foreach_operand(
+    [&](const expr2tc &op) { found = found || mentions_main(op); });
+  return found;
+}
+
+/// Whether anything but __ESBMC_main can call main (C allows it, C++ does
+/// not), so a frame of main may end while an outer one still has a setjmp.
+bool main_reentrant(const goto_functionst &goto_functions)
+{
+  for (const auto &[id, f] : goto_functions.function_map)
+    if (id != goto_functions.main_id())
+      for (const auto &insn : f.body.instructions)
+        if (mentions_main(insn.code) || mentions_main(insn.guard))
+          return true;
+  return false;
+}
+
 class longjmp_loweringt
 {
 public:
-  explicit longjmp_loweringt(contextt &context) : context(context)
+  longjmp_loweringt(contextt &context, bool check_main)
+    : context(context), check_main(check_main)
   {
   }
 
@@ -66,7 +119,8 @@ public:
 
   void lower(const irep_idt &fn, goto_programt &body)
   {
-    std::vector<goto_programt::targett> sites, others;
+    std::vector<goto_programt::targett> sites;
+    std::vector<goto_programt::targett> others;
     for (auto it = body.instructions.begin(); it != body.instructions.end();
          ++it)
       if (it->is_function_call())
@@ -77,30 +131,51 @@ public:
 
     auto end = std::prev(body.instructions.end());
     auto epilogue = insert(body, end, end);
-    epilogue->make_skip();
+    if (check_main && is_main(fn))
+      make_unmatched_check(*epilogue);
+    else
+      epilogue->make_skip();
 
     auto dispatch =
       sites.empty() ? epilogue : build_dispatch(fn, body, sites, epilogue);
 
+    // Checked at each call: the thread ends inside the trampoline before a
+    // jump to its epilogue would be merged there.
+    const bool thread_entry = fn == "c:@F@pthread_trampoline";
     for (auto call : others)
     {
       auto check = insert(body, std::next(call), call);
-      check->make_goto(dispatch, pending);
-      check->location.property("skipped");
+      if (thread_entry)
+        make_unmatched_check(*check);
+      else
+      {
+        check->make_goto(dispatch, pending);
+        check->location.property("skipped");
+      }
     }
   }
 
 private:
   contextt &context;
+  const bool check_main;
   expr2tc pending, value, token, count;
   unsigned slots = 0;
+
+  /// A jump still pending when a thread's outermost function ends found no
+  /// active setjmp to resume at (C11 7.13.2.1p2).
+  void make_unmatched_check(goto_programt::instructiont &insn) const
+  {
+    insn.make_assertion(not2tc(pending));
+    insn.location.property("longjmp");
+    insn.location.comment("longjmp to a jmp_buf whose setjmp is not active");
+  }
 
   bool global(expr2tc &e, const char *id)
   {
     const symbolt *s = context.find_symbol(id);
     if (!s)
       return false;
-    e = symbol2tc(migrate_type(s->get_type()), s->id);
+    e = symbol2tc(migrate_symbol_type(*s), s->id);
     return true;
   }
 
@@ -121,7 +196,7 @@ private:
     s.id = id2string(fn) + "::$setjmp_token$" + std::to_string(slots++);
     s.name = s.id;
     s.location = at->location;
-    s.set_type(migrate_type_back(count->type));
+    s.set_type(count->type);
     s.lvalue = true;
     symbolt *added;
     context.move(s, added);
@@ -158,7 +233,12 @@ private:
 
       auto match = insert(body, done, site);
       auto land = insert(body, epilogue, site);
-      match->make_goto(land, equality2tc(token, slot));
+      // A never-set static jmp_buf holds token 0, which must not match a slot
+      // this frame zeroed.
+      match->make_goto(
+        land,
+        and2tc(
+          notequal2tc(slot, gen_zero(slot->type)), equality2tc(token, slot)));
       const expr2tc &ret = to_code_function_call2t(site->code).ret;
       if (!is_nil_expr(ret))
       {
@@ -168,6 +248,14 @@ private:
       }
       land->make_assignment();
       land->code = code_assign2tc(pending, gen_false_expr());
+      for (const expr2tc &decl : locals_left(body, *site))
+      {
+        auto dead = insert(body, epilogue, site);
+        dead->make_dead();
+        dead->code = code_dead2tc(decl->type, to_code_decl2t(decl).value);
+        // The jump may leave several iterations of a loop.
+        dead->location.set("#unscoped", true);
+      }
       insert(body, epilogue, site)->make_goto(resume);
     }
     return check;
@@ -175,11 +263,31 @@ private:
 };
 } // namespace
 
+void mark_longjmp_block(
+  const contextt &context,
+  goto_programt &body,
+  size_t before,
+  unsigned block)
+{
+  if (
+    !context.find_symbol("c:@F@longjmp") &&
+    !context.find_symbol("c:@F@_longjmp") &&
+    !context.find_symbol("c:@F@siglongjmp"))
+    return;
+  for (auto it = std::next(body.instructions.begin(), before);
+       it != body.instructions.end();
+       ++it)
+    if (is_setjmp(*it))
+      it->location.add(around_attr).set(std::to_string(block), true);
+    else if (it->is_decl() && it->location.get(block_attr).empty())
+      it->location.set(block_attr, std::to_string(block));
+}
+
 void lower_longjmp(goto_functionst &goto_functions, contextt &context)
 {
   if (!program_uses_longjmp(goto_functions))
     return;
-  longjmp_loweringt lowering(context);
+  longjmp_loweringt lowering(context, !main_reentrant(goto_functions));
   if (!lowering.find_globals())
     return;
   for (auto &[id, f] : goto_functions.function_map)

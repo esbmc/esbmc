@@ -1,0 +1,5 @@
+CORE
+main.rs
+--rust-edition 2000
+^error: argument for `--edition` must be one of: .*2015\|2018\|2021\|2024
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

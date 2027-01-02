@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --program-only
+^/\* \d+ \*/ Thread 0 file .*main\.c line 7 .*\nLOCK c:@m$
+^/\* \d+ \*/ Thread 0 file .*main\.c line 7 .*\nBUSY c:@m$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

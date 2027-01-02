@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+assertion failed: r == x \* 2

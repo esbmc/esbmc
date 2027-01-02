@@ -1,0 +1,2 @@
+regression/esbmc-unix/partial_order_heap_size_halt
+regression/esbmc-unix/partial_order_heap_size_halt_fail

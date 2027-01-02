@@ -23,9 +23,8 @@
 // literal-indexed ensures conjuncts genuinely constrain the caller (see
 // the _fail sibling). A quantified old(ptr)[j] referenced directly inside
 // ensures's own forall -- the only way to make the region-snapshot
-// mechanism itself load-bearing under replace-mode -- hits a different,
-// deeper issue and remains open; see
-// github_4219_old_in_forall_array_param_replace_mode_ensures_knownbug.
+// mechanism itself load-bearing under replace-mode -- is covered by
+// github_4219_old_in_forall_array_param_replace_mode_ensures.
 #define N 5
 
 void bump(int r[N], int c)

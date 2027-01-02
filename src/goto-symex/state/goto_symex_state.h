@@ -13,7 +13,9 @@
 #include <pointer-analysis/value_set.h>
 #include <set>
 #include <stack>
+#include <unordered_map>
 #include <string>
+#include <utility>
 #include <irep2/irep2_guard.h>
 #include <util/base/i2string.h>
 #include <irep2/irep2.h>
@@ -21,15 +23,15 @@
 #include <vector>
 #include <goto-symex/waypoint.h>
 
+class split_structst;
+
 class execution_statet; // forward decl
 
 /**
- *  Class for storing a particular threads state.
- *  This means storing information about its program counter, its call stack,
- *  the locality of all the variables in that stack, its execution guard, the
- *  number of jumps and states that are hanging around... the everything,
- *  really. Notably, we're storing all that stuff here, we're not mainpulating
- *  it. Instead, that all occurs in the goto_symext class.
+ *  State of a particular thread: its program counter, call stack, the variables
+ *  live in that stack, its execution guard, and the states waiting to be
+ *  merged. It mostly stores this data; goto_symext is what executes the program
+ *  on it.
  */
 
 class goto_symex_statet
@@ -39,26 +41,22 @@ public:
   class framet;       // forward dec
 
   /**
-   *  Default constructor.
-   *  Sets up blank contents for the call stack, a dummy guard, no data of
-   *  interest. Takes references to pieces of global state, the l2 renaming
-   *  and value set / pointer tracking situations.
+   *  Creates a state with an empty call stack and a true guard.
    *  @param l2 Global L2 state reference.
    *  @param vs Global value set reference.
    *  @param no_propagation Value of --no-propagation, from the live optionst.
+   *  @param split The objects --field-sensitive-ssa splits.
    */
   goto_symex_statet(
     renaming::level2t &l2,
     value_sett &vs,
     const namespacet &_ns,
-    bool no_propagation);
+    bool no_propagation,
+    split_structst &split);
 
   /**
-   *  Copy constructor.
-   *  Performs your normal copy constructor activity; however requires a new
-   *  l2 state, because in the majority of circumstances where copy
-   *  constructors are needed, it's because a higher up object is getting cloned
-   *  and we need to change global state references.
+   *  Copies a state so that it refers to a different L2 state and value set,
+   *  as needed when the object that owns them is cloned.
    *  @param state State to copy from
    *  @param l2 New L2 state to refer to.
    *  @param vs New value set to refer to.
@@ -86,13 +84,13 @@ public:
   /**
    *  Snapshot of the symbolic data needed to merge a deferred path.
    *
-   *  merge_statet is intentionally smaller than goto_symex_statet. It is used
-   *  for GOTO/function-return/function-pointer paths that will be joined at a
-   *  later instruction, so it only keeps the data the merge operation reads:
-   *  the SSA renaming state, value set, guard, instruction depth, thread id,
-   *  and current frame's L1 renaming and local-variable set.
+   *  Used for GOTO/function-return/function-pointer paths that will be joined
+   *  at a later instruction. It keeps only what the merge reads: the SSA
+   *  renaming state, value set, guard, instruction depth, thread id, interval
+   *  domain, and the current frame's L1 renaming, local-variable set and stack
+   *  size.
    *
-   *  It deliberately does not carry the full thread execution state, such as
+   *  It deliberately omits the rest of the thread execution state, such as
    *  the program counter, source location, call stack, loop counters, exception
    *  state, or global guard.
    */
@@ -143,58 +141,51 @@ public:
       abort();
     }
 
-  public:
     ~merge_statet() = default;
 
   protected:
   };
 
   /**
-   *  Stack frame tracking class.
-   *  Records all information relevant to a particular stack frame created by
-   *  the invocation of a function call. Has a renaming context and level 1
-   *  "activation record" ID number to stop recursive calls aliasing. Also
-   *  contains function-return data, and the set of states that need to be
-   *  merged as the result of jumps in the past. Primarily a data container.
+   *  Stack frame of one function call.
+   *  Has a level 1 renaming context, whose "activation record" ID number stops
+   *  recursive calls aliasing, the function-return data, and the states still
+   *  to be merged as the result of past jumps. Primarily a data container.
    */
   class framet
   {
   public:
     /** Name of function called to make this stack frame. */
     irep_idt function_identifier;
-    /** Map of symbolic snapshots to merge in the future. Each entry records
-     *  the merge-relevant state for a path that reaches a particular
-     *  instruction and must be joined by phi_function. */
+    /** Snapshots of the paths still to be merged by phi_function, by the
+     *  instruction at which they merge. */
     merge_state_mapt merge_state_map;
     /** Renaming context for L1 names */
     renaming::level1t level1;
-    /** Record of source of function call. Used when returning from the function
-     *  to the caller. */
+    /** Location of the call. Used when returning from the function to the
+     *  caller. */
     symex_targett::sourcet calling_location;
+    /** Number of unwinds performed so far of each loop, by loop number. Kept
+     *  per call, so that a recursive call does not change its caller's. */
+    std::map<unsigned, BigInt> unwinds;
 
-    /** End of function instruction location. Jumped to after an in-body return
-     * instruction. */
+    /** End of the function, which an in-body return jumps to. */
     goto_programt::const_targett end_of_function;
-    /** Expression to assign return values to. The lvalue that the calller
-     *  assigns the result of this function call to at a higher level. */
+    /** The lvalue in the caller that the return value is assigned to. */
     expr2tc return_value;
 
-    /** List of function pointer targets. During the invocation of a function
-     *  pointer call, this contains a list of targets that the function pointer
-     *  can point at, and that need to have calls set up to and executed. This
-     *  member contains an iterator to the first goto instruction in the target
-     *  and the target symbol name. */
+    /** During a call through a function pointer, the targets it may still have
+     *  to call, each as its first instruction and its symbol. */
     std::list<std::pair<goto_programt::const_targett, expr2tc>>
       cur_function_ptr_targets;
-    /** Instruction where function pointer calls should seem to originate
+    /** Instruction the calls through a function pointer appear to originate
      *  from. */
     goto_programt::const_targett function_ptr_call_loc;
-    /** Function pointer call merge point. Instruction where the resulting
-     *  states from particular funtion calls originating from a function pointer
-     *  dereference should be merged into main state. */
+    /** Instruction where the states resulting from each target of a function
+     *  pointer call are merged. */
     goto_programt::const_targett function_ptr_combine_target;
-    /** Original function pointer call code. Contains arguments to setup
-     *  resulting function invocations with. */
+    /** Original function pointer call code, with the arguments for each
+     *  target's call. */
     expr2tc orig_func_ptr_call;
 
     /**
@@ -204,25 +195,23 @@ public:
     void grow_stack_frame(const expr2tc &expr);
 
     /**
-     * Decrease the stack frame size when the variables go out of scope
-     * @param expr Expression to considered in the stack frame.
+     * Subtract a variable's storage from the frame's running total when it goes
+     * out of scope.
+     * @param expr Expr whose type gives the storage to account for.
      */
     void decrease_stack_frame_size(const expr2tc &expr);
 
-    /** Set of variables names that have been declared. Used to detect when we
-     *  are in some kind of block that is entered then exited repeatedly -
-     *  whenever that happens, a new l1 name is required unless symex_decl
-     *  can reuse the dead one. This caches the already seen names in a
-     *  function for making that decision. */
+    /** Variables that have been declared in this function call. If a block is
+     *  entered repeatedly, a re-declared variable requires a new l1 name,
+     *  unless symex_decl can reuse the dead one. */
     variable_name_sett declaration_history;
-    /** Set of local variable l1 names. */
+    /** The live local variables, by l1 name. */
     variable_name_sett local_variables;
     /** Pointers returned by alloca in this frame; their objects die when the
      *  frame returns, not at the end of the enclosing block (alloca(3)). */
     std::vector<expr2tc> alloca_objects;
 
-    /** Record the first va_args index used in this function call, if any,
-     *  otherwise UINT_MAX
+    /** The first va_args index used in this function call, or UINT_MAX if none.
      */
     unsigned int va_index;
 
@@ -233,20 +222,32 @@ public:
      *  further consumption, so recovery must decline). */
     unsigned int va_cursor;
 
+    /** One past this activation's last va_arg index; later activations of
+     *  the same function materialise theirs after it. */
+    unsigned int va_limit;
+
     /** Record the entry guard of the function */
     guard2tc entry_guard;
 
     /** Record if the function body is hidden */
     bool hidden;
 
-    /** The stack size of the frame. */
+    /** A --partial-order halt or a loop cut at the unwind bound in this
+     *  activation, or in one it called, narrowed the guard, which records no
+     *  assumption step; returning must keep the narrowed guard rather than
+     *  restore entry_guard. */
+    bool halted;
+
+    /** Running total of the frame's storage, in bits. */
     BigInt stack_frame_total;
 
     framet(unsigned int thread_id, const namespacet *ns = nullptr)
       : return_value(expr2tc()),
         va_index(UINT_MAX),
         va_cursor(UINT_MAX),
+        va_limit(UINT_MAX),
         hidden(false),
+        halted(false),
         stack_frame_total(0)
     {
       level1.thread_id = thread_id;
@@ -286,19 +287,14 @@ public:
     current_name(merge_state.level2, symirep);
   }
 
-  /**
-   *  Fetch topmost stack frame.
-   *  I.E., give us the stack frame of the function call currently being
-   *  interpreted.
-   *  @return Currently executing stack frame.
-   */
-  inline framet &top()
+  /** Fetch the topmost stack frame: that of the function being interpreted. */
+  framet &top()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
   }
 
-  inline const framet &top() const
+  const framet &top() const
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to read");
     return call_stack.back();
@@ -313,20 +309,18 @@ public:
   BigInt total_stack_size() const;
 
   /**
-   *  Push a new fresh stack frame on the stack.
+   *  Push a new stack frame on the stack.
    *  @param thread_id Thread identifier of current state.
    *  @return New stack frame.
    */
-  inline framet &new_frame(unsigned int thread_id)
+  framet &new_frame(unsigned int thread_id)
   {
     call_stack.emplace_back(thread_id, &ns);
     return call_stack.back();
   }
 
-  /**
-   *  Clear topmost stackframe from the stack.
-   */
-  inline void pop_frame()
+  /** Remove the topmost stack frame, which must have no unmerged paths. */
+  void pop_frame()
   {
     SYMEX_INVARIANT(!call_stack.empty(), "no activation record to pop");
     // I6: a dropped merge snapshot silently discards the paths it holds.
@@ -336,10 +330,8 @@ public:
     call_stack.pop_back();
   }
 
-  /**
-   *  Return stack frame of previous function call.
-   */
-  inline const framet &previous_frame()
+  /** Return the stack frame of the current function's caller. */
+  const framet &previous_frame()
   {
     // Indexed rather than `*(--(--end()))`, which at size 1 forms a pointer
     // before the start of the vector ([expr.add]/4).
@@ -351,9 +343,7 @@ public:
   // Methods
 
   /**
-   *  Initialize state with a function call.
-   *  Sets up a function call on the stack of the goto program passed in,
-   *  between the two iterators passed in.
+   *  Set up the thread's first stack frame and its program counter.
    *  @param start GOTO instruction to start at.
    *  @param end GOTO instruction to end function at.
    *  @param prog Goto program we're operating over.
@@ -372,13 +362,13 @@ public:
   void rename(expr2tc &expr);
 
   void rename_type(expr2tc &expr);
+  /** rename_type for \p expr itself, not its operands. */
+  void rename_own_type(expr2tc &expr);
   void rename_array_sizes(type2tc &type);
 
   /**
-   *  Perform renaming of contents of an address_of operation.
-   *  This requires different behavior, because what we really want is a
-   *  pointer to a global variable or l1 variable on the stack, or a heap
-   *  object. So, don't perform second level of renaming in this function.
+   *  Rename the operand of an address_of. Its symbols are renamed only to level
+   *  1, as the address is of the variable's storage, not of its value.
    *  @param expr Expression to rename contents of.
    */
   void rename_address(expr2tc &expr);
@@ -395,13 +385,19 @@ public:
   void rename_quantified(expr2tc &expr, const std::set<irep_idt> &bound);
 
   /**
-   *  Make an L2 and value set assignment.
-   *  Records an assignment with L2 renaming context and the value set pointer
-   *  tracking state.
+   *  Record an assignment in the L2 renaming state and the value set.
    *  @param lhs Symbol being assigned to.
    *  @param rhs Value being assigned to symbol.
+   *  @param update_value_set False leaves the value set as it is, for a
+   *         caller that supplies @p lhs's entries itself.
+   *  @param propagate False makes later reads name @p lhs rather than fold
+   *         @p rhs into them.
    */
-  void assignment(expr2tc &lhs, const expr2tc &rhs);
+  void assignment(
+    expr2tc &lhs,
+    const expr2tc &rhs,
+    bool update_value_set = true,
+    bool propagate = true);
 
   /** @p rhs with the earlier writes under its top-level array `with`
    *  replaced by @p l1_lhs, when they all write that same object. */
@@ -416,14 +412,19 @@ public:
    *  @return True if constant propagation should be enabled.
    */
   bool constant_propagation(const expr2tc &expr) const;
+  bool propagation_enabled() const
+  {
+    return !no_propagation;
+  }
 
   /**
    *  Re-offer the `with` updates of @p rhs that constant_propagation refuses
-   *  as reads of @p l2_lhs, the name the assignment has just defined, so a
-   *  symbolic member write no longer drops the sibling members with it
-   *  (#7597).
+   *  as reads of @p l2_lhs, the name the assignment has just defined or a
+   *  read out of it, so a symbolic member write no longer drops the sibling
+   *  members with it (#7597).
    *  @return The propagatable rebuild, or nil when nothing was pinned or the
-   *          rebuild is still refused.
+   *          rebuild is still refused. A merge whose arms agree everywhere
+   *          needs no pin and gives their value.
    */
   expr2tc pin_symbolic_updates(const expr2tc &rhs, const expr2tc &l2_lhs) const;
 
@@ -436,18 +437,14 @@ public:
   bool constant_propagation_reference(const expr2tc &expr) const;
 
   /**
-   *  Fetch an original l0 identifer.
-   *  Revokes both levels of renaming on an identifer, leaves us with the
-   *  original c-level identifier for a symbol. This method applies this to
-   *  all contents of an expression.
+   *  Undo both levels of renaming on every symbol in an expression, leaving the
+   *  original (l0) identifiers.
    *  @param expr The expression to un-rename in place.
    */
   void get_original_name(expr2tc &expr) const;
 
   /**
-   *  Print stack trace of state to an output stream.
-   *  Takes all the current function calls and produces an indented stack
-   *  trace, written to the given stream.
+   *  Print an indented stack trace of the current function calls.
    *  @param indent Number of spaces to indent contents by.
    *  @param os Output stream to write to.
    */
@@ -461,14 +458,25 @@ public:
   std::vector<stack_framet> gen_stack_trace() const;
 
   /**
-   *  Fixup types after renaming: we might rename a symbol that we
-   *  believe to be a uint32_t ptr, to be what it points at, the address
-   *  of a byte array. The renaming process changes the ptr type of the
-   *  expression, making all subsequent pointer arithmetic croak.
-   *
-   *  This used to be just for pointers, but is now for everything in general,
-   *  because a variety of code (01_cbmc_Pointer7 for example) is renaming
-   *  symbols to differently sized constants, which leads to Problems.
+   *  Name the execution of the instruction this thread is about to run, for
+   *  the vacuity probe (#11330): by the spawn that started the thread, and
+   *  each frame's call site and unwinding counters. Two executions never share
+   *  a name; one execution may get two in different interleavings, which can
+   *  only keep a vacuity warning. Thread numbers would not do, as spawn order
+   *  varies.
+   */
+  std::string instance_key() const;
+
+  /** Number of unwinds of loop @p loop so far in the innermost active call
+   *  that is inside it, 0 if there is none. */
+  BigInt loop_unwinds(unsigned loop) const;
+
+  /**
+   *  Cast a renamed expression back to its original type where renaming changed
+   *  it incompatibly. For example, a uint32_t pointer may be renamed to the
+   *  address of a byte array it points at, which would break pointer arithmetic
+   *  on it, and a symbol to a constant of a different width (as in
+   *  01_cbmc_Pointer7).
    *  @param expr The expression that's just been renamed
    *  @param orig_type The original type of the expression, before renaming.
    */
@@ -484,65 +492,70 @@ public:
 
   /** Current state guard of this thread. */
   guard2tc guard;
+  /** Whether an ASSUME instruction made the guard false; read only while it
+   *  is false. */
+  bool guard_assumed_false = false;
+  /** A condition an ASSUME made, with the guard it was made under. It holds
+   *  wherever that guard is a prefix of the path guard. */
+  struct assumed_conditiont
+  {
+    guard_seq guard;
+    expr2tc condition;
+  };
+  std::vector<assumed_conditiont> assumed_conditions;
   /** Guard of global context. */
   guard2tc global_guard;
   /** Current program location of this thread. */
   symex_targett::sourcet source;
-  /** Counter for how many times a particular variable has been declared:
-   *  becomes the l1 renaming number in renamed variables. Used to be a counter
-   *  for each function invocation, but the existence of decl insns makes l1
-   *  re-naming out of step with function invocations. */
+  /** How many times each variable has been declared, which becomes the l1
+   *  number in its renamed name. This differs from the number of function
+   *  invocations, as a DECL instruction can run repeatedly within one. */
   std::map<irep_idt, unsigned> variable_instance_nums;
-  /** Record of how many loop unwinds we've performed. For each target in the
-   *  program that contains a loop, record how many times we've unwound round
-   *  it. */
-  typedef std::unordered_map<unsigned, BigInt> loop_iterationst;
-  loop_iterationst loop_iterations;
-  /** Record of how many times we've unwound function recursion. */
+  /** The spawning thread's instance_key() at the spawn; empty for main. */
+  irep_idt spawn_site;
+  /** Current recursion depth of each function. */
   std::map<irep_idt, BigInt> function_unwind;
 
-  /** Flag saying whether to maintain pointer value set tracking. */
+  /** Whether to maintain pointer value set tracking. */
   bool use_value_set;
-  /** Flag saying constant propagation was disabled with --no-propagation.
-   *  Cached because constant_propagation() runs on every assignment and
-   *  get_bool_option does a string-keyed map lookup. */
+  /** Whether --no-propagation disabled constant propagation. Cached because
+   *  constant_propagation() runs on every assignment and get_bool_option does a
+   *  string-keyed map lookup. */
   bool no_propagation = false;
+  /** The objects --field-sensitive-ssa splits. */
+  split_structst *split_structs;
   /** Reference to global l2 state. */
   renaming::level2t &level2;
   /** Reference to global pointer tracking state. */
   value_sett &value_set;
 
-  /** Stack of framet's recording current function call stack */
+  /** Frames of the current function calls, innermost last. */
   call_stackt call_stack;
 
   /** Namespace to work with. */
   const namespacet &ns;
 
-  /** Map of what pointer values have been realloc'd, and what their new
-   *  realloc number is. No need for special consideration when merging states
-   *  at phi nodes: the renumbering update itself is guarded at the SMT layer.*/
+  /** For each realloc'd pointer value, its realloc number, which rename_address
+   *  puts in the renamed address. Merging states at phi nodes needs no special
+   *  handling: the renumbering is guarded at the SMT layer. Currently nothing
+   *  adds entries. */
   std::map<expr2tc, unsigned> realloc_map;
 
   // --- Violation-witness replay state ---
 
   /// witness_segs[seg]: all actionable waypoints per segment
   std::vector<std::vector<waypoint>> witness_segs;
-  size_t cur_seg;
-  /// The target line once a claim on it is kept, empty otherwise, and the
-  /// call depth of the frame that kept it. Every claim on that line stays live
-  /// until that frame leaves the line, takes a back edge or returns;
-  /// symex_step then moves past the target, so a later visit (loop iteration,
-  /// continuation call) does not re-arm it.
-  irep_idt witness_target_line;
-  size_t witness_target_depth = 0;
+  std::map<std::pair<waypoint::Type, irep_idt>, std::vector<size_t>>
+    witness_locations;
 
-  /// Pre-built O(1) lookup for branching(cycle) waypoints.
-  /// Maps line_id → direction_true (from wp.value == "true").
-  /// Populated at init time; queried on every forward-goto without touching
-  /// cur_seg (cycle branching is a persistent constraint, not a one-shot).
-  std::unordered_map<irep_idt, bool> cycle_branch_map;
-
-  void advance_witness_position();
+private:
+  /** Renamed shared subexpressions: original node -> (original, renamed). */
+  using renamed_exprst =
+    std::unordered_map<const expr2t *, std::pair<expr2tc, expr2tc>>;
+  void rename(expr2tc &expr, renamed_exprst &renamed);
 };
+
+/// Whether @p a and @p b name the same object, whatever their L2 generations.
+bool same_l1_object(const symbol2t &a, const symbol2t &b);
 
 #endif

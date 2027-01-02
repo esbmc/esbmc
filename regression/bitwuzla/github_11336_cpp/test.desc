@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--bitwuzla --std c++17
+^VERIFICATION FAILED$
+^\s*FAILED\s+\[main\.assertion\.\d+\]\s+line \d+\s+eq yes quant$

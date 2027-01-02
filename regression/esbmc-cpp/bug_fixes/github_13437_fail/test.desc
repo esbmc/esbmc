@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std=c++17 --unwind 9
+^  file .*main\.cpp line 18 column 3 function main$
+^VERIFICATION FAILED$

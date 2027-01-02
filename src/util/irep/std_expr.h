@@ -42,18 +42,6 @@ public:
   }
 };
 
-extern inline const transt &to_trans(const exprt &expr)
-{
-  assert(expr.id() == exprt::trans && expr.operands().size() == 3);
-  return static_cast<const transt &>(expr);
-}
-
-extern inline transt &to_trans(exprt &expr)
-{
-  assert(expr.id() == exprt::trans && expr.operands().size() == 3);
-  return static_cast<transt &>(expr);
-}
-
 class symbol_exprt : public exprt
 {
 public:
@@ -100,29 +88,27 @@ extern inline symbol_exprt &to_symbol_expr(exprt &expr)
 class unary_exprt : public exprt
 {
 public:
-  inline unary_exprt()
+  unary_exprt()
   {
     operands().resize(1);
   }
 
-  inline explicit unary_exprt(const irep_idt &id) : exprt(id)
+  explicit unary_exprt(const irep_idt &id) : exprt(id)
   {
     operands().resize(1);
   }
 
-  inline unary_exprt(const irep_idt &_id, const exprt &_op)
-    : exprt(_id, _op.type())
+  unary_exprt(const irep_idt &_id, const exprt &_op) : exprt(_id, _op.type())
   {
     copy_to_operands(_op);
   }
 
-  inline unary_exprt(const irep_idt &_id, const typet &_type)
-    : exprt(_id, _type)
+  unary_exprt(const irep_idt &_id, const typet &_type) : exprt(_id, _type)
   {
     operands().resize(1);
   }
 
-  inline unary_exprt(const irep_idt &_id, const exprt &_op, const typet &_type)
+  unary_exprt(const irep_idt &_id, const exprt &_op, const typet &_type)
     : exprt(_id, _type)
   {
     copy_to_operands(_op);
@@ -174,22 +160,22 @@ public:
   {
   }
 
-  inline exprt &lhs()
+  exprt &lhs()
   {
     return op0();
   }
 
-  inline const exprt &lhs() const
+  const exprt &lhs() const
   {
     return op0();
   }
 
-  inline exprt &rhs()
+  exprt &rhs()
   {
     return op1();
   }
 
-  inline const exprt &rhs() const
+  const exprt &rhs() const
   {
     return op1();
   }
@@ -214,7 +200,7 @@ public:
     copy_to_operands(_lhs, _rhs);
   }
 
-  inline binary_exprt(
+  binary_exprt(
     const exprt &_lhs,
     const irep_idt &_id,
     const exprt &_rhs,
@@ -303,18 +289,6 @@ public:
   }
 };
 
-extern inline const equality_exprt &to_equality_expr(const exprt &expr)
-{
-  assert(expr.id() == exprt::equality && expr.operands().size() == 2);
-  return static_cast<const equality_exprt &>(expr);
-}
-
-extern inline equality_exprt &to_equality_expr(exprt &expr)
-{
-  assert(expr.id() == exprt::equality && expr.operands().size() == 2);
-  return static_cast<equality_exprt &>(expr);
-}
-
 class index_exprt : public exprt
 {
 public:
@@ -328,48 +302,45 @@ public:
     operands().resize(2);
   }
 
-  inline index_exprt(const exprt &_array, const exprt &_index)
+  index_exprt(const exprt &_array, const exprt &_index)
     : exprt(exprt::index, _array.type().subtype())
   {
     copy_to_operands(_array, _index);
   }
 
-  inline index_exprt(
-    const exprt &_array,
-    const exprt &_index,
-    const typet &_type)
+  index_exprt(const exprt &_array, const exprt &_index, const typet &_type)
     : exprt(exprt::index, _type)
   {
     copy_to_operands(_array, _index);
   }
 
-  inline exprt &array()
+  exprt &array()
   {
     return op0();
   }
 
-  inline const exprt &array() const
+  const exprt &array() const
   {
     return op0();
   }
 
-  inline exprt &index()
+  exprt &index()
   {
     return op1();
   }
 
-  inline const exprt &index() const
+  const exprt &index() const
   {
     return op1();
   }
 
-  friend inline const index_exprt &to_index_expr(const exprt &expr)
+  friend const index_exprt &to_index_expr(const exprt &expr)
   {
     assert(expr.id() == exprt::index && expr.operands().size() == 2);
     return static_cast<const index_exprt &>(expr);
   }
 
-  friend inline index_exprt &to_index_expr(exprt &expr)
+  friend index_exprt &to_index_expr(exprt &expr)
   {
     assert(expr.id() == exprt::index && expr.operands().size() == 2);
     return static_cast<index_exprt &>(expr);
@@ -389,33 +360,33 @@ inline const unary_exprt &to_unary_expr(const exprt &expr)
 class array_of_exprt : public exprt
 {
 public:
-  inline array_of_exprt() : exprt(exprt::arrayof)
+  array_of_exprt() : exprt(exprt::arrayof)
   {
   }
 
-  explicit inline array_of_exprt(const exprt &_what, const typet &_type)
+  explicit array_of_exprt(const exprt &_what, const typet &_type)
     : exprt(exprt::arrayof, _type)
   {
     copy_to_operands(_what);
   }
 
-  inline exprt &what()
+  exprt &what()
   {
     return op0();
   }
 
-  inline const exprt &what() const
+  const exprt &what() const
   {
     return op0();
   }
 
-  friend inline const array_of_exprt &to_array_of_expr(const exprt &expr)
+  friend const array_of_exprt &to_array_of_expr(const exprt &expr)
   {
     assert(expr.id() == exprt::arrayof && expr.operands().size() == 1);
     return static_cast<const array_of_exprt &>(expr);
   }
 
-  friend inline array_of_exprt &to_array_of_expr(exprt &expr)
+  friend array_of_exprt &to_array_of_expr(exprt &expr)
   {
     assert(expr.id() == exprt::arrayof && expr.operands().size() == 1);
     return static_cast<array_of_exprt &>(expr);
@@ -430,47 +401,40 @@ array_of_exprt &to_array_of_expr(exprt &expr);
 class union_exprt : public exprt
 {
 public:
-  inline union_exprt() : exprt(id_union)
+  union_exprt() : exprt(id_union)
   {
   }
 
-  explicit inline union_exprt(const typet &_type) : exprt(id_union, _type)
+  explicit union_exprt(const typet &_type) : exprt(id_union, _type)
   {
   }
 
-  explicit inline union_exprt(
-    const irep_idt &_component_name,
-    const typet &_type)
+  explicit union_exprt(const irep_idt &_component_name, const typet &_type)
     : exprt(id_union, _type)
   {
     set_component_name(_component_name);
   }
 
-  friend inline const union_exprt &to_union_expr(const exprt &expr)
+  friend const union_exprt &to_union_expr(const exprt &expr)
   {
     assert(expr.id() == id_union && expr.operands().size() == 1);
     return static_cast<const union_exprt &>(expr);
   }
 
-  friend inline union_exprt &to_union_expr(exprt &expr)
+  friend union_exprt &to_union_expr(exprt &expr)
   {
     assert(expr.id() == id_union && expr.operands().size() == 1);
     return static_cast<union_exprt &>(expr);
   }
 
-  inline irep_idt get_component_name() const
+  irep_idt get_component_name() const
   {
     return get(exprt::a_comp_name);
   }
 
-  inline void set_component_name(const irep_idt &component_name)
+  void set_component_name(const irep_idt &component_name)
   {
     set(exprt::a_comp_name, component_name);
-  }
-
-  inline void set_component_number(unsigned component_number)
-  {
-    set(exprt::a_comp_name, component_number);
   }
 };
 
@@ -495,21 +459,21 @@ union_exprt &to_union_expr(exprt &expr);
 class struct_exprt : public exprt
 {
 public:
-  inline struct_exprt() : exprt(id_struct)
+  struct_exprt() : exprt(id_struct)
   {
   }
 
-  explicit inline struct_exprt(const typet &_type) : exprt(id_struct, _type)
+  explicit struct_exprt(const typet &_type) : exprt(id_struct, _type)
   {
   }
 
-  friend inline const struct_exprt &to_struct_expr(const exprt &expr)
+  friend const struct_exprt &to_struct_expr(const exprt &expr)
   {
     assert(expr.id() == id_struct);
     return static_cast<const struct_exprt &>(expr);
   }
 
-  friend inline struct_exprt &to_struct_expr(exprt &expr)
+  friend struct_exprt &to_struct_expr(exprt &expr)
   {
     assert(expr.id() == id_struct);
     return static_cast<struct_exprt &>(expr);
@@ -542,12 +506,12 @@ public:
     op1().id("unknown");
   }
 
-  inline exprt &object()
+  exprt &object()
   {
     return op0();
   }
 
-  inline const exprt &object() const
+  const exprt &object() const
   {
     return op0();
   }
@@ -558,31 +522,31 @@ public:
 
     while (p->id() == exprt::member || p->id() == exprt::index)
     {
-      assert(p->operands().size() != 0);
+      assert(!p->operands().empty());
       p = &p->op0();
     }
 
     return *p;
   }
 
-  inline exprt &offset()
+  exprt &offset()
   {
     return op1();
   }
 
-  inline const exprt &offset() const
+  const exprt &offset() const
   {
     return op1();
   }
 
-  friend inline const object_descriptor_exprt &
+  friend const object_descriptor_exprt &
   to_object_descriptor_expr(const exprt &expr)
   {
     assert(expr.id() == exprt::objdesc && expr.operands().size() == 2);
     return static_cast<const object_descriptor_exprt &>(expr);
   }
 
-  friend inline object_descriptor_exprt &to_object_descriptor_expr(exprt &expr)
+  friend object_descriptor_exprt &to_object_descriptor_expr(exprt &expr)
   {
     assert(expr.id() == exprt::objdesc && expr.operands().size() == 2);
     return static_cast<object_descriptor_exprt &>(expr);
@@ -609,34 +573,33 @@ public:
     op1().id("unknown");
   }
 
-  inline exprt &instance()
+  exprt &instance()
   {
     return op0();
   }
 
-  inline const exprt &instance() const
+  const exprt &instance() const
   {
     return op0();
   }
 
-  inline exprt &valid()
+  exprt &valid()
   {
     return op1();
   }
 
-  inline const exprt &valid() const
+  const exprt &valid() const
   {
     return op1();
   }
 
-  friend inline const dynamic_object_exprt &
-  to_dynamic_object_expr(const exprt &expr)
+  friend const dynamic_object_exprt &to_dynamic_object_expr(const exprt &expr)
   {
     assert(expr.id() == exprt::dynobj && expr.operands().size() == 2);
     return static_cast<const dynamic_object_exprt &>(expr);
   }
 
-  friend inline dynamic_object_exprt &to_dynamic_object_expr(exprt &expr)
+  friend dynamic_object_exprt &to_dynamic_object_expr(exprt &expr)
   {
     assert(expr.id() == exprt::dynobj && expr.operands().size() == 2);
     return static_cast<dynamic_object_exprt &>(expr);
@@ -649,24 +612,23 @@ dynamic_object_exprt &to_dynamic_object_expr(exprt &expr);
 class typecast_exprt : public exprt
 {
 public:
-  inline explicit typecast_exprt(const typet &_type)
-    : exprt(exprt::typecast, _type)
+  explicit typecast_exprt(const typet &_type) : exprt(exprt::typecast, _type)
   {
     operands().resize(1);
   }
 
-  inline typecast_exprt(const exprt &op, const typet &_type)
+  typecast_exprt(const exprt &op, const typet &_type)
     : exprt(exprt::typecast, _type)
   {
     copy_to_operands(op);
   }
 
-  inline exprt &op()
+  exprt &op()
   {
     return op0();
   }
 
-  inline const exprt &op() const
+  const exprt &op() const
   {
     return op0();
   }
@@ -933,18 +895,6 @@ public:
   }
 };
 
-extern inline const with_exprt &to_with_expr(const exprt &expr)
-{
-  assert(expr.id() == exprt::with && expr.operands().size() == 3);
-  return static_cast<const with_exprt &>(expr);
-}
-
-extern inline with_exprt &to_with_expr(exprt &expr)
-{
-  assert(expr.id() == exprt::with && expr.operands().size() == 3);
-  return static_cast<with_exprt &>(expr);
-}
-
 class member_exprt : public exprt
 {
 public:
@@ -965,7 +915,7 @@ public:
     set_component_name(component_name);
   }
 
-  inline member_exprt(
+  member_exprt(
     const exprt &op,
     const irep_idt &component_name,
     const typet &_type)
@@ -975,7 +925,7 @@ public:
     set_component_name(component_name);
   }
 
-  inline member_exprt(const irep_idt &component_name, const typet &_type)
+  member_exprt(const irep_idt &component_name, const typet &_type)
     : exprt(exprt::member, _type)
   {
     set_component_name(component_name);
@@ -996,12 +946,12 @@ public:
     this->component_name(component_name);
   }
 
-  inline const exprt &struct_op() const
+  const exprt &struct_op() const
   {
     return op0();
   }
 
-  inline exprt &struct_op()
+  exprt &struct_op()
   {
     return op0();
   }
@@ -1020,7 +970,7 @@ public:
     set_component_name(component_name);
   }
 
-  inline member_ref_exprt(const irep_idt &component_name, const typet &_type)
+  member_ref_exprt(const irep_idt &component_name, const typet &_type)
     : exprt(exprt::member_ref, _type)
   {
     set_component_name(component_name);
@@ -1081,16 +1031,15 @@ public:
 class constant_exprt : public exprt
 {
 public:
-  inline constant_exprt() : exprt(exprt::constant)
+  constant_exprt() : exprt(exprt::constant)
   {
   }
 
-  inline explicit constant_exprt(const typet &type)
-    : exprt(exprt::constant, type)
+  explicit constant_exprt(const typet &type) : exprt(exprt::constant, type)
   {
   }
 
-  inline constant_exprt(
+  constant_exprt(
     const irep_idt &_value,
     const irep_idt &_cformat,
     const typet &_type)
@@ -1108,12 +1057,12 @@ public:
   {
   }
 
-  inline const irep_idt &get_value() const
+  const irep_idt &get_value() const
   {
     return get("value");
   }
 
-  inline void set_value(const irep_idt &value)
+  void set_value(const irep_idt &value)
   {
     set("value", value);
   }

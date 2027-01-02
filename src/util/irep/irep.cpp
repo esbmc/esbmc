@@ -44,19 +44,11 @@ void irept::detatch()
     return;
   }
 
-  dt *const old_data = data;
-  old_data->dt_mutex.lock();
-  if (old_data->ref_count == 1)
-  {
-    old_data->dt_mutex.unlock();
+  if (data->ref_count.load(std::memory_order_acquire) == 1)
     return;
-  }
-  dt *new_data = new dt(*old_data);
-  this->data = new_data;
 
-  data->ref_count = 1;
-
-  old_data->dt_mutex.unlock();
+  dt *const old_data = data;
+  data = new dt(*old_data);
   remove_ref(old_data);
 }
 #endif
@@ -74,25 +66,16 @@ const irept::dt &irept::read() const
 #ifdef SHARING
 void irept::remove_ref(dt *old_data)
 {
-  bool should_delete = false;
-
   if (old_data == nullptr)
     return;
 
-  {
-    // Lock the data block we are about to modify.
-    std::lock_guard<std::mutex> lock(old_data->dt_mutex);
-    assert(old_data->ref_count > 0);
-    old_data->ref_count--;
-    if (old_data->ref_count == 0)
-      should_delete = true;
-  }
-
-  // Delete the data after releasing the lock.
-  if (should_delete)
-  {
+  // acq_rel, as in std::shared_ptr: whoever drops the last reference must see
+  // every other owner's accesses before deleting.
+  const unsigned prev =
+    counter_sub(old_data->ref_count, 1u, std::memory_order_acq_rel);
+  assert(prev > 0);
+  if (prev == 1)
     delete old_data;
-  }
 }
 #endif
 
@@ -333,7 +316,8 @@ int irept::compare(const irept &i) const
     return 1;
 
   {
-    irept::subt::const_iterator it1, it2;
+    irept::subt::const_iterator it1;
+    irept::subt::const_iterator it2;
 
     for (it1 = get_sub().begin(), it2 = i.get_sub().begin();
          it1 != get_sub().end() && it2 != i.get_sub().end();
@@ -353,7 +337,8 @@ int irept::compare(const irept &i) const
     return 1;
 
   {
-    irept::named_subt::const_iterator it1, it2;
+    irept::named_subt::const_iterator it1;
+    irept::named_subt::const_iterator it2;
 
     for (it1 = get_named_sub().begin(), it2 = i.get_named_sub().begin();
          it1 != get_named_sub().end() && it2 != i.get_named_sub().end();
@@ -428,7 +413,7 @@ std::string irept::pretty(unsigned indent) const
 {
   std::string result;
 
-  if (id() != "")
+  if (!id().empty())
   {
     result += id_string();
     indent += 2;
@@ -436,7 +421,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_named_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -448,7 +433,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_named_irep (it, get_comments())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += "* ";
@@ -462,7 +447,7 @@ std::string irept::pretty(unsigned indent) const
 
   forall_irep (it, get_sub())
   {
-    result += "\n";
+    result += '\n';
     indent_str(result, indent);
 
     result += i2string(count++);
@@ -499,6 +484,8 @@ const irep_idt irept::a_property = irep_idt("property");
 const irep_idt irept::a_size = irep_idt("size");
 const irep_idt irept::a_integer_bits = irep_idt("integer_bits");
 const irep_idt irept::a_to = irep_idt("to");
+// Unused, but interning it keeps the numbers of all later ids, on which
+// hash-ordered output depends (e.g. the havocs in goto_loop_invariant.cpp).
 const irep_idt irept::a_failed_symbol = irep_idt("#failed_symbol");
 const irep_idt irept::a_dynamic = irep_idt("#dynamic");
 const irep_idt irept::a_cmt_base_name = irep_idt("#base_name");
@@ -537,7 +524,6 @@ const irep_idt irept::a_user_provided = irep_idt("user-provided");
 const irep_idt irept::a_cmt_volatile = irep_idt("#volatile");
 const irep_idt irept::a_zero_initializer = irep_idt("#zero_initializer");
 const irep_idt irept::a_flavor = irep_idt("flavor");
-const irep_idt irept::a_cmt_active = irep_idt("#active");
 const irep_idt irept::a_code = irep_idt("code");
 const irep_idt irept::a_component = irep_idt("component");
 const irep_idt irept::a_end_location = irep_idt("#end_location");

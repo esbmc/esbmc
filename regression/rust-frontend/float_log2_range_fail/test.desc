@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: x\.log2\(\) < 3\.0
+^VERIFICATION FAILED$

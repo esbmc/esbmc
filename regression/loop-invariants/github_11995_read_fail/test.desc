@@ -1,0 +1,4 @@
+CORE
+main.c
+--function nonzero --enforce-contract nonzero --loop-invariant-check --multi-property --z3
+^VERIFICATION FAILED$

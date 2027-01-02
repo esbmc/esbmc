@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --lock-order-check
+^VERIFICATION FAILED$
+must hold lock upon unlock

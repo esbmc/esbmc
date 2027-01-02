@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^ERROR: calling attribute .smth., which holds functions of different signatures, is not supported$
+^ERROR: CONVERSION ERROR$

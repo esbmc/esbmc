@@ -1,5 +1,5 @@
 CORE
 main.py
 --unwind 4 --no-bounds-check --no-pointer-check --no-align-check --no-div-by-zero-check --smt-during-symex --smt-symex-guard
-^\s*FAILED\s+\[global\.assertion\.1\]\s+line\s+34\s+assertion
+^\s*FAILED\s+\[__ESBMC_tlist_at\.assertion\.\d+\]\s+line\s+\d+\s+IndexError: out-of-bounds read in list
 ^VERIFICATION FAILED$

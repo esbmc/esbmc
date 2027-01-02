@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+line 9 function .*$
+^  assertion failed: y != 7$
+^VERIFICATION FAILED$

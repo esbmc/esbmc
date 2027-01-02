@@ -1,0 +1,6 @@
+CORE
+main.rs
+--bitwuzla
+^Violated property:$
+  assertion failed: s\.len\(\) == 1
+^VERIFICATION FAILED$

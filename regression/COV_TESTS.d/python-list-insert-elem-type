@@ -1,0 +1,7 @@
+regression/python/list_insert_function
+regression/python/list_insert_function_fail
+regression/python/list_insert_front_tuple
+regression/python/list_insert_front_int
+regression/python/deque_appendleft_tuple
+regression/python/list_insert_front_tuple_fail
+regression/python/deque_appendleft_tuple_fail

@@ -1,0 +1,5 @@
+CORE
+main.rs
+--bitwuzla --incremental-bmc --max-k-step 8
+assertion failed: b.len\(\) == 3 && b\[2\] == 0x20
+^VERIFICATION FAILED$

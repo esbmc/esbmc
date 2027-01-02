@@ -1,0 +1,4 @@
+regression/incremental-smt/github_13301
+regression/incremental-smt/github_13301_assert_fail
+regression/incremental-smt/github_13301_fail
+regression/incremental-smt/github_13301_guard_fail

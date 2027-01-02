@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property --check-vacuity --k-induction --max-k-step 6
+^\s+UNKNOWN\s+\[f\.assertion\.1\]\s+line\s+2\s+pos \(vacuous discharge: path assumptions are unsatisfiable;
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z

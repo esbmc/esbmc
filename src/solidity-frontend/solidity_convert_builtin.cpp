@@ -9,7 +9,7 @@
 /// move_builtin_to_contract() helper for contract-scoped symbol registration.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -24,7 +24,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 {
   std::set<std::string> llc_set = {
     "call", "delegatecall", "staticcall", "callcode", "transfer", "send"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -33,7 +33,7 @@ bool solidity_convertert::is_low_level_call(const std::string &name)
 bool solidity_convertert::is_low_level_property(const std::string &name)
 {
   std::set<std::string> llc_set = {"code", "codehash", "balance"};
-  if (llc_set.count(name) != 0)
+  if (llc_set.contains(name))
     return true;
 
   return false;
@@ -135,50 +135,11 @@ bool solidity_convertert::add_auxiliary_members(
     _ndt_uint,
     contract_name);
 
-  // for dynamic bytes
-  // for each contract, we add a static infinity array {$cname}_pool
-  // e.g. __attribute__((annotate("__ESBMC_inf_size"))) unsigned char
-  // base_pool[1]; then we add symbol call $dynamic_pool e.g. BytesPool pool =
-  // bytes_pool_init(base_pool);
-  // 1. declare static base pool
-
-  // however, this will affect the performance,
-  // so first check if we need to add this
-  if (has_contract_bytes(json))
-  {
-    symbolt pool_sym;
-    typet pool_t = array_typet(unsigned_char_type(), exprt("infinity"));
-    std::string pool_name = "$" + contract_name + "_pool#";
-    std::string pool_id = "sol:@C@" + contract_name + "@" + pool_name;
-
-    get_default_symbol(pool_sym, "C++", pool_t, pool_name, pool_id, l);
-    pool_sym.file_local = true;
-    pool_sym.lvalue = true;
-    pool_sym.static_lifetime = true;
-    auto &added_pool_sym = *move_symbol_to_context(pool_sym);
-
-    side_effect_expr_function_callt init_call;
-    get_library_function_call_no_args(
-      "bytes_pool_init",
-      "c:@F@bytes_pool_init",
-      symbol_typet(lib_prefix + "BytesPool"),
-      l,
-      init_call);
-
-    init_call.arguments().push_back(symbol_expr(added_pool_sym));
-    get_builtin_symbol(
-      "$dynamic_pool",
-      sol_prefix + "$dynamic_pool#",
-      symbol_typet(lib_prefix + "BytesPool"),
-      l,
-      init_call,
-      contract_name);
-  }
-
   if (is_reentry_check)
   {
     // populate reentry mutex flag
-    std::string tx_name, tx_id;
+    std::string tx_name;
+    std::string tx_id;
     get_contract_mutex_name(contract_name, tx_name, tx_id);
     typet _t = bool_t;
 
@@ -194,7 +155,7 @@ bool solidity_convertert::add_auxiliary_members(
     exprt call;
     if (assign_nondet_contract_name(contract_name, call))
       return true;
-    bind_expr = call;
+    bind_expr = std::move(call);
   }
 
   t = string_t;
@@ -246,7 +207,7 @@ void solidity_convertert::move_builtin_to_contract(
   if (!is_method)
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).components())
+    for (const auto &i : to_struct_type(c_sym.get_type()).components())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -264,7 +225,7 @@ void solidity_convertert::move_builtin_to_contract(
   else
   {
     // check if it's already inserted
-    for (auto i : to_struct_type(c_sym.get_type()).methods())
+    for (const auto &i : to_struct_type(c_sym.get_type()).methods())
     {
       if (i.identifier() == sym.identifier())
         return;
@@ -317,7 +278,75 @@ void solidity_convertert::get_builtin_symbol(
     move_builtin_to_contract(c_name, symbol_expr(added_sym), false);
 }
 
-// create a function: get_{property_name}(addr)
+// The value of a property of an address that no known contract has. A view
+// function runs under STATICCALL, so nothing changes the property while it
+// runs: one call reads one arbitrary value through one address expression.
+exprt solidity_convertert::get_unknown_property_expr(
+  const std::string &name,
+  const exprt &addr,
+  const locationt &loc)
+{
+  if (
+    !current_function_body ||
+    current_function_body->function != current_functionDecl ||
+    current_functionDecl->value("stateMutability", "") != "view")
+    return nondet_uint_expr;
+
+  std::string key;
+  if (addr.is_symbol())
+    key = addr.identifier().as_string();
+  else if (addr.is_constant())
+    key = addr.value().as_string();
+  else if (addr.is_member() && addr.op0().name() == "this")
+    key = "this." + addr.component_name().as_string();
+  else
+    return nondet_uint_expr;
+
+  std::string fname;
+  std::string fid;
+  get_function_definition_name(*current_functionDecl, fname, fid);
+  const auto get_local = [&](const std::string &suffix, const typet &t) {
+    const std::string id = fid + "@$" + name + suffix + "@" + key;
+    if (const symbolt *known = context.find_symbol(id))
+      return symbol_expr(*known);
+
+    symbolt sym;
+    get_default_symbol(
+      sym,
+      get_modulename_from_path(absolute_path),
+      t,
+      "$" + name + suffix,
+      id,
+      loc);
+    sym.lvalue = true;
+    sym.file_local = true;
+    const exprt local = symbol_expr(*move_symbol_to_context(sym));
+    code_declt decl(local);
+    decl.location() = loc;
+    current_function_body->property_decls.copy_to_operands(decl);
+    return local;
+  };
+
+  const exprt value = get_local("", nondet_uint_expr.type());
+  // A view function cannot assign a state variable, but it can assign a local.
+  if (!addr.is_symbol())
+    return value;
+
+  side_effect_expr_function_callt read;
+  get_library_function_call_no_args(
+    "_ESBMC_read_property",
+    "c:@F@_ESBMC_read_property",
+    nondet_uint_expr.type(),
+    loc,
+    read);
+  read.arguments() = {
+    address_of_exprt(value),
+    address_of_exprt(get_local("_addr", unsignedbv_typet(160))),
+    addr};
+  return read;
+}
+
+// create a function: get_{property_name}(addr, value of an unknown address)
 // this function is universal for every contract
 void solidity_convertert::get_aux_property_function(
   const std::string &cname,
@@ -343,6 +372,7 @@ void solidity_convertert::get_aux_property_function(
   }
 
   assert(base.is_constant() || base.is_member() || base.is_symbol());
+  const exprt unknown = get_unknown_property_expr(property_name, base, loc);
 
   if (context.find_symbol(fid) != nullptr)
   {
@@ -350,7 +380,8 @@ void solidity_convertert::get_aux_property_function(
     get_library_function_call_no_args(fname, fid, return_t, loc, _call);
     _call.arguments().push_back(cur_this_expr);
     _call.arguments().push_back(base);
-    new_expr = _call;
+    _call.arguments().push_back(unknown);
+    new_expr = std::move(_call);
     return;
   }
 
@@ -365,27 +396,29 @@ void solidity_convertert::get_aux_property_function(
 
   get_function_this_pointer_param(cname, fid, debug_modulename, loc, type);
 
-  // param: arg
-  std::string aname = "_addr";
-  std::string aid = "sol:@F@" + fname + "@" + aname + "#";
-  addr_t.cmt_constant(true);
-  symbolt addr_s;
-  get_default_symbol(addr_s, debug_modulename, addr_t, aname, aid, loc);
-  move_symbol_to_context(addr_s);
+  const auto add_param = [&](const std::string &aname, const typet &t) {
+    const std::string aid = "sol:@F@" + fname + "@" + aname + "#";
+    symbolt param_s;
+    get_default_symbol(param_s, debug_modulename, t, aname, aid, loc);
+    move_symbol_to_context(param_s);
 
-  auto param = code_typet::argumentt();
-  param.type() = addr_t;
-  param.cmt_base_name(aname);
-  param.cmt_identifier(aid);
-  param.location() = loc;
-  type.arguments().push_back(param);
+    code_typet::argumentt param;
+    param.type() = t;
+    param.cmt_base_name(aname);
+    param.cmt_identifier(aid);
+    param.location() = loc;
+    type.arguments().push_back(param);
+    return symbol_expr(*context.find_symbol(aid));
+  };
+  addr_t.cmt_constant(true);
+  const exprt addr_expr = add_param("_addr", addr_t);
+  const exprt unknown_expr = add_param("_unknown", return_t);
 
   // populate param
   added_symbol.set_type(type);
   // move to struct symbol
   move_builtin_to_contract(cname, symbol_expr(added_symbol), true);
 
-  exprt addr_expr = symbol_expr(*context.find_symbol(aid));
   /* body:
       address(_addr).code
     =>
@@ -393,7 +426,7 @@ void solidity_convertert::get_aux_property_function(
         return  (A *)get_object(_addr, "A")->code;
       if(get_object(_addr, "B") != NULL)
         return  (B *)get_object(_addr, "B")->code;
-      return nondet_uint();
+      return _unknown;
   */
 
   code_blockt _block;
@@ -404,7 +437,7 @@ void solidity_convertert::get_aux_property_function(
   label.code() = code_skipt();
   _block.move_to_operands(label);
 
-  for (auto str : contractNamesList)
+  for (const auto &str : contractNamesList)
   {
     if (context.find_symbol("c:@F@_ESBMC_get_obj") == nullptr)
     {
@@ -412,7 +445,7 @@ void solidity_convertert::get_aux_property_function(
       abort();
     }
     // skip interface/abstract contract/library
-    if (nonContractNamesList.count(str) != 0 && str != cname)
+    if (nonContractNamesList.contains(str) && str != cname)
       continue;
 
     // param
@@ -456,10 +489,9 @@ void solidity_convertert::get_aux_property_function(
     _block.move_to_operands(if_expr);
   }
 
-  // return nondet_uint
-  code_returnt ret_uint;
-  ret_uint.return_value() = nondet_uint_expr;
-  _block.move_to_operands(ret_uint);
+  code_returnt ret_unknown;
+  ret_unknown.return_value() = unknown_expr;
+  _block.move_to_operands(ret_unknown);
 
   // populate body
   added_symbol.set_value(_block);
@@ -470,7 +502,8 @@ void solidity_convertert::get_aux_property_function(
   _call.location() = loc;
   _call.arguments().push_back(cur_this_expr);
   _call.arguments().push_back(base);
-  new_expr = _call;
+  _call.arguments().push_back(unknown);
+  new_expr = std::move(_call);
 }
 
 // get member access of built-in property.
@@ -518,5 +551,5 @@ void solidity_convertert::get_builtin_property_expr(
   }
 
   mem.location() = loc;
-  new_expr = mem;
+  new_expr = std::move(mem);
 }

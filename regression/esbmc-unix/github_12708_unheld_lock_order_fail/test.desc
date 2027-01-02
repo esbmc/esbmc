@@ -1,0 +1,6 @@
+CORE
+main.c
+--lock-order-check --multi-property
+^VERIFICATION FAILED$
+FAILED .*must hold lock upon unlock
+PASSED .*assertion rc == EPERM

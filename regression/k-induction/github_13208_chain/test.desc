@@ -1,0 +1,9 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 5
+^\s+UNKNOWN\s+\[main\.assertion\.1\]\s+line\s+9\s+x below 10 \(inductive step could not prove this claim\)$
+^\s+UNKNOWN\s+\[main\.assertion\.2\]\s+line\s+10\s+y stays 0 \(inductive step could not prove this claim\)$
+^\s+UNKNOWN\s+\[main\.assertion\.3\]\s+line\s+11\s+z stays 0 \(inductive step could not prove this claim\)$
+^\s+PASSED\s+\[main\.assertion\.4\]\s+line\s+12\s+p stays 0$
+^\s+PASSED\s+\[main\.assertion\.5\]\s+line\s+13\s+q stays 0$
+^VERIFICATION UNKNOWN$

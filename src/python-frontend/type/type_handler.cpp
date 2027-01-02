@@ -9,6 +9,8 @@
 #include <python-frontend/python_annotation/annotation_intrinsics.h>
 #include <python-frontend/symbol_id.h>
 #include <algorithm>
+#include <cctype>
+#include <set>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/config/config.h>
@@ -17,6 +19,7 @@
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/lang/python_types.h>
+#include <util/expr/type_byte_size.h>
 #include <irep2/irep2_utils.h>
 
 #include <regex>
@@ -66,11 +69,24 @@ unsigned type_handler::python_int_width()
            : static_cast<unsigned>(config.ansi_c.long_long_int_width);
 }
 
-typet type_handler::python_int_typet()
+type2tc type_handler::python_int_type2()
 {
   if (config.options.get_bool_option("int-encoding"))
-    return signedbv_typet(kPythonBignumWidth);
-  return long_long_int_type();
+    return signedbv_type2tc(kPythonBignumWidth);
+  return long_long_int_type2();
+}
+
+typet type_handler::python_int_typet()
+{
+  return lower_to_seam(python_int_type2());
+}
+
+typet type_handler::int_storage_type(const typet &t)
+{
+  return type_utils::scalar_kind(t) == python_int_type2() ||
+             type_utils::is_c_helper_int(t)
+           ? long_long_int_type()
+           : t;
 }
 
 type_handler::type_handler(const python_converter &converter)
@@ -116,6 +132,32 @@ bool type_handler::is_pointer_record(const typet &t) const
          });
 }
 
+unsigned type_handler::pointer_word_mask(const typet &t) const
+{
+  namespacet ns(converter_.symbol_table());
+  const typet &ty = ns.follow(t);
+  if (!ty.is_struct())
+    return 0;
+  const type2tc record = migrate_type(ty);
+  const auto &components = to_struct_type(ty).components();
+  if (components.size() != 2)
+    return 0;
+  unsigned mask = 0;
+  for (size_t i = 0; i < components.size(); ++i)
+  {
+    const type2tc field = migrate_type(components[i].type());
+    if (
+      type_byte_size(field, &ns) != 8 ||
+      member_offset(record, components[i].get_name(), &ns) != 8 * i)
+      return 0;
+    if (components[i].type().is_pointer())
+      mask |= 1u << i;
+    else if (!is_pointer_free(components[i].type()))
+      return 0;
+  }
+  return mask;
+}
+
 exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
   const
 {
@@ -123,12 +165,27 @@ exprt type_handler::ptr_free_arg(const exprt &payload, const typet &elem_type)
   const bool payload_is_a_pointer =
     payload.id() == "address_of" &&
     ns.follow(payload.op0().type()).is_pointer();
+  const unsigned mask = pointer_word_mask(elem_type);
   return from_integer(
     payload_is_a_pointer           ? 2
     : is_pointer_free(elem_type)   ? 1
     : is_pointer_record(elem_type) ? 3
+    : mask != 0                    ? 3 + mask
                                    : 0,
     int_type());
+}
+
+// A variable holding a struct (e.g. an Optional parameter) may share the
+// name; only a type symbol names a class.
+static bool
+names_class_type(const contextt &symbol_table, const std::string &name)
+{
+  bool found = false;
+  symbol_table.foreach_operand([&](const symbolt &s) {
+    if (s.is_type && is_struct_type(migrate_symbol_type(s)) && s.name == name)
+      found = true;
+  });
+  return found;
 }
 
 bool type_handler::is_constructor_call(const nlohmann::json &json) const
@@ -175,42 +232,31 @@ bool type_handler::is_constructor_call(const nlohmann::json &json) const
     return true;
 
   // Then check the symbol table for already-processed classes
-  bool is_ctor_call = false;
-
-  const contextt &symbol_table = converter_.symbol_table();
-
-  symbol_table.foreach_operand([&](const symbolt &s) {
-    if (s.get_type().id() == "struct" && s.name == func_name)
-    {
-      is_ctor_call = true;
-      return;
-    }
-  });
-
-  return is_ctor_call;
+  return names_class_type(converter_.symbol_table(), func_name);
 }
 
 /// This utility maps internal ESBMC types to their corresponding Python type
 /// strings
 std::string type_handler::type_to_string(const typet &t) const
 {
-  if (t == double_type())
+  const type2tc kind = type_utils::scalar_kind(t);
+  if (kind == double_type2())
     return "float";
 
   // Both the default int64 lowering and the --ir bignum widening
   // produced by python_int_typet() name the same Python type. Method
   // dispatch (e.g. `(2 ** 64).bit_length()`) keys off this string, so
   // both widths must map to "int". Issue #1964 / #4642.
-  if (t == long_long_int_type() || t == python_int_typet())
+  if (kind == long_long_int_type2() || kind == python_int_type2())
     return "int";
 
-  if (t == long_long_uint_type())
+  if (kind == long_long_uint_type2())
     return "uint64";
 
-  if (t == bool_type())
+  if (is_bool_type(kind))
     return "bool";
 
-  if (t == uint256_type())
+  if (kind == get_uint_type(256))
     return "uint256";
 
   if (t.is_array())
@@ -222,7 +268,7 @@ std::string type_handler::type_to_string(const typet &t) const
     if (type_utils::is_char_storage(elem_type))
       return "str";
 
-    if (elem_type == int_type())
+    if (type_utils::scalar_kind(elem_type) == int_type2())
       return "bytes";
 
     // Handle nested arrays (e.g., list of strings)
@@ -233,23 +279,29 @@ std::string type_handler::type_to_string(const typet &t) const
   if (t.is_pointer() && type_utils::is_char_storage(t.subtype()))
     return "str";
 
+  if (is_list_type(t))
+    return "list";
+
   return "";
+}
+
+std::string type_handler::element_type_name(const typet &t) const
+{
+  return tuple_handler::is_tuple_type(t) ? to_struct_type(t).tag().as_string()
+                                         : type_to_string(t);
 }
 
 std::string type_handler::get_python_type_name(const typet &t) const
 {
   if (is_complex_type(t))
     return "complex";
-  if (t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_bool_type(probe))
     return "bool";
-  if (t.is_floatbv())
+  if (is_floatbv_type(probe))
     return "float";
-  if (t.is_signedbv() || t.is_unsignedbv())
+  if (is_bv_type(probe))
     return "int";
-  if (
-    (t.is_array() || t.is_pointer()) &&
-    type_utils::is_char_storage(t.subtype()))
-    return "str";
 
   // Internal model aggregates know their Python kind; without this a tuple
   // would be named by its struct tag (GitHub #5936).
@@ -261,7 +313,7 @@ std::string type_handler::get_python_type_name(const typet &t) const
   if (t.id() == "symbol")
   {
     std::string tag = t.get_string("identifier");
-    return (tag.rfind("tag-", 0) == 0) ? tag.substr(4) : tag;
+    return tag.starts_with("tag-") ? tag.substr(4) : tag;
   }
   return type_to_string(t);
 }
@@ -361,7 +413,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       return "";
 
     const std::string class_name =
-      (name.rfind("tag-", 0) == 0) ? name.substr(4) : name;
+      name.starts_with("tag-") ? name.substr(4) : name;
     const std::string class_tag = "tag-" + class_name;
     return converter_.symbol_table().find_symbol(class_tag) ? class_name : "";
   };
@@ -387,7 +439,7 @@ type_handler::get_var_classname(const nlohmann::json &value_node) const
       if (ann_type.is_pointer())
         ann_type = ann_type.subtype();
       if (ann_type.is_struct())
-        return get_class_name(to_struct_type(ann_type).tag().as_string());
+        return get_class_name(struct_name_of(ann_type).as_string());
     }
   }
 
@@ -446,7 +498,7 @@ typet type_handler::build_array(const typet &sub_type, const size_t size) const
   // the size is a constant of the platform word-width unsignedbv (`size_type`),
   // matching the legacy `constant_exprt` byte-for-byte after back-migration.
   const type2tc subtype = migrate_type(sub_type);
-  const type2tc size_t_type = migrate_type(size_type());
+  const type2tc size_t_type = size_type2();
   const expr2tc array_size = constant_int2tc(size_t_type, BigInt(size));
   return lower_to_seam(array_type2tc(subtype, array_size, false));
 }
@@ -469,6 +521,18 @@ std::vector<int> type_handler::get_array_type_shape(const typet &type) const
   return shape;
 }
 
+/// Whether @p name is a set annotation, held as a list: `set`, `frozenset`, or
+/// the typing alias `Set` or `FrozenSet` unless @p body defines a class of
+/// that name.
+static bool names_set_type(const std::string &name, const nlohmann::json &body)
+{
+  static const std::set<std::string> names = {
+    "set", "frozenset", "Set", "FrozenSet"};
+  return names.contains(name) &&
+         (std::islower(static_cast<unsigned char>(name[0])) ||
+          json_utils::find_class(body, name).is_null());
+}
+
 /// `ast_type` may be a call-result tag the intrinsic map invents for a builtin
 /// rather than a name from the source (`iter` -> "iterator", `map` -> "map",
 /// `filter` -> "filter"). No such type is modelled, so resolution lands here --
@@ -484,7 +548,7 @@ static void throw_if_unmodelled_builtin_result(const std::string &ast_type)
 
   if (
     producers.empty() &&
-    !python_annotation_intrinsics::builtin_functions().count(ast_type))
+    !python_annotation_intrinsics::builtin_functions().contains(ast_type))
     return;
 
   std::string msg = "the result of ";
@@ -516,7 +580,7 @@ typet type_handler::get_generic_typet(
   const std::string base_type = ast_type.substr(0, bracket_pos);
   const std::string inner =
     ast_type.substr(bracket_pos + 1, ast_type.size() - bracket_pos - 2);
-  if (base_type == "Optional" && inner.find('[') == std::string::npos)
+  if (base_type == "Optional" && !inner.contains('['))
     if (const typet t = get_typet(inner); type_utils::is_optional_scalar(t))
       return build_optional_type(t);
   return get_typet(base_type, type_size);
@@ -610,7 +674,9 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
   if (
     ast_type == "uint" || ast_type == "uint64" || ast_type == "Epoch" ||
     ast_type == "Slot" || ast_type == "Gwei")
-    return lower_to_seam(unsignedbv_type2tc(config.ansi_c.long_long_int_width));
+    return lower_to_seam(
+      unsignedbv_type2tc(config.ansi_c.long_long_int_width),
+      "fixed_width_unsigned");
 
   // bool — represents True/False
   if (ast_type == "bool")
@@ -637,7 +703,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
       symbolt type_symbol;
       type_symbol.id = complex_type_id;
       type_symbol.name = "complex";
-      type_symbol.set_type(migrate_type(get_complex_struct_type()));
+      type_symbol.set_type(get_complex_struct_type2());
       type_symbol.mode = "Python";
       type_symbol.is_type = true;
       symbol_table.move_symbol_to_context(type_symbol);
@@ -648,7 +714,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
 
   // Custom large unsigned integer types (used in Ethereum, BLS, etc.)
   if (ast_type == "uint256" || ast_type == "BLSFieldElement")
-    return lower_to_seam(unsignedbv_type2tc(256));
+    return lower_to_seam(unsignedbv_type2tc(256), "fixed_width_unsigned");
 
   // bytes — immutable sequences of bytes
   // Here modeled as array of signed integers (8-bit).
@@ -749,7 +815,7 @@ typet type_handler::get_typet(const std::string &ast_type, size_t type_size)
     return get_dict_type();
 
   // Reuse list infrastructure for simplicity for now
-  if (ast_type == "set" || typing_alias("Set"))
+  if (names_set_type(ast_type, converter_.ast()["body"]))
     return get_list_type();
 
   // Custom user-defined types / classes
@@ -884,7 +950,7 @@ typet type_handler::get_typet_from_call_func(const nlohmann::json &func) const
   }
 
   const std::string nondet_prefix = "nondet_";
-  if (!func_name.empty() && func_name.rfind(nondet_prefix, 0) == 0)
+  if (!func_name.empty() && func_name.starts_with(nondet_prefix))
   {
     typet t = get_typet(func_name.substr(nondet_prefix.size()));
     if (t != empty_typet())
@@ -911,18 +977,21 @@ type_handler::scalar_array_element_type(const nlohmann::json &elem) const
   if (!symbol)
     symbol = converter_.find_symbol(sid.global_to_string());
   // A NumPy view is a pointer into its source's storage.
+  if (!symbol)
+    return std::nullopt;
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
+  if (!is_array_type(symbol_type) && !is_pointer_type(symbol_type))
+    return std::nullopt;
+  const type2tc &element = is_array_type(symbol_type)
+                             ? to_array_type(symbol_type).subtype
+                             : to_pointer_type(symbol_type).subtype;
   if (
-    !symbol ||
-    (!symbol->get_type().is_array() && !symbol->get_type().is_pointer()))
+    !is_signedbv_type(element) && !is_unsignedbv_type(element) &&
+    !is_floatbv_type(element) && !is_bool_type(element))
     return std::nullopt;
-  const typet &subtype = symbol->get_type().subtype();
-  if (
-    !subtype.is_signedbv() && !subtype.is_unsignedbv() &&
-    !subtype.is_floatbv() && !subtype.is_bool())
+  if (type_utils::is_char_storage(element))
     return std::nullopt;
-  if (type_utils::is_char_storage(subtype))
-    return std::nullopt;
-  return subtype;
+  return symbol->get_type().subtype();
 }
 
 typet type_handler::get_typet(const nlohmann::json &elem) const
@@ -1102,12 +1171,11 @@ bool type_handler::has_multiple_types(const nlohmann::json &container) const
   {
     // Handle nested lists recursively
     if (
-      element["_type"] == "List" && element.contains("elts") &&
-      !element["elts"].empty())
-    {
-      if (has_multiple_types(element["elts"]))
-        return true;
-    }
+      (element["_type"] == "List" && element.contains("elts") &&
+       !element["elts"].empty()) &&
+      has_multiple_types(element["elts"]))
+
+      return true;
 
     // Check type compatibility
     typet element_type = get_canonical_string_type(get_element_type(element));
@@ -1241,60 +1309,79 @@ typet type_handler::get_list_type(const nlohmann::json &list_value) const
       .return_type();
   }
 
-  if (list_value.contains("_type") && list_value["_type"] == "BinOp")
+  // Handle cases like x = [0] * 5
+  if (
+    (list_value.contains("_type") && list_value["_type"] == "BinOp") &&
+    (list_value["op"]["_type"] == "Mult"))
   {
-    // Handle cases like x = [0] * 5
-    if (list_value["op"]["_type"] == "Mult")
-    {
-      exprt left_expr = get_expr_helper(list_value["left"]);
-      exprt right_expr = get_expr_helper(list_value["right"]);
+    exprt left_expr = get_expr_helper(list_value["left"]);
+    exprt right_expr = get_expr_helper(list_value["right"]);
 
-      typet list_type = (left_expr.is_symbol()) ? left_expr.type().subtype()
-                                                : right_expr.type().subtype();
-      exprt size = (left_expr.is_symbol()) ? right_expr : left_expr;
-      // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
-      // at the seam. Unlike build_array the size here is a runtime expression
-      // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
-      expr2tc array_size;
-      migrate_expr(size, array_size);
-      return lower_to_seam(
-        array_type2tc(migrate_type(list_type), array_size, false));
-    }
+    typet list_type = left_expr.is_symbol() ? left_expr.type().subtype()
+                                            : right_expr.type().subtype();
+    exprt size = left_expr.is_symbol() ? right_expr : left_expr;
+    // Phase 4.3 (Part IV §5): build the array type IREP2-internal and lower
+    // at the seam. Unlike build_array the size here is a runtime expression
+    // (e.g. `x = [0] * n`), so it is migrated in rather than a constant.
+    expr2tc array_size;
+    migrate_expr(size, array_size);
+    return lower_to_seam(
+      array_type2tc(migrate_type(list_type), array_size, false));
   }
 
   return typet();
 }
 
-const typet type_handler::get_list_type() const
+static const char *const list_type_id = "tag-struct __ESBMC_PyListObj";
+
+type2tc type_handler::get_list_type2() const
 {
   static const symbolt *list_type_symbol = nullptr;
-  const char *list_type_id = "tag-struct __ESBMC_PyListObj";
   list_type_symbol = converter_.symbol_table().find_symbol(list_type_id);
   assert(list_type_symbol);
-  // Phase 4.3 (Part IV §5): pointer-to-symbol built IREP2-internal (symbol type
-  // constructed natively, no legacy round-trip) and lowered at the seam.
-  return lower_to_seam(pointer_type2tc(symbol_type2tc(list_type_symbol->id)));
+  return pointer_type2tc(symbol_type2tc(list_type_symbol->id));
 }
+
+const typet type_handler::get_list_type() const
+{
+  return lower_to_seam(get_list_type2());
+}
+
+bool type_handler::is_list_type(const typet &t)
+{
+  return t.is_pointer() && is_list_model(t);
+}
+
+bool type_handler::is_list_model(const typet &t)
+{
+  // Only a symbol is migrated: migrate_type crashes on an array without a size.
+  const typet &model = t.is_pointer() ? t.subtype() : t;
+  return model.is_symbol() &&
+         to_symbol_type(migrate_type(model)).symbol_name == list_type_id;
+}
+
+static const char *const tagged_object_type_id = "tag-struct __ESBMC_PyObj";
 
 typet type_handler::get_tagged_object_type() const
 {
   static const symbolt *type = nullptr;
-  const char *type_id = "tag-struct __ESBMC_PyObj";
-  type = converter_.symbol_table().find_symbol(type_id);
+  type = converter_.symbol_table().find_symbol(tagged_object_type_id);
   assert(type);
   return symbol_typet(type->id);
 }
 
-bool type_handler::is_tagged_scalar_type(const typet &t) const
+bool type_handler::is_tagged_scalar_type(const typet &t)
 {
-  return t == get_tagged_object_type();
+  // Only a symbol is migrated: migrate_type crashes on an array without a size.
+  return t.is_symbol() &&
+         to_symbol_type(migrate_type(t)).symbol_name == tagged_object_type_id;
 }
 
 exprt type_handler::tagged_scalar_type_id(const typet &type) const
 {
   constant_exprt type_id(size_type());
   type_id.set_value(integer2binary(
-    std::hash<std::string>{}(type_to_string(type)),
+    std::hash<std::string>{}(element_type_name(type)),
     config.ansi_c.address_width));
   return type_id;
 }
@@ -1303,9 +1390,10 @@ exprt type_handler::tagged_scalar_type_matches(
   const exprt &tagged_type_id,
   const typet &literal_type) const
 {
+  const type2tc probe = python_expr::scalar_probe_type(literal_type);
   if (
-    !literal_type.is_bool() && !literal_type.is_signedbv() &&
-    !literal_type.is_unsignedbv())
+    !is_bool_type(probe) && !is_signedbv_type(probe) &&
+    !is_unsignedbv_type(probe))
     return python_expr::build_equal(
       tagged_type_id, tagged_scalar_type_id(literal_type));
 
@@ -1314,6 +1402,14 @@ exprt type_handler::tagged_scalar_type_matches(
   return python_expr::build_or(
     python_expr::build_equal(tagged_type_id, int_id),
     python_expr::build_equal(tagged_type_id, bool_id));
+}
+
+exprt type_handler::tagged_scalar_is_number(const exprt &tagged_type_id) const
+{
+  return python_expr::build_or(
+    tagged_scalar_type_matches(tagged_type_id, long_long_int_type()),
+    python_expr::build_equal(
+      tagged_type_id, tagged_scalar_type_id(double_type())));
 }
 
 exprt type_handler::tagged_scalar_byte_size(const exprt &value) const
@@ -1341,10 +1437,23 @@ bool type_handler::is_string_type(const typet &t) const
 
 bool type_handler::is_numeric_scalar_type(const typet &t) const
 {
-  if (t.is_floatbv() || t.is_bool())
+  return is_numeric_scalar_type(python_expr::scalar_probe_type(t));
+}
+
+bool type_handler::is_string_type(const type2tc &t) const
+{
+  if (is_array_type(t))
+    return type_utils::is_char_storage(to_array_type(t).subtype);
+  return is_pointer_type(t) &&
+         type_utils::is_char_storage(to_pointer_type(t).subtype);
+}
+
+bool type_handler::is_numeric_scalar_type(const type2tc &t) const
+{
+  if (is_floatbv_type(t) || is_bool_type(t))
     return true;
-  if (t.is_signedbv() || t.is_unsignedbv())
-    return bv_width(t) >= 16;
+  if (is_signedbv_type(t) || is_unsignedbv_type(t))
+    return t->get_width() >= 16;
   return false;
 }
 
@@ -1695,11 +1804,17 @@ typet type_handler::class_value_type()
 {
   struct_typet type;
   type.tag("__ESBMC_PyClass");
-  type.components().push_back(struct_typet::componentt("id", "id", int_type()));
+  type.components().emplace_back("id", "id", int_type());
   return type;
+}
+
+bool type_handler::is_class_value_type(const type2tc &type)
+{
+  return is_struct_type(type) && to_struct_type(type).name == "__ESBMC_PyClass";
 }
 
 bool type_handler::is_class_value_type(const typet &type)
 {
-  return type.is_struct() && to_struct_type(type).tag() == "__ESBMC_PyClass";
+  return type.is_struct() &&
+         is_class_value_type(migrate_struct_name(to_struct_type(type)));
 }

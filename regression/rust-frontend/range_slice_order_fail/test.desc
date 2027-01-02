@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 6 function rust::<std::ops::Range<usize> as std::slice::SliceIndex<\[u8\]>>::index\n\s+slice index starts at \{\} but ends at \{\}$
+^VERIFICATION FAILED$

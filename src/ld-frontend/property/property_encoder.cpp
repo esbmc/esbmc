@@ -1,4 +1,5 @@
 #include <ld-frontend/property/property_encoder.h>
+#include <ld-frontend/ir_gen/ld_converter.h>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
@@ -13,11 +14,6 @@ property_encoder::property_encoder(
   const std::string &source_file)
   : context_(context), source_file_(source_file)
 {
-}
-
-static std::string ld_name(const std::string &var)
-{
-  return "ld::" + var;
 }
 
 static std::string find_iec_operator(const std::string &s)

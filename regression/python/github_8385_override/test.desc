@@ -1,4 +1,4 @@
 CORE
 main.py
 
-^VERIFICATION SUCCESSFUL$
+attribute 'p' holds a 'A' and is assigned a 'B', which overrides 'f'

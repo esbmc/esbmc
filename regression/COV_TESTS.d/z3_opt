@@ -1,0 +1,4 @@
+regression/z3/z3_opt
+regression/z3/z3_opt_fail
+regression/z3/z3_opt_malformed
+regression/z3/z3_opt_unknown

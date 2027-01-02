@@ -8,6 +8,7 @@
 #include <ostream>
 #include <sstream>
 #include <util/base/prefix.h>
+#include <util/expr/type_byte_size.h>
 #include <fmt/format.h>
 // TODO: Do an points-to abstract interpreter
 std::shared_ptr<value_setst> cse_domaint::vsa = nullptr;
@@ -41,6 +42,7 @@ void cse_domaint::transform(
     collect_reallocs(code.source, reallocs);
     for (const expr2tc &r : reallocs)
       havoc_pointee(to_sideeffect2t(r).operand, to);
+    havoc_printf(code.source, to);
     make_expression_available(code.source);
     // Expressions that contain the target will need to be recomputed
     havoc_expr(code.target, to);
@@ -78,6 +80,7 @@ void cse_domaint::transform(
     // check still runs (#8006).
     if (is_code_free2t(instruction.code))
       havoc_pointee(to_code_free2t(instruction.code).operand, to);
+    havoc_printf(instruction.code, to);
     break;
   case FUNCTION_CALL:
   {
@@ -142,7 +145,8 @@ bool cse_domaint::merge(
     return true;
   }
 
-  if (!(to->is_target() || from->is_function_call()))
+  // Every RETURN reaches END_FUNCTION, which is not marked as a target.
+  if (!(to->is_target() || to->is_end_function() || from->is_function_call()))
   {
     bool changed = available_expressions != b.available_expressions;
     available_expressions = b.available_expressions;
@@ -153,7 +157,7 @@ bool cse_domaint::merge(
   for (auto it = available_expressions.begin();
        it != available_expressions.end();)
   {
-    if (b.available_expressions.count(*it))
+    if (b.available_expressions.contains(*it))
       ++it;
     else
       it = available_expressions.erase(it);
@@ -194,7 +198,7 @@ void cse_domaint::make_expression_available(const expr2tc &E)
     return;
   }
   // Skip sideeffects
-  if (is_sideeffect2t(E))
+  if (is_sideeffect2t(E) || is_code_printf2t(E))
     return;
 
   // TODO: I hate floats
@@ -251,14 +255,9 @@ bool cse_domaint::should_remove_expr(const irep_idt &sym, const expr2tc &E)
 
 void cse_domaint::havoc_symbol(const irep_idt &sym)
 {
-  std::vector<expr2tc> to_remove;
-  for (auto x : available_expressions)
-  {
-    if (should_remove_expr(sym, x))
-      to_remove.push_back(x);
-  }
-  for (auto x : to_remove)
-    available_expressions.erase(x);
+  std::erase_if(available_expressions, [&](const expr2tc &x) {
+    return should_remove_expr(sym, x);
+  });
 }
 
 static void collect_dereferences(const expr2tc &e, std::vector<expr2tc> &dest)
@@ -394,16 +393,10 @@ void cse_domaint::havoc_expr(
 
   // `*q + 1` reads x when q may point to x, whether x was written directly or
   // through another pointer (#7992).
-  std::vector<expr2tc> to_remove;
-  for (auto x : available_expressions)
-  {
-    if (
-      should_remove_expr(target, x) ||
-      (vsa != nullptr && may_read_through_pointer(x, written, i_it)))
-      to_remove.push_back(x);
-  }
-  for (auto x : to_remove)
-    available_expressions.erase(x);
+  std::erase_if(available_expressions, [&](const expr2tc &x) {
+    return should_remove_expr(target, x) ||
+           (vsa != nullptr && may_read_through_pointer(x, written, i_it));
+  });
 }
 
 void cse_domaint::havoc_pointee(
@@ -420,6 +413,20 @@ void cse_domaint::havoc_pointee(
   }
 
   havoc_expr(dereference2tc(to_pointer_type(ptr->type).subtype, ptr), i_it);
+}
+
+void cse_domaint::havoc_printf(
+  const expr2tc &code,
+  const goto_programt::const_targett &i_it)
+{
+  if (!is_code_printf2t(code))
+    return;
+
+  for (const expr2tc &operand : to_code_printf2t(code).operands)
+    if (
+      is_pointer_type(operand) &&
+      !is_constant_string2t(get_base_object(operand)))
+      havoc_pointee(operand, i_it);
 }
 
 bool goto_cse::runOnProgram(goto_functionst &F)
@@ -450,7 +457,7 @@ goto_cse::obtain_max_sub_expr(const expr2tc &e, const cse_domaint &state) const
   if (is_array_type(e->type))
     return expr2tc();
 
-  if (state.available_expressions.count(e))
+  if (state.available_expressions.contains(e))
     return e;
 
   expr2tc result = expr2tc();
@@ -541,7 +548,7 @@ static void forget_stale_symbols(
     initialized.clear();
   else
     std::erase_if(initialized, [&state](const expr2tc &e) {
-      return !state.available_expressions.count(e);
+      return !state.available_expressions.contains(e);
     });
 }
 
@@ -554,8 +561,8 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
   // statements
   //    and check if any sub-expr is already available
   std::unordered_set<expr2tc, irep2_hash> expressions_set;
-  for (auto it = (F.second.body).instructions.begin();
-       it != (F.second.body).instructions.end();
+  for (auto it = F.second.body.instructions.begin();
+       it != F.second.body.instructions.end();
        ++it)
   {
     const cse_domaint &state = available_expressions[it];
@@ -569,7 +576,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
 
   // 2. Instrument new tmp symbols at the start of the function
   std::unordered_map<expr2tc, expr2tc, irep2_hash> expr2symbol;
-  auto it = (F.second.body).instructions.begin();
+  auto it = F.second.body.instructions.begin();
   const cse_domaint &state = available_expressions[it];
   for (const expr2tc &e : expressions_set)
   {
@@ -577,7 +584,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     symbolt *symbol_in_context = context.move_symbol_to_context(symbol);
     const expr2tc &symbol_as_expr = symbol2tc(e->type, symbol_in_context->id);
 
-    if (state.available_expressions.count(e))
+    if (state.available_expressions.contains(e))
     {
       // TMP_SYMBOL = e;
       goto_programt::instructiont init;
@@ -600,8 +607,8 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
   std::unordered_set<expr2tc, irep2_hash> initialized;
   bool after_call = false;
   // 3. Final step, let's initialize the symbols and replace the expressions!
-  for (auto it = (F.second.body).instructions.begin();
-       it != (F.second.body).instructions.end();
+  for (auto it = F.second.body.instructions.begin();
+       it != F.second.body.instructions.end();
        ++it)
   {
     if (!available_expressions.target_is_mapped(it))
@@ -664,9 +671,9 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
     }
 
     std::unordered_set<expr2tc, irep2_hash> local_initialized;
-    for (auto &x : matched_pre_expressions)
+    for (const auto &x : matched_pre_expressions)
     {
-      if (!state.available_expressions.count(x) || !initialized.count(x))
+      if (!state.available_expressions.contains(x) || !initialized.contains(x))
       {
         goto_programt::instructiont instruction;
         instruction.make_assignment();
@@ -679,14 +686,14 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
       }
     }
 
-    if (!matched_post_expressions.size())
+    if (matched_post_expressions.empty())
       continue;
 
     // So far, only assignments are supported
-    for (auto &x : matched_post_expressions)
+    for (const auto &x : matched_post_expressions)
     {
       // First time seeing the expr
-      if (!state.available_expressions.count(x) || !initialized.count(x))
+      if (!state.available_expressions.contains(x) || !initialized.contains(x))
       {
         goto_programt::instructiont instruction;
         instruction.make_assignment();
@@ -694,7 +701,7 @@ bool goto_cse::runOnFunction(std::pair<const irep_idt, goto_functiont> &F)
         instruction.location = it->location;
         instruction.function = it->function;
 
-        if (!local_initialized.count(x))
+        if (!local_initialized.contains(x))
         {
           F.second.body.insert_swap(it, instruction);
           initialized.insert(x);

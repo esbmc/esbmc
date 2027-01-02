@@ -1,0 +1,5 @@
+CORE
+main.py
+--incremental-bmc
+FAILED .*assertion c\[0\] > 1.0$
+^VERIFICATION FAILED$

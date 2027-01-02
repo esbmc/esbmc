@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: last == x
+^VERIFICATION FAILED$

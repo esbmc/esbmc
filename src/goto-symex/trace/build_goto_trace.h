@@ -9,11 +9,6 @@ void build_goto_trace(
   smt_convt &smt_conv,
   goto_tracet &goto_trace);
 
-void build_successful_goto_trace(
-  const symex_target_equationt &target,
-  const namespacet &ns,
-  goto_tracet &goto_trace);
-
 expr2tc build_lhs(smt_convt &smt_conv, const expr2tc &lhs);
 expr2tc build_rhs(smt_convt &smt_conv, const expr2tc &rhs);
 

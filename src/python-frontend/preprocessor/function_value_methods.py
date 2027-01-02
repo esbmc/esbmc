@@ -10,6 +10,8 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
+from preprocessor.binding_sites import (classes_by_name, is_read, mentions, names_in, parent_map,
+                                        stored_names)
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -18,10 +20,6 @@ BOUND = "_esbmc_bm_"
 KIND_ATTRIBUTE = "esbmc_kind"
 _DYNAMIC = {"getattr", "setattr", "delattr", "hasattr", "vars", "locals", "globals", "eval", "exec"}
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-
-
-def _module_classes(module):
-    return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
 
 
 def _is_local_to(fn, name):
@@ -121,6 +119,7 @@ def _returned_methods(fn, table):
 
 
 def _always_returns(block):
+    """Whether every path through `block` ends in a `return` or a `raise`."""
     if not block:
         return False
     last = block[-1]
@@ -131,10 +130,7 @@ def _always_returns(block):
 
 def _self_is_contained(fn):
     """`self` is only read, and only as the receiver of an attribute."""
-    parents = {}
-    for node in ast.walk(fn):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(fn)
     for node in ast.walk(fn):
         if isinstance(node, ast.Name) and node.id == "self" and not (
                 isinstance(node.ctx, ast.Load) and isinstance(parents.get(id(node)), ast.Attribute)
@@ -152,14 +148,10 @@ def _method_is_plain(method):
 
 def _receiver_uses_are_attributes(module, name):
     """Every read of `name` is the receiver of an attribute: it is never passed on or stored."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     return all(
         isinstance(parents.get(id(n)), ast.Attribute) and parents[id(n)].value is n
-        for n in _module_scope_walk(module, name)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+        for n in _module_scope_walk(module, name) if is_read(n, name))
 
 
 def _stores_a_method_name(module, names):
@@ -171,10 +163,7 @@ def _stores_a_method_name(module, names):
 
 def _calls_of(module, receiver, method):
     """The `receiver.method(...)` call nodes, or None when `receiver.method` is read otherwise."""
-    parents = {}
-    for node in ast.walk(module):
-        for child in ast.iter_child_nodes(node):
-            parents[id(child)] = node
+    parents = parent_map(module)
     calls = []
     for node in _module_scope_walk(module, receiver):
         if isinstance(node, ast.Attribute) and node.attr == method and isinstance(
@@ -236,7 +225,7 @@ def _lift_returner(module, receiver, method, fn, table, anchor):
     """The module-level function for `receiver.method`, and the names it returns."""
     import copy
     names = _returned_methods(fn, table)
-    if names is None or len(set(names)) < 2 or not _self_is_contained(fn):
+    if names is None or not _self_is_contained(fn):
         return None
     if not all(_method_is_plain(table[m]) for m in set(names)):
         return None
@@ -270,12 +259,7 @@ def _method_value_nodes(expr):
 
 
 def _locals_of(fn):
-    names = {a.arg for a in fn.args.args}
-    names |= {
-        n.id
-        for n in ast.walk(fn) if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
-    }
-    return names
+    return {a.arg for a in fn.args.args} | stored_names([fn])
 
 
 def _has_plain_signature(fn):
@@ -298,7 +282,7 @@ def _is_liftable(receiver, fn, arity):
         return False
     if _has_scope_or_flow_node(fn) or not _self_is_contained(fn):
         return False
-    uses_self = any(isinstance(n, ast.Name) and n.id == "self" for n in ast.walk(fn))
+    uses_self = mentions(fn, "self")
     return not (uses_self and receiver in _locals_of(fn))
 
 
@@ -392,12 +376,12 @@ def _lift_returners(module, receiver, assign, table):
 
 def lift_bound_methods(module):
     """Lift in place the bound methods that a module-level instance returns or is passed."""
-    names = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    names = names_in(module)
     if names & _DYNAMIC or any(
             isinstance(n, ast.Attribute) and n.attr in ("__dict__", "__class__")
             for n in ast.walk(module)):
         return False
-    classes = _module_classes(module)
+    classes = classes_by_name(module)
     changed = False
     for receiver, (assign, cls) in _instances(module, classes).items():
         table = _method_table(cls, classes)

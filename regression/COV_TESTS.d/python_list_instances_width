@@ -1,0 +1,4 @@
+regression/python/list_instances_eq
+regression/python/list_instances_eq_fail
+regression/python/list_instances_extend
+regression/python/list_instances_extend_fail

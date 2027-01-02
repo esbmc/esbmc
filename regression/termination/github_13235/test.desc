@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination --multi-property --max-k-step 12
+^Checking for a recurrent state, k = 7$
+^VERIFICATION SUCCESSFUL$

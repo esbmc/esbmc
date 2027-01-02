@@ -12,11 +12,13 @@ Most ESBMC modes prove *safety* — that nothing bad happens within a bound. The
 esbmc file.c --termination
 ```
 
-A `VERIFICATION SUCCESSFUL` here means every loop in the program is guaranteed to
-finish; a `VERIFICATION FAILED` means ESBMC found an input under which some loop
-runs forever, and reports the non-terminating execution as a counterexample.
-Termination is undecidable in general [1], so — like every other ESBMC mode —
-the analysis is sound but incomplete: it answers `TRUE`, `FALSE`, or `UNKNOWN`.
+A `VERIFICATION SUCCESSFUL` here means every loop in the program finishes on
+every input; a `VERIFICATION FAILED` means ESBMC found an input under which some
+loop runs forever, and reports the non-terminating execution as a
+counterexample. Termination is undecidable in general [1], so the analysis is
+incomplete: a run that settles neither way ends `VERIFICATION UNKNOWN`. Both
+definite verdicts are relative to ESBMC's models of the library and the
+environment, as in its other modes.
 
 ## Reduction to a safety property {#reduction}
 
@@ -33,14 +35,20 @@ only the concrete one.
 The two k-induction obligations then read directly as termination verdicts:
 
 - **Forward condition unsatisfiable at *k*** — from the concrete initial state,
-  no execution reaches a loop exit within *k* unwindings *because the loop has
-  fully unwound*. Every iteration is dominated by the guard, so the loop always
-  exits. **The program terminates.**
+  every execution leaves every loop within *k* iterations: all unwinding
+  assertions hold, for every input. **The program terminates.**
 - **Inductive step unsatisfiable at *k*** — from a havoc'd in-loop state, no
   execution can leave the loop within *k* iterations. An adversary controlling
   the inputs can stay inside forever. **A non-terminating execution exists.**
 
 Anything still open at the maximum *k* is reported as `UNKNOWN`.
+
+The inductive step assumes that each loop of the user's program is entered.
+Loops inside ESBMC's library models, such as the byte loop behind `memcpy` and
+`memset`, are exempt: their exits count only when the loop is entered, so a
+call that runs such a loop zero times, like `memset(NULL, 0, 0)`, is not
+reported as non-termination
+([#10863](https://github.com/esbmc/esbmc/pull/10863)).
 
 ## The three-pass pipeline {#pipeline}
 
@@ -51,11 +59,16 @@ returns a definite verdict:
 
 1. **Recurrent-set non-termination.** Looks for a cheap witness that a loop can
    stay live forever: a reachable set of states the loop can re-enter
-   indefinitely under some input. It targets `while (1)` controller loops that
-   read an input, validate it, and dispatch to a state-machine update — if the
-   solver finds an input under which no branch fires, the loop sits at a fixed
-   point and never exits. This pass only ever reports `FALSE` (non-terminating)
-   or abstains.
+   indefinitely under some input. It targets `while (1)` controller loops in
+   the entry function that read an input, check it against a finite set of
+   valid values, and dispatch to a state-machine update. Starting from the
+   globals' initial values, ESBMC runs the loop for every valid input, up to 24
+   iterations, and looks for a state that repeats before the loop exits. It
+   first runs the loop on concrete values and asks the solver only when that
+   search is inconclusive. A repeated state is a lasso: the inputs can drive
+   the loop around it forever. Because the search starts from the initial
+   state, a state the program never reaches cannot produce a verdict. This pass
+   only ever reports `FALSE` (non-terminating) or abstains.
 
 2. **Ranking-function synthesis.** Tries to *prove* termination by exhibiting a
    **ranking function** — an integer measure of the loop state that is bounded
@@ -65,13 +78,36 @@ returns a definite verdict:
    to hold [3], and discharges two SMT obligations per candidate: *bounded below*
    (the measure cannot drop under its floor while the guard holds) and *strict
    decrease* (every path through the body lowers it). When no single measure
-   works, a lexicographic pair of measures is tried. This pass only ever reports
-   `TRUE` (terminating) or abstains.
+   works, a lexicographic pair of measures is tried. If the guard yields no
+   measure that works, as with `while (x > 0 || y > 0)`, ESBMC guesses the
+   weights of a linear or lexicographic measure from sample transitions, checks
+   the measure at the variables' bit widths, and refines the weights with each
+   counterexample. A variable whose signed update can overflow is left out
+   ([#13789](https://github.com/esbmc/esbmc/pull/13789)). This pass only ever
+   reports `TRUE` (terminating) or abstains, and it abstains on a program that
+   starts threads.
 
 3. **k-induction on the markers.** If neither structural pass settles the loop,
    ESBMC falls back to the marker-and-havoc reduction of the previous section and
    lets the incremental [k-induction](/docs/theory/verification-algorithms#k-induction)
-   loop discharge it as an ordinary safety property.
+   loop discharge it as an ordinary safety property. At each *k*, between the
+   forward condition and the inductive step, a base case on a copy of the
+   program taken before the havoc also looks for a **recurrent state**: each
+   loop head saves the loop's state on a nondeterministically chosen visit and
+   asserts that no later visit repeats it. A loop that every jump from outside
+   enters at one place past its head, as `goto test;` does before a loop tested
+   at the bottom, is checked at that place instead
+   ([#13322](https://github.com/esbmc/esbmc/issues/13322)). Of the loops that
+   share a head, as a loop with two back edges does, the largest is checked
+   ([#14474](https://github.com/esbmc/esbmc/issues/14474)). A reachable state
+   that the loop returns to, such as that of a counter that resets, means the
+   loop can run forever, and ESBMC reports `Recurrent state shows a
+   non-terminating execution (k = N)`. Loops whose writes cannot be named
+   (through a pointer, a function pointer or recursion, or into an array of
+   non-constant size), loops entered at two places or
+   past their head at another loop's head or entry, programs that create
+   threads, and runs validating a violation witness are not checked this way
+   ([#10865](https://github.com/esbmc/esbmc/pull/10865)).
 
 The ordering is deliberate: the structural detectors are cheap and each covers a
 distinct shape (live controller loops; loops with an obvious decreasing measure),
@@ -86,7 +122,10 @@ non-terminating program terminates. Two places need care.
   from the guard only proves termination relative to facts the synthesiser can
   establish about the reachable loop-head states; ranking and reachability are
   proved together, not separately [3]. If the supporting invariant cannot be
-  established, the candidate is rejected rather than trusted.
+  established, the candidate is rejected rather than trusted. Releases up to
+  v9.0.1 could still report a loop that runs forever as terminating, for example
+  when an unsigned counter wraps past its exit value; this is fixed in v9.0.2
+  ([#13780](https://github.com/esbmc/esbmc/pull/13780)).
 - **The havoc must cover the variables termination depends on.** The inductive
   step is only a valid non-termination witness if the loop-head havoc actually
   freed every variable the loop's exit condition reads. A loop that exits on the
@@ -101,17 +140,56 @@ non-terminating program terminates. Two places need care.
 esbmc file.c --termination --max-inductive-step 3 --interval-analysis
 ```
 
-- `--termination` — enable the reduction and the three-pass pipeline above. It
-  is mutually exclusive with `--k-induction`: when both are given,
-  `--termination` takes priority and the run routes to the sequential
-  termination strategy, keeping the verdict deterministic (the parallel
-  k-induction driver has no termination handling).
+- `--termination` — enable the reduction and the three-pass pipeline above.
+  With `--k-induction-parallel` also given, `--termination` takes priority and
+  the run uses the sequential termination strategy, since the parallel
+  k-induction driver has no termination handling
+  (`src/esbmc/parseoptions/driver.cpp`).
 - `--max-inductive-step N` — cap how far the inductive step unwinds. The decisive
   non-termination proofs typically fire at small *k* (2 or 3), so a small cap is
   usually enough.
 - `--interval-analysis` — supply the ranking and recurrent-set passes with
   per-loop numeric bounds (see [Interval Analysis](/docs/theory/interval-analysis));
   tighter ranges help the supporting-invariant synthesis converge.
+
+## Witnesses {#witnesses}
+
+With `--witness-output-yaml` (or `--witness-output`), a termination verdict
+writes a witness whose specification is `F end` (`LTL(F end)` in GraphML):
+
+- **Non-termination.** A verdict from the recurrent-set pass, the
+  recurrent-state check or the inductive step writes a violation witness with
+  one `cycle` waypoint at the head of the
+  loop that can run forever or, from the recurrent-state check, at the place
+  past its head where that loop is entered.
+- **Termination by a ranking function.** The ranking pass writes a correctness
+  witness. Each top-level loop of `main` gets a `loop_transition_invariant`
+  stating that the measure decreases, e.g. `\at(x, AnyPrev) > x`, or one
+  disjunct per measure for a lexicographic proof. Inner loops, loops in called
+  functions, `do`-`while` loops and measures that read through a pointer get no
+  invariant.
+
+For the non-terminating loop `while (x > 0) x = 1;` on line 6:
+
+```sh
+esbmc file.c --termination --witness-output-yaml witness.yml
+```
+
+```yaml
+      specification: "F end"
+  ...
+        - waypoint:
+            type: "assumption"
+            action: "cycle"
+            constraint:
+              value: "1"
+              format: "c_expression"
+            location:
+              file_name: "file.c"
+              line: 6
+              column: 3
+              function: "main"
+```
 
 ## References
 

@@ -8,7 +8,7 @@
 /// irep2 symbol expressions.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -18,6 +18,7 @@
 #include <util/irep/std_expr.h>
 #include <util/message/message.h>
 #include <fstream>
+#include <regex>
 
 void solidity_convertert::get_symbol_decl_ref(
   const std::string &sym_name,
@@ -51,7 +52,10 @@ bool solidity_convertert::get_var_decl_ref(
   // Function to configure new_expr that has a +ve referenced id, referring to a
   // variable declaration
   assert(decl["nodeType"] == "VariableDeclaration");
-  std::string name, id;
+  if (is_unsupported_variable(decl))
+    return true;
+  std::string name;
+  std::string id;
   if (get_var_decl_name(decl, name, id))
     return true;
 
@@ -151,7 +155,8 @@ bool solidity_convertert::get_func_decl_ref(
     decl["nodeType"] == "EventDefinition" ||
     decl["nodeType"] == "ErrorDefinition");
 
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_function_definition_name(decl, name, id);
 
   if (context.find_symbol(id) != nullptr)
@@ -213,7 +218,8 @@ bool solidity_convertert::get_func_decl_this_ref(
   assert(
     !decl.empty() &&
     !decl.is_null()); // yet we cannot detect if it's a Dangling
-  std::string func_name, func_id;
+  std::string func_name;
+  std::string func_id;
   get_function_definition_name(decl, func_name, func_id);
   std::string current_contractName;
   get_current_contract_name(decl, current_contractName);
@@ -270,6 +276,29 @@ bool solidity_convertert::get_enum_member_ref(
   return false;
 }
 
+// type_descrpt: "t_enum$_E_$6", or "t_magic_meta_type_t_enum$_E_$6" for type(E)
+bool solidity_convertert::get_enum_member_count(
+  const nlohmann::json &type_descrpt,
+  size_t &count)
+{
+  const std::string id = type_descrpt["typeIdentifier"].get<std::string>();
+  std::smatch match;
+  if (!std::regex_search(id, match, std::regex(R"(t_enum\$_.*_\$(\d+))")))
+  {
+    log_error("cannot find the enum declared by {}", id);
+    return true;
+  }
+  const nlohmann::json &decl =
+    find_node_by_id(src_ast_json, std::stoi(match[1].str()));
+  if (decl.empty() || !decl.contains("members"))
+  {
+    log_error("cannot find enum definition {}", match[1].str());
+    return true;
+  }
+  count = decl["members"].size();
+  return false;
+}
+
 // get the esbmc built-in methods
 bool solidity_convertert::get_esbmc_builtin_ref(
   const nlohmann::json &decl,
@@ -289,7 +318,8 @@ bool solidity_convertert::get_esbmc_builtin_ref(
     return get_sol_builtin_ref(decl, new_expr);
 
   const std::string blt_name = decl["name"].get<std::string>();
-  std::string name, id;
+  std::string name;
+  std::string id;
 
   // "require" keyword is virtually identical to "assume"
   if (
@@ -317,8 +347,8 @@ bool solidity_convertert::get_esbmc_builtin_ref(
     code_typet convert_type;
     typet return_type;
     return_type = bool_t;
-    convert_type.return_type() = return_type;
-    type = convert_type;
+    convert_type.return_type() = std::move(return_type);
+    type = std::move(convert_type);
 
     new_expr = exprt("symbol", type);
     new_expr.identifier(id);
@@ -326,7 +356,7 @@ bool solidity_convertert::get_esbmc_builtin_ref(
 
     locationt loc;
     get_location_from_node(decl, loc);
-    new_expr.location() = loc;
+    new_expr.location() = std::move(loc);
     if (current_functionDecl)
       new_expr.location().function(current_functionName);
   }
@@ -361,6 +391,15 @@ bool solidity_convertert::get_sol_builtin_ref(
       // this means it's not a builtin function
       return true;
 
+    // a declaration in the source shadows the builtin of the same name
+    const nlohmann::json &callee = expr["expression"];
+    if (
+      !check_intrinsic_function(callee) &&
+      callee.contains("referencedDeclaration") &&
+      callee["referencedDeclaration"].is_number_integer() &&
+      callee["referencedDeclaration"].get<int>() >= 0)
+      return true;
+
     std::string name = expr["expression"]["name"].get<std::string>();
     std::string id = "c:@F@" + name;
     if (context.find_symbol(id) == nullptr)
@@ -383,6 +422,17 @@ bool solidity_convertert::get_sol_builtin_ref(
         if (get_expr(expr["expression"], dump))
           return true;
         SolidityGrammar::SolType sol_st = get_sol_type(dump.type());
+        if (sol_st == SolidityGrammar::SolType::ENUM)
+        {
+          size_t count;
+          if (
+            get_enum_member_count(
+              expr["expression"]["typeDescriptions"], count))
+            return true;
+          new_expr = from_integer(name == "max" ? count - 1 : 0, dump.type());
+          new_expr.location() = std::move(l);
+          return false;
+        }
         // extract integer width: e.g. UINT8 => "UINT" + "8"
         std::string sol_str = SolidityGrammar::sol_type_to_str(sol_st);
         std::string type = (sol_str[0] == 'U') ? "UINT" : "INT";
@@ -403,8 +453,8 @@ bool solidity_convertert::get_sol_builtin_ref(
           uint_type()));
         call.arguments().push_back(is_signed);
 
-        new_expr = call;
-        new_expr.location() = l;
+        new_expr = std::move(call);
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "creationCode" || name == "runtimeCode")
@@ -412,7 +462,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         // nondet Bytes
         get_library_function_call_no_args(
           "_" + name, "c:@F@_" + name, uint_type(), l, new_expr);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "interfaceId")
@@ -424,7 +474,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           unsignedbv_typet(32),
           l,
           new_expr);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "name")
@@ -441,7 +491,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           cname = ts;
 
         new_expr = string_constantt(cname);
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "wrap" || name == "unwrap")
@@ -451,7 +501,7 @@ bool solidity_convertert::get_sol_builtin_ref(
         assert(UserDefinedVarMap.count(udv) > 0);
         typet t = UserDefinedVarMap[udv];
         new_expr = typecast_exprt(t); // we will set the op0 later
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "length")
@@ -464,7 +514,9 @@ bool solidity_convertert::get_sol_builtin_ref(
           get_type_description(expr["expression"]["typeDescriptions"], base_t))
           return true;
         SolidityGrammar::SolType solt = get_sol_type(base_t);
-        if (
+        if (is_mapping_array_handle(base_t))
+          new_expr = get_mapping_array_member(base, base_t, name, l);
+        else if (
           solt == SolidityGrammar::SolType::ARRAY ||
           solt == SolidityGrammar::SolType::ARRAY_LITERAL ||
           solt == SolidityGrammar::SolType::DYNARRAY)
@@ -504,7 +556,7 @@ bool solidity_convertert::get_sol_builtin_ref(
               l,
               length_expr);
             length_expr.arguments().push_back(base);
-            new_expr = length_expr;
+            new_expr = std::move(length_expr);
           }
           else
           {
@@ -517,11 +569,15 @@ bool solidity_convertert::get_sol_builtin_ref(
               uint_type());
           }
         }
+        else if (is_bytesN_type(base_t))
+          new_expr =
+            from_integer(std::stoul(get_sol_bytesn_size(base_t)), size_type());
+        else if (is_bytes_type(base_t) && !is_byte_type(base.type()))
+          // msg.data, address(x).code, type(C).creationCode: the models only
+          // give an opaque integer, so any length is possible
+          get_nondet_expr(size_type(), new_expr);
         else if (is_byte_type(base_t))
-        {
-          member_exprt len(base, "length", size_type());
-          new_expr = len;
-        }
+          new_expr = member_exprt(base, "length", size_type());
         else
         {
           log_error(
@@ -529,7 +585,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             SolidityGrammar::sol_type_to_str(solt));
           return true;
         }
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "push" || name == "pop")
@@ -548,7 +604,9 @@ bool solidity_convertert::get_sol_builtin_ref(
         locationt l;
         get_location_from_node(expr, l);
 
-        if (
+        if (is_mapping_array_handle(base_t))
+          new_expr = get_mapping_array_member(base, base_t, name, l);
+        else if (
           solt == SolidityGrammar::SolType::DYNARRAY &&
           get_sol_mapping_array(base_t))
         {
@@ -607,7 +665,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             exprt idx_expr = index_exprt(base, len_ref, elem_type);
             exprt assign_elem = side_effect_exprt("assign", elem_type);
 
-            if (func["arguments"].size() == 0)
+            if (func["arguments"].empty())
             {
               // push() with no args: zero value
               exprt zero_val = gen_zero(elem_type);
@@ -618,7 +676,8 @@ bool solidity_convertert::get_sol_builtin_ref(
               exprt val;
               if (get_expr(func["arguments"][0], expr["argumentTypes"][0], val))
                 return true;
-              solidity_gen_typecast(ns, val, elem_type);
+              val = make_struct_with_own_arrays(val, true, l);
+              c_implicit_typecast(val, elem_type, ns);
               assign_elem.copy_to_operands(idx_expr, val);
             }
             convert_expression_to_code(assign_elem);
@@ -653,7 +712,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             find_last_parent(src_ast_json["nodes"], expr);
           assert(!func.empty());
           exprt args;
-          if (func["arguments"].size() == 0)
+          if (func["arguments"].empty())
           {
             // Generate a default value for the element type
             exprt default_value = gen_zero(base_t.subtype());
@@ -741,7 +800,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             mem.arguments().push_back(size_of);
           }
 
-          new_expr = mem;
+          new_expr = std::move(mem);
         }
         else if (is_bytes_type(base_t))
         {
@@ -752,9 +811,7 @@ bool solidity_convertert::get_sol_builtin_ref(
           get_library_function_call_no_args(
             fname, "c:@F@" + fname, empty_typet(), l, mem);
 
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
           mem.arguments().push_back(address_of_exprt(base));
           if (name == "push")
           {
@@ -763,22 +820,35 @@ bool solidity_convertert::get_sol_builtin_ref(
               find_last_parent(src_ast_json["nodes"], expr);
             assert(!func.empty());
 
-            if (func["arguments"].size() == 0)
+            if (func["arguments"].empty())
               // x.push() == x.push(0x00)
               value_expr = gen_zero(uint_type());
-            else if (
-              get_expr(
-                func["arguments"][0], expr["argumentTypes"][0], value_expr))
-              return true;
+            else
+            {
+              const nlohmann::json bytes1 = {
+                {"typeIdentifier", "t_bytes1"}, {"typeString", "bytes1"}};
+              const nlohmann::json &arg_type = expr["argumentTypes"][0];
+              const bool is_string =
+                arg_type["typeIdentifier"].get<std::string>().starts_with(
+                  "t_stringliteral_");
+              if (
+                get_expr(
+                  func["arguments"][0],
+                  is_string ? bytes1 : arg_type,
+                  value_expr))
+                return true;
+              if (is_bytesN_type(value_expr.type()))
+                convert_type_expr(ns, value_expr, unsigned_char_type(), expr);
+            }
 
             // push value must be byte-sized
             if (value_expr.type() != unsigned_char_type())
-              solidity_gen_typecast(ns, value_expr, unsigned_char_type());
+              c_implicit_typecast(value_expr, unsigned_char_type(), ns);
             mem.arguments().push_back(value_expr);
           }
           mem.arguments().push_back(pool_member);
 
-          new_expr = mem;
+          new_expr = std::move(mem);
         }
         else
         {
@@ -788,7 +858,7 @@ bool solidity_convertert::get_sol_builtin_ref(
             SolidityGrammar::sol_type_to_str(solt));
           return true;
         }
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
       else if (name == "concat")
@@ -848,14 +918,12 @@ bool solidity_convertert::get_sol_builtin_ref(
             next.arguments().push_back(args[i]);
             result = next;
           }
-          new_expr = result;
+          new_expr = std::move(result);
         }
         else if (base_name == "bytes")
         {
           // bytes.concat: fold into nested binary bytes_dynamic_concat calls
-          exprt pool_member;
-          if (get_dynamic_pool(expr, pool_member))
-            return true;
+          const exprt pool_member = get_dynamic_pool();
 
           const symbolt *sym = context.find_symbol("c:@F@bytes_dynamic_concat");
           if (!sym)
@@ -887,12 +955,12 @@ bool solidity_convertert::get_sol_builtin_ref(
             next.arguments().push_back(pool_member);
             result = next;
           }
-          new_expr = result;
+          new_expr = std::move(result);
         }
         else
           return true;
 
-        new_expr.location() = l;
+        new_expr.location() = std::move(l);
         return false;
       }
     }
@@ -932,6 +1000,6 @@ bool solidity_convertert::get_sol_builtin_ref(
   else
     return true;
 
-  new_expr.location() = l;
+  new_expr.location() = std::move(l);
   return false;
 }

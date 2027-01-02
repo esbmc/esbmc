@@ -1,0 +1,4 @@
+CORE
+main.rs
+
+^unsupported Rust thread-local of a type with drop glue at .*main.rs:8:1: 8:67$

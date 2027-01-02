@@ -2,6 +2,13 @@
 # canonical ENABLE_<solver> flag so the suite still builds when the user
 # disables a solver.
 
+new_unit_test(solver_unsat_assumptions_test
+              "solver_unsat_assumptions.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+# solver_config.h says which backends this build has.
+target_include_directories(solver_unsat_assumptions_test
+  PRIVATE ${CMAKE_BINARY_DIR}/src/solvers)
+
 if(ENABLE_Z3)
   # Link against `solverz3` (the static lib carrying z3_conv.cpp) rather
   # than ${Z3_LIB} directly: solverz3 already pulls in fmt::fmt, the right
@@ -46,10 +53,25 @@ if(ENABLE_BITWUZLA)
   target_include_directories(bitwuzla_sort_cache_test
     PRIVATE ${CMAKE_SOURCE_DIR}/src/solvers/bitwuzla)
 
+  # Any backend would do: the table is in smt_solver_baset.
+  new_unit_test(member_positions_test "member_positions.test.cpp"
+                "solvers;util_esbmc;filesystem;bigint")
+
   new_unit_test(solver_assumptions_test "solver_assumptions.test.cpp"
                 "solvers;util_esbmc;filesystem;bigint")
 
   new_unit_test(int_to_ptr_push_pop_test "int_to_ptr_push_pop.test.cpp"
+                "solvers;util_esbmc;filesystem;bigint")
+
+  # Forks a child per allocation failure point.
+  if(NOT WIN32)
+    new_unit_test(bitwuzla_out_of_memory_test
+                  "bitwuzla_out_of_memory.test.cpp"
+                  "solvers;util_esbmc;filesystem;bigint")
+  endif()
+
+  new_unit_test(bitwuzla_frees_its_terms_test
+                "bitwuzla_frees_its_terms.test.cpp"
                 "solvers;util_esbmc;filesystem;bigint")
 endif()
 
@@ -77,8 +99,20 @@ new_unit_test(simplification_equivalence_test
 new_unit_test(tuple_node_update_test "tuple_node_update.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")
 
+new_unit_test(reencode_keeps_sources_test "reencode_keeps_sources.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+# solver_config.h says which backends this build has.
+target_include_directories(reencode_keeps_sources_test
+  PRIVATE ${CMAKE_BINARY_DIR}/src/solvers)
+
+new_unit_test(byte_extract_array_source_test "byte_extract_array_source.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+
 # Bounds on a tuple field index, over both flatteners. The mismatch that made
 # them read and write out of bounds needs an expression whose struct type
 # disagrees with its AST's sort, which no C input produces.
 new_unit_test(tuple_field_bounds_test "tuple_field_bounds.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+
+new_unit_test(pointer_member_offset_test "pointer_member_offset.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")

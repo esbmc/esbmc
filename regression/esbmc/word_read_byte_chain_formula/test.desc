@@ -1,0 +1,4 @@
+CORE
+main.c
+--force-malloc-success --program-only
+WITH \[3:=0\] WITH \[7:=0\] WITH \[11:=0\] WITH \[15:=0\]\)\[

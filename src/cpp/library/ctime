@@ -9,6 +9,7 @@ namespace std
 using ::clock_t;
 using ::size_t;
 using ::time_t;
+using ::timespec;
 using ::tm;
 
 using ::asctime;
@@ -20,4 +21,5 @@ using ::localtime;
 using ::mktime;
 using ::strftime;
 using ::time;
+using ::timespec_get;
 } // namespace std

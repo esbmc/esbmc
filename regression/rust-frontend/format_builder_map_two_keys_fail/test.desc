@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  attempted to begin a new map entry without completing the previous one
+^VERIFICATION FAILED$

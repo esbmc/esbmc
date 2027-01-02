@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_thread_arg_callee_local
+regression/esbmc-unix/partial_order_thread_arg_callee_local_fail
+regression/esbmc-unix/partial_order_thread_arg_callee_local_expired_fail
+regression/esbmc-unix/partial_order_thread_arg_nested_local
+regression/esbmc-unix/partial_order_thread_arg_nested_local_fail

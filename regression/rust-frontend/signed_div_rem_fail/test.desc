@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: z / 2 == -4
+^VERIFICATION FAILED$

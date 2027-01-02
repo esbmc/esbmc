@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --goto2lean-program --ir
+^ERROR: goto2lean: unsupported --ir: the Lean semantics covers bit-vectors only$

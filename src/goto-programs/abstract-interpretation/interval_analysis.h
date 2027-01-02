@@ -27,7 +27,7 @@ void interval_analysis(
   const namespacet &ns,
   const optionst &options,
   bool continue_past_failed_assertions,
-  const INTERVAL_INSTRUMENTATION_MODE instrument_mode =
+  INTERVAL_INSTRUMENTATION_MODE instrument_mode =
     INTERVAL_INSTRUMENTATION_MODE::GUARD_INSTRUCTIONS_LOCAL);
 
 /// Post-k-induction loop-bounds instrumentation.

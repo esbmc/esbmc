@@ -34,6 +34,7 @@
 #include <util/irep/std_code.h>
 #include <util/expr/string_constant.h>
 #include <util/expr/symbolic_types.h>
+#include <util/irep/migrate.h>
 #include <util/expr/type_byte_size.h>
 
 #include <algorithm>
@@ -158,6 +159,22 @@ void python_converter::load_c_intrisics(code_blockt &)
 
   auto type2 = array_typet(size_type(), exprt("infinity"));
   add_global_static_variable(symbol_table_, type2, "__ESBMC_alloc_size");
+
+  symbolt *int_type_id = symbol_table_.find_symbol("c:@__ESBMC_int_type_id");
+  if (int_type_id && config.options.get_bool_option("int-encoding"))
+    int_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(long_long_int_type()));
+
+  symbolt *ptr_type_id = symbol_table_.find_symbol("c:@__ESBMC_ptr_type_id");
+  if (ptr_type_id)
+    ptr_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(pointer_typet(empty_typet())));
+
+  symbolt *float_type_id =
+    symbol_table_.find_symbol("c:@__ESBMC_float_type_id");
+  if (float_type_id)
+    float_type_id->set_value(
+      type_handler_.tagged_scalar_type_id(double_type()));
 }
 
 ///  Creates ``__name__`` and ``__file__``; ``__doc__`` / ``__package__``
@@ -165,7 +182,7 @@ void python_converter::load_c_intrisics(code_blockt &)
 void python_converter::create_builtin_symbols()
 {
   const std::string module_name =
-    current_python_file.substr(0, current_python_file.find_last_of("."));
+    current_python_file.substr(0, current_python_file.find_last_of('.'));
 
   locationt location;
   location.set_file(current_python_file.c_str());
@@ -214,7 +231,7 @@ void python_converter::create_builtin_symbols()
   else
   {
     size_t last_slash = current_python_file.find_last_of("/\\");
-    size_t last_dot = current_python_file.find_last_of(".");
+    size_t last_dot = current_python_file.find_last_of('.');
     if (
       last_slash != std::string::npos && last_dot != std::string::npos &&
       last_dot > last_slash)
@@ -287,8 +304,14 @@ static void add_function_stub(
 
 nlohmann::json python_converter::callable_function_stubs() const
 {
+  return callable_function_stubs(*ast_json);
+}
+
+nlohmann::json
+python_converter::callable_function_stubs(const nlohmann::json &module) const
+{
   nlohmann::json stubs = nlohmann::json::array();
-  for (const auto &stmt : (*ast_json)["body"])
+  for (const auto &stmt : module["body"])
   {
     const std::string type = stmt.value("_type", "");
     if (type == "FunctionDef")
@@ -319,8 +342,14 @@ nlohmann::json python_converter::callable_function_stubs() const
 
 nlohmann::json python_converter::kind_module_body() const
 {
-  nlohmann::json body = callable_function_stubs();
-  for (const auto &stmt : (*ast_json)["body"])
+  return kind_module_body(*ast_json);
+}
+
+nlohmann::json
+python_converter::kind_module_body(const nlohmann::json &module) const
+{
+  nlohmann::json body = callable_function_stubs(module);
+  for (const auto &stmt : module["body"])
     body.push_back(stmt);
   return body;
 }
@@ -442,7 +471,7 @@ bool python_converter::import_one_module(
       imported_annotator.add_extra_subscript_inference_source(entry.second);
   imported_annotator.add_type_annotation();
 
-  exprt imported_code = with_ast(&nested_module_json, [&]() {
+  exprt imported_code = with_ast(&nested_module_json, [&] {
     // Pre-register this module's annotated globals before converting its body
     // so that its methods can reference module globals declared textually
     // after the class that uses them (Python LEGB forward reference). The main
@@ -488,7 +517,7 @@ void python_converter::pre_collect_import(
     node.value("module_unmodelled", false))
     return;
   const std::string module_name = import_module_name(node);
-  if (module_ast_pool_.count(module_name))
+  if (module_ast_pool_.contains(module_name))
     return;
   std::ifstream f = locator.open_module_file(module_name);
   if (!f.is_open())
@@ -521,15 +550,7 @@ void python_converter::pre_collect_module_asts(
   if (!module_ast.contains("body") || !module_ast["body"].is_array())
     return;
 
-  for (const auto &elem : module_ast["body"])
-  {
-    try_collect(elem);
-    if (
-      elem["_type"] == "FunctionDef" && elem.contains("body") &&
-      elem["body"].is_array())
-      for (const auto &stmt : elem["body"])
-        try_collect(stmt);
-  }
+  json_utils::for_each_import(module_ast["body"], try_collect);
 }
 
 void python_converter::convert_module_imports(code_blockt &all_imports_block)
@@ -550,6 +571,10 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
   for (auto &entry : module_ast_pool_)
     modules.push_back({&entry.second, &entry.second, entry.first});
   python_param_annotations::propagate_tuple_list_params(modules);
+  // The scalar pass may point the entry module's calls at the copies it makes
+  // of an imported function (#10431). The entry AST is the front end's own,
+  // not yet converted.
+  modules.front().write = const_cast<nlohmann::json *>(ast_json);
   python_param_annotations::propagate_scalar_params(modules);
 
   auto convert_import = [&](const nlohmann::json &node) {
@@ -584,22 +609,14 @@ void python_converter::convert_module_imports(code_blockt &all_imports_block)
       locator.module_path(module_name));
   };
 
-  for (const auto &elem : (*ast_json)["body"])
-    if (elem["_type"] == "ImportFrom" || elem["_type"] == "Import")
-      convert_import(elem);
-
-  // Do the same for imports that appear directly inside functions.
-  for (const auto &elem : (*ast_json)["body"])
-  {
-    if (
-      elem["_type"] != "FunctionDef" || !elem.contains("body") ||
-      !elem["body"].is_array())
-      continue;
-
-    for (const auto &stmt : elem["body"])
-      if (stmt["_type"] == "ImportFrom" || stmt["_type"] == "Import")
-        convert_import(stmt);
-  }
+  // numpy goes first: a class imported ahead of it may hold an array its
+  // importer assigns, typed by probing the numpy call (numpy_call_type).
+  for (const bool numpy : {true, false})
+    json_utils::for_each_import(
+      (*ast_json)["body"], [&](const nlohmann::json &elem) {
+        if ((import_module_name(elem) == "numpy") == numpy)
+          convert_import(elem);
+      });
 
   is_importing_module = false;
   current_python_file = main_python_file;
@@ -626,7 +643,7 @@ void python_converter::convert_extra_translation_unit(
   if (!extra_imports_block.operands().empty())
     init_code.copy_to_operands(extra_imports_block);
 
-  exprt extra_block = with_ast(&extra_ast, [&]() {
+  exprt extra_block = with_ast(&extra_ast, [&] {
     preregister_global_variables(extra_ast["body"]);
     return get_block(extra_ast["body"]);
   });
@@ -756,7 +773,7 @@ void python_converter::collect_model_namespaces()
   std::set<std::string> seen;
   symbol_table_.foreach_operand([&](const symbolt &sym) {
     const std::string id = sym.id.as_string();
-    if (id.compare(0, prefix.size(), prefix) != 0)
+    if (!id.starts_with(prefix))
       return;
     const std::size_t at = id.find('@', prefix.size());
     const std::string ns =
@@ -835,11 +852,11 @@ void python_converter::build_models_block(
     model_file.close();
 
     bool imported = false;
-    size_t pos = file.rfind("/");
+    size_t pos = file.rfind('/');
     if (pos != std::string::npos)
     {
       std::string filename = file.substr(pos + 1);
-      if (imported_modules.find(filename) != imported_modules.end())
+      if (imported_modules.contains(filename))
       {
         current_python_file = imported_modules[filename];
         imported = true;
@@ -852,7 +869,7 @@ void python_converter::build_models_block(
     model_namespaces_.push_back(current_python_file);
 
     exprt model_code =
-      with_ast(&model_json, [&]() { return get_block((*ast_json)["body"]); });
+      with_ast(&model_json, [&] { return get_block((*ast_json)["body"]); });
 
     convert_expression_to_code(model_code);
 
@@ -992,11 +1009,14 @@ void python_converter::convert()
     for (const code_typet::argumentt &arg : arguments)
     {
       const typet &arg_type = arg.type();
-      const bool is_scalar_pointee =
-        arg_type.is_pointer() &&
-        (arg_type.subtype().is_signedbv() ||
-         arg_type.subtype().is_unsignedbv() || arg_type.subtype().is_bool() ||
-         arg_type.subtype().is_floatbv());
+      const type2tc arg_type2 = migrate_type(arg_type);
+      bool is_scalar_pointee = false;
+      if (is_pointer_type(arg_type2))
+      {
+        const type2tc &pointee = to_pointer_type(arg_type2).subtype;
+        is_scalar_pointee = is_bv_type(pointee) || is_bool_type(pointee) ||
+                            is_floatbv_type(pointee);
+      }
 
       if (is_scalar_pointee)
       {
@@ -1005,11 +1025,17 @@ void python_converter::convert()
         symbolt len_sym;
         len_sym.id = "__ESBMC_harness_arg_len_" + idx;
         len_sym.name = len_sym.id;
-        len_sym.set_type(migrate_type(size_type()));
+        len_sym.set_type(size_type2());
         len_sym.static_lifetime = true;
         len_sym.lvalue = true;
         symbolt *len_ptr = symbol_table_.move_symbol_to_context(len_sym);
         exprt len = symbol_expr(*len_ptr);
+
+        // A symbol without a value is unranged under --ir; a nondet
+        // assignment gets the unsigned range constraint.
+        exprt len_value = exprt("sideeffect", size_type());
+        len_value.statement("nondet");
+        block.copy_to_operands(code_assignt(len, len_value));
 
         exprt le_max("<=", bool_type());
         le_max.copy_to_operands(len, from_integer(4, size_type()));
@@ -1094,7 +1120,7 @@ void python_converter::convert()
         convert_extra_translation_unit(
           extra_ast, init_code, combined_user_code);
       current_python_file = main_python_file;
-      user_code = combined_user_code;
+      user_code = std::move(combined_user_code);
     }
   }
 
@@ -1127,9 +1153,6 @@ void python_converter::convert()
    */
   if (!init_code.operands().empty())
   {
-    code_typet init_type;
-    init_type.return_type() = empty_typet();
-
     // The blob's initialisation and a program's own must coexist:
     // __ESBMC_main calls python_models_init then python_init.
     const char *const init_name =
@@ -1137,7 +1160,7 @@ void python_converter::convert()
     symbolt init_symbol;
     init_symbol.id = init_name;
     init_symbol.name = init_name;
-    init_symbol.set_type(migrate_type(init_type));
+    init_symbol.set_type(function_type2(get_empty_type()));
     init_symbol.lvalue = true;
     init_symbol.is_extern = false;
     init_symbol.file_local = false;
@@ -1166,14 +1189,14 @@ void python_converter::convert()
   if (building_library)
     return;
 
-  // Create python_user_main function containing only user code
-  code_typet user_main_type;
-  user_main_type.return_type() = empty_typet();
+  define_tagged_callee();
+  define_tuple_equality();
 
+  // Create python_user_main function containing only user code
   symbolt user_main_symbol;
   user_main_symbol.id = "python_user_main";
   user_main_symbol.name = "python_user_main";
-  user_main_symbol.set_type(migrate_type(user_main_type));
+  user_main_symbol.set_type(function_type2(get_empty_type()));
   user_main_symbol.lvalue = true;
   user_main_symbol.is_extern = false;
   user_main_symbol.file_local = false;
@@ -1187,13 +1210,10 @@ void python_converter::convert()
   }
 
   // Create __ESBMC_main that initializes and calls user code
-  code_typet main_type;
-  main_type.return_type() = empty_typet();
-
   symbolt main_symbol;
   main_symbol.id = "__ESBMC_main";
   main_symbol.name = "__ESBMC_main";
-  main_symbol.set_type(migrate_type(main_type));
+  main_symbol.set_type(function_type2(get_empty_type()));
   main_symbol.lvalue = true;
   main_symbol.is_extern = false;
   main_symbol.file_local = false;
@@ -1203,7 +1223,9 @@ void python_converter::convert()
 
   // 1. Initialize static lifetime variables
   symbol_table_.foreach_operand_in_order([&main_body](const symbolt &s) {
-    if (s.static_lifetime && !s.get_value().is_nil() && !s.get_type().is_code())
+    if (
+      s.static_lifetime && !s.get_value().is_nil() &&
+      !is_code_type(migrate_symbol_type(s)))
     {
       code_assignt assign(symbol_expr(s), s.get_value());
       assign.location() = s.location;
@@ -1310,4 +1332,5 @@ void python_converter::convert()
   }
 
   refuse_misaligned_self_calls();
+  refuse_skipped_model_function_references();
 }

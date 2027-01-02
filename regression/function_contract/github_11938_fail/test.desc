@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract f
+^VERIFICATION FAILED$
+assigns compliance: \*buf not in assigns clause

@@ -60,8 +60,8 @@ void clang_cpp_adjust::gen_implicit_union_copy_move_constructor(symbolt &symbol)
     this_argument.type());
   exprt rhs = symbol_exprt(
     this_copy_ref_argument.cmt_identifier(), this_copy_ref_argument.type());
-  copy_ctor_assign.lhs() = lhs;
-  copy_ctor_assign.rhs() = rhs;
+  copy_ctor_assign.lhs() = std::move(lhs);
+  copy_ctor_assign.rhs() = std::move(rhs);
   copy_ctor_assign.location() = ctor_body.location();
   adjust_assign(copy_ctor_assign);
   ctor_body.operands().push_back(copy_ctor_assign);
@@ -207,22 +207,6 @@ void clang_cpp_adjust::adjust_member(member_exprt &expr)
   }
 }
 
-void clang_cpp_adjust::adjust_cpp_pseudo_destructor_call(exprt &expr)
-{
-  // We have a call to a pseudo destructor.
-  // However, there is nothing to actually call for a pseudo destructor.
-  // Instead, all a pseudo destructor does is to evaluate the base expression.
-  assert(expr.operands().size() == 2);
-
-  exprt &pseudo_destructor = expr.op0();
-  assert(pseudo_destructor.is_not_nil());
-  assert(pseudo_destructor.operands().size() == 1);
-  exprt &destructor_base = pseudo_destructor.op0();
-
-  expr = destructor_base;
-  adjust_expr(expr);
-}
-
 void clang_cpp_adjust::adjust_cpp_member(member_exprt &expr)
 {
   /*
@@ -337,7 +321,6 @@ void clang_cpp_adjust::adjust_side_effect_assign(side_effect_exprt &expr)
     // See "RefMemberInit".
     adjust_operands(expr);
     adjust_side_effect_assignment(expr);
-    adjust_expr(rhs);
   }
   else
     clang_c_adjust::adjust_side_effect(expr);
@@ -420,10 +403,10 @@ void clang_cpp_adjust::align_se_function_call_return_type(
 void clang_cpp_adjust::adjust_side_effect_throw(side_effect_exprt &expr)
 {
   // throw or rethrow
-  assert(expr.operands().size() == 1 || expr.operands().size() == 0);
+  assert(expr.operands().size() == 1 || expr.operands().empty());
 
   // no ajustment for rethrow
-  if (expr.operands().size() == 0)
+  if (expr.operands().empty())
     return;
 
   // Adjust the thrown expression like any other operand. In particular, when
@@ -462,17 +445,4 @@ void clang_cpp_adjust::convert_exception_id(
   bool is_catch)
 {
   ::convert_exception_id(ns, type, suffix, ids, is_catch);
-}
-
-void clang_cpp_adjust::adjust_side_effect_function_call(
-  side_effect_expr_function_callt &expr)
-{
-  if (expr.operands().size() == 2 && expr.op0().id() == "cpp-pseudo-destructor")
-  {
-    adjust_cpp_pseudo_destructor_call(expr);
-  }
-  else
-  {
-    clang_c_adjust::adjust_side_effect_function_call(expr);
-  }
 }

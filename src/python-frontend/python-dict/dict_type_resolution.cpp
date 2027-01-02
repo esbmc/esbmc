@@ -1,4 +1,5 @@
 #include "python_dict_internal.h"
+#include <set>
 
 using namespace python_expr;
 
@@ -22,47 +23,44 @@ void python_dict_handler::resolve_dict_subscript_types(
   const nlohmann::json &left,
   const nlohmann::json &right,
   exprt &lhs,
-  exprt &rhs)
+  exprt &rhs,
+  bool membership)
 {
-  bool lhs_is_dict_subscript = is_retypable_subscript(left);
-  bool rhs_is_dict_subscript = is_retypable_subscript(right);
+  const bool lhs_is_dict_subscript = is_retypable_subscript(left);
+  // The container of `x in d[k]` does not have the type of x.
+  const bool rhs_is_dict_subscript =
+    !membership && is_retypable_subscript(right);
 
-  bool lhs_is_ptr = lhs.type().is_pointer();
-  bool rhs_is_ptr = rhs.type().is_pointer();
+  const bool lhs_is_ptr = lhs.type().is_pointer();
+  const bool rhs_is_ptr = rhs.type().is_pointer();
 
   auto is_primitive_type = [](const typet &t) {
-    return t.is_signedbv() || t.is_unsignedbv() || t.is_bool() ||
-           t.is_floatbv();
+    const type2tc t2 = scalar_probe_type(t);
+    return is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_bool_type(t2) ||
+           is_floatbv_type(t2);
   };
 
-  bool lhs_is_primitive = is_primitive_type(lhs.type());
-  bool rhs_is_primitive = is_primitive_type(rhs.type());
+  const bool lhs_is_primitive = is_primitive_type(lhs.type());
+  const bool rhs_is_primitive = is_primitive_type(rhs.type());
+
+  // Reads the value of the subscript @p node again, as a @p type.
+  auto read_as =
+    [this](const nlohmann::json &node, exprt &value, const typet &type) {
+      const exprt dict_expr = converter_.get_expr(node["value"]);
+      if (!is_dict_type(dict_expr.type()))
+        return;
+      value = handle_dict_subscript(dict_expr, node["slice"], type);
+      if (value.type().is_pointer())
+        value = build_dereference(value, value.type().subtype());
+    };
 
   // Case 1: LHS is dict subscript (returning pointer) and RHS is primitive
   if (lhs_is_dict_subscript && lhs_is_ptr && rhs_is_primitive)
-  {
-    exprt dict_expr = converter_.get_expr(left["value"]);
-    if (dict_expr.type().is_struct() && is_dict_type(dict_expr.type()))
-    {
-      lhs = handle_dict_subscript(dict_expr, left["slice"], rhs.type());
-      // Dereference the pointer to get the actual value
-      if (lhs.type().is_pointer())
-        lhs = build_dereference(lhs, lhs.type().subtype());
-    }
-  }
+    read_as(left, lhs, rhs.type());
 
   // Case 2: RHS is dict subscript (returning pointer) and LHS is primitive
   if (rhs_is_dict_subscript && rhs_is_ptr && lhs_is_primitive)
-  {
-    exprt dict_expr = converter_.get_expr(right["value"]);
-    if (dict_expr.type().is_struct() && is_dict_type(dict_expr.type()))
-    {
-      rhs = handle_dict_subscript(dict_expr, right["slice"], lhs.type());
-      // Dereference the pointer to get the actual value
-      if (rhs.type().is_pointer())
-        rhs = build_dereference(rhs, rhs.type().subtype());
-    }
-  }
+    read_as(right, rhs, lhs.type());
 
   // Case 3: Both sides are dict subscripts (returning pointers)
   // Default to long_int_type for dict-to-dict comparisons
@@ -70,33 +68,16 @@ void python_dict_handler::resolve_dict_subscript_types(
     lhs_is_dict_subscript && rhs_is_dict_subscript &&
     is_untyped_value_ptr(lhs.type()) && is_untyped_value_ptr(rhs.type()))
   {
-    typet default_type = long_int_type();
-
-    exprt lhs_dict = converter_.get_expr(left["value"]);
-    if (lhs_dict.type().is_struct() && is_dict_type(lhs_dict.type()))
-    {
-      lhs = handle_dict_subscript(lhs_dict, left["slice"], default_type);
-      // Dereference the pointer to get the actual value
-      if (lhs.type().is_pointer())
-        lhs = build_dereference(lhs, lhs.type().subtype());
-    }
-
-    exprt rhs_dict = converter_.get_expr(right["value"]);
-    if (rhs_dict.type().is_struct() && is_dict_type(rhs_dict.type()))
-    {
-      rhs = handle_dict_subscript(rhs_dict, right["slice"], default_type);
-      // Dereference the pointer to get the actual value
-      if (rhs.type().is_pointer())
-      {
-        rhs = build_dereference(rhs, rhs.type().subtype());
-      }
-    }
+    read_as(left, lhs, long_int_type());
+    read_as(right, rhs, long_int_type());
   }
 }
 
 typet python_dict_handler::get_dict_value_type_from_annotation(
-  const nlohmann::json &annotation_node)
+  const nlohmann::json &annotation)
 {
+  const nlohmann::json &annotation_node =
+    type_utils::optional_inner(annotation);
   // Get the slice which contains the key and value types
   if (!annotation_node.contains("slice"))
     return empty_typet();
@@ -132,12 +113,7 @@ static bool is_empty_dict_init(const nlohmann::json &node)
          node.value("keywords", nlohmann::json::array()).empty();
 }
 
-/// Whether `node` is the Name `name`.
-static bool is_name(const nlohmann::json &node, const std::string &name)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.value("id", "") == name;
-}
+using json_utils::is_name;
 
 /// Whether `node` reads a value out of the dict `name`: `name[k]`,
 /// `name.pop(k)` or `name.get(k)`.
@@ -214,7 +190,8 @@ static bool reads_back_from(
     return false;
   // Any other use, such as `name.update(...)` or an alias, can store a value
   // of another kind, which `var` may then read back.
-  std::size_t all = 0, indexed = 0;
+  std::size_t all = 0;
+  std::size_t indexed = 0;
   count_dict_uses(ast, name, false, all, indexed);
   return all == indexed + 1;
 }
@@ -223,7 +200,10 @@ static bool reads_back_from(
 /// A key distinguishes int from float.
 static std::string stored_expr_kind(const nlohmann::json &rhs, bool by_key)
 {
-  if (rhs.value("_type", "") != "Constant")
+  const std::string type = rhs.value("_type", "");
+  if (type == "List")
+    return "list";
+  if (type != "Constant")
     return "?";
   const auto &literal = rhs["value"];
   if (by_key && literal.is_number_float())
@@ -231,6 +211,104 @@ static std::string stored_expr_kind(const nlohmann::json &rhs, bool by_key)
   if (by_key && literal.is_number_integer())
     return "int";
   return literal.type_name();
+}
+
+/// The node whose bindings of `var` are the ones a read in the scope `func`
+/// sees: `func` itself when it binds `var`, else the whole module (#10489).
+static nlohmann::json binding_scope(
+  const nlohmann::json &ast,
+  const std::string &var,
+  const std::string &func)
+{
+  const nlohmann::json function = json_utils::find_function_by_path(
+    ast, json_utils::split_function_path(func));
+  return function.is_object() && json_utils::count_name_bindings(function, var)
+           ? function
+           : ast;
+}
+
+/// The annotation that types the value `rhs` in the scope `func`: that of a
+/// variable bound once, the return annotation of a module-level function, or
+/// `int` for a call to `len`.
+/// Null for any other value (#10432).
+static nlohmann::json stored_value_annotation(
+  const nlohmann::json &ast,
+  const nlohmann::json &rhs,
+  const std::string &func)
+{
+  const std::string type = rhs.value("_type", "");
+  const std::string var = rhs.value("id", "");
+  if (
+    type == "Name" &&
+    json_utils::count_name_bindings(binding_scope(ast, var, func), var) == 1)
+  {
+    const nlohmann::json decl = json_utils::find_var_decl(var, func, ast);
+    return decl.is_object() ? decl.value("annotation", nlohmann::json())
+                            : nlohmann::json();
+  }
+  if (type != "Call" || rhs["func"].value("_type", "") != "Name")
+    return nlohmann::json();
+  const std::string callee = rhs["func"].value("id", "");
+  const nlohmann::json def = json_utils::try_find_function(ast["body"], callee);
+  if (def.is_object())
+    return def.value("returns", nlohmann::json());
+  // A builtin such as complex(...) or the int() a defaultdict(int) read
+  // stores is typed as its name annotates (#13413).
+  static const std::set<std::string> builtins = {
+    "bool", "complex", "float", "int", "str"};
+  if (json_utils::is_class(callee, ast))
+    return nlohmann::json();
+  if (callee == "len")
+    return {{"_type", "Name"}, {"id", "int"}};
+  return builtins.contains(callee) ? rhs["func"] : nlohmann::json();
+}
+
+/// The scalar type the annotation `node` names: `int`, `float`, `bool`,
+/// `str` or `complex`, else empty.
+static typet
+scalar_annotation_type(const nlohmann::json &node, type_handler &handler)
+{
+  const std::string id = node.is_object() && node.value("_type", "") == "Name"
+                           ? node.value("id", "")
+                           : "";
+  if (id == "bool")
+    return bool_type();
+  if (id == "int" || id == "float" || id == "complex")
+    return handler.get_typet(id, 0);
+  if (id == "str")
+    return gen_pointer_type(char_type());
+  return empty_typet();
+}
+
+/// The literal kind (see stored_expr_kind) of a value of the scalar type
+/// `node` annotates, "?" for any other annotation.
+static std::string annotated_kind(const nlohmann::json &node)
+{
+  static const std::map<std::string, std::string> kinds = {
+    {"bool", "boolean"},
+    {"int", "number"},
+    {"float", "number"},
+    {"str", "string"},
+    {"complex", "complex"}};
+  const auto it = kinds.find(
+    node.is_object() && node.value("_type", "") == "Name" ? node.value("id", "")
+                                                          : "");
+  return it == kinds.end() ? "?" : it->second;
+}
+
+/// The kind of the stored value `rhs` that is not a literal: that of the
+/// scalar type it is annotated with (see annotated_kind), or the class that a
+/// constructor call builds.
+static std::string
+stored_value_kind(const nlohmann::json &ast, const nlohmann::json &rhs)
+{
+  const std::string callee =
+    rhs.value("_type", "") == "Call" && rhs["func"].value("_type", "") == "Name"
+      ? rhs["func"].value("id", "")
+      : "";
+  if (!callee.empty() && json_utils::is_class(callee, ast))
+    return "class " + callee;
+  return annotated_kind(stored_value_annotation(ast, rhs, ""));
 }
 
 /// The kind of the literal that the statement `stmt` stores into the dict
@@ -254,11 +332,78 @@ static std::string stored_literal_kind(
   const auto &rhs = by_key ? target["slice"] : stmt["value"];
   if (!by_key && reads_back_from(ast, rhs, name))
     return "";
-  return stored_expr_kind(rhs, by_key);
+  const std::string kind = stored_expr_kind(rhs, by_key);
+  return kind == "?" && !by_key ? stored_value_kind(ast, rhs) : kind;
+}
+
+/// The assignments `d[k] = v` of literals that the call statement `stmt`,
+/// `d.setdefault(k, v)`, `d.update({k: v})` or `d.update(k=v)`, amounts to.
+/// None when it is another statement or stores a value that is no literal.
+static nlohmann::json called_stores(const nlohmann::json &stmt)
+{
+  nlohmann::json stores = nlohmann::json::array();
+  const nlohmann::json &call = stmt["value"];
+  if (
+    call.value("_type", "") != "Call" ||
+    call["func"].value("_type", "") != "Attribute")
+    return stores;
+  const auto store = [&](const nlohmann::json &key, const nlohmann::json &v) {
+    const std::string kind = v.value("_type", "");
+    if (kind != "List" && (kind != "Constant" || v["value"].is_null()))
+      return;
+    nlohmann::json target;
+    target["_type"] = "Subscript";
+    target["value"] = call["func"]["value"];
+    target["slice"] = key;
+    nlohmann::json assign;
+    assign["_type"] = "Assign";
+    assign["targets"] = nlohmann::json::array({target});
+    assign["value"] = v;
+    stores.push_back(assign);
+  };
+  const nlohmann::json &args = call["args"];
+  const std::string method = call["func"].value("attr", "");
+  if (method == "setdefault" && args.size() == 2)
+    store(args[0], args[1]);
+  if (method != "update")
+    return stores;
+  if (args.size() == 1 && args[0].value("_type", "") == "Dict")
+    for (size_t i = 0; i < args[0]["values"].size(); ++i)
+      if (!args[0]["keys"][i].is_null())
+        store(args[0]["keys"][i], args[0]["values"][i]);
+  for (const auto &kw : call["keywords"])
+    if (!kw["arg"].is_null())
+    {
+      nlohmann::json key;
+      key["_type"] = "Constant";
+      key["value"] = kw["arg"];
+      store(key, kw["value"]);
+    }
+  return stores;
+}
+
+/// Calls @p visit on each list of statements that runs as part of `stmt`, in
+/// document order, and on the stores a call statement amounts to. The body of
+/// a nested function or class belongs to another scope and is left out.
+static void for_each_nested_body(
+  const nlohmann::json &stmt,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  static const std::set<std::string> scopes = {
+    "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda"};
+  const std::string kind = stmt.value("_type", "");
+  if (scopes.contains(kind))
+    return;
+  if (kind == "Expr")
+    visit(called_stores(stmt));
+  for (const char *key : {"body", "orelse", "finalbody", "handlers"})
+    if (stmt.contains(key))
+      visit(stmt[key]);
 }
 
 /// Whether every statement of `body` that stores into the dict `name` by
-/// subscript stores a literal of one kind, so the last store names the type.
+/// subscript, or by a call (see called_stores), stores a literal of one kind,
+/// so the last store names the type.
 static bool stores_one_literal_kind(
   const nlohmann::json &ast,
   const nlohmann::json &body,
@@ -272,21 +417,271 @@ static bool stores_one_literal_kind(
   {
     if (!stmt.is_object())
       continue;
-    const std::string type = stmt.value("_type", "");
-    if (type == "FunctionDef" || type == "ClassDef" || type == "Lambda")
-      continue;
     const std::string stored = stored_literal_kind(ast, stmt, name, by_key);
     if (stored == "?" || (!stored.empty() && !kind.empty() && stored != kind))
       return false;
     if (!stored.empty())
       kind = stored;
-    for (const char *key : {"body", "orelse", "finalbody"})
-      if (
-        stmt.contains(key) &&
-        !stores_one_literal_kind(ast, stmt[key], name, kind, by_key))
-        return false;
+    bool one_kind = true;
+    for_each_nested_body(stmt, [&](const nlohmann::json &nested) {
+      one_kind =
+        one_kind && stores_one_literal_kind(ast, nested, name, kind, by_key);
+    });
+    if (!one_kind)
+      return false;
   }
   return true;
+}
+
+/// The value type that storing the literal `rhs` (`d[k] = 5`, `d[k] = "x"`,
+/// `d[k] = []`, ...) gives a dict, or empty for any other value.
+static typet
+stored_literal_type(const nlohmann::json &rhs, type_handler &handler)
+{
+  if (rhs.value("_type", std::string()) == "List")
+    return handler.get_list_type();
+  const nlohmann::json lit = rhs.value("value", nlohmann::json());
+  if (lit.is_boolean())
+    return bool_type();
+  if (lit.is_number_integer() || lit.is_number_unsigned())
+    return handler.get_typet("int", 0);
+  if (lit.is_number_float())
+    return handler.get_typet("float", 0);
+  if (lit.is_string())
+    return gen_pointer_type(char_type());
+  return empty_typet();
+}
+
+/// The value type of the dicts @p func returns: @p annotated, the one its
+/// return annotation names, else the type of the values of the dict literals
+/// it returns, when every return is one and its values are constants of one
+/// type; else empty.
+static typet returned_value_type(
+  const typet &annotated,
+  const nlohmann::json &func,
+  type_handler &handler)
+{
+  if (!annotated.is_empty())
+    return annotated;
+  std::vector<nlohmann::json> returned;
+  json_utils::collect_return_values(func["body"], returned);
+  typet result = empty_typet();
+  for (const auto &dict : returned)
+  {
+    if (dict.value("_type", "") != "Dict")
+      return empty_typet();
+    for (const auto &value : dict["values"])
+    {
+      const typet type = value.value("_type", "") == "Constant"
+                           ? stored_literal_type(value, handler)
+                           : empty_typet();
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+  }
+  return result;
+}
+
+/// The value type that storing `rhs` in the scope `func` gives a dict: that
+/// of a literal (a list only when @p only_lists), or the scalar type a
+/// variable or a call is annotated with. Empty for any other value.
+static typet stored_value_type(
+  const nlohmann::json &ast,
+  const nlohmann::json &rhs,
+  const std::string &func,
+  bool only_lists,
+  type_handler &handler)
+{
+  const std::string kind = rhs.value("_type", "");
+  if (kind == "Constant" || (kind == "List" && only_lists))
+    return stored_literal_type(rhs, handler);
+  return scalar_annotation_type(
+    stored_value_annotation(ast, rhs, func), handler);
+}
+
+/// The value the dict literal @p dict binds to the constant @p key: null when
+/// it has no such key, nullopt when a `**` unpack may supply it or a bool
+/// key may equal an int one, as Python's `True == 1` does.
+static std::optional<const nlohmann::json *>
+literal_value_at(const nlohmann::json &dict, const nlohmann::json &key)
+{
+  if (key["value"].is_boolean())
+    return std::nullopt;
+  const nlohmann::json *found = nullptr;
+  const nlohmann::json &keys = dict["keys"];
+  for (size_t i = 0; i < keys.size(); ++i)
+  {
+    if (
+      keys[i].is_null() ||
+      keys[i].value("value", nlohmann::json()).is_boolean())
+      return std::nullopt;
+    if (
+      keys[i].value("_type", "") == "Constant" &&
+      keys[i]["value"] == key["value"])
+      found = &dict["values"][i];
+  }
+  return found;
+}
+
+/// The value the dict literal @p dict holds at the constant @p keys: null
+/// when a key is absent, nullopt when that is not known.
+static std::optional<const nlohmann::json *> literal_value_at_path(
+  const nlohmann::json &dict,
+  const std::vector<const nlohmann::json *> &keys)
+{
+  const nlohmann::json *value = &dict;
+  for (const nlohmann::json *key : keys)
+  {
+    if (value->value("_type", "") != "Dict")
+      return std::nullopt;
+    const std::optional<const nlohmann::json *> next =
+      literal_value_at(*value, *key);
+    if (!next || !*next)
+      return next;
+    value = *next;
+  }
+  return value;
+}
+
+/// The Name or dict literal that the read chain @p subscript starts from, with
+/// its constant keys in @p keys, outermost first; null when a key is not a
+/// constant or the chain starts from anything else.
+static const nlohmann::json *constant_key_path(
+  const nlohmann::json &subscript,
+  std::vector<const nlohmann::json *> &keys)
+{
+  const nlohmann::json *root = &subscript;
+  for (; root->value("_type", "") == "Subscript"; root = &(*root)["value"])
+  {
+    if ((*root)["slice"].value("_type", "") != "Constant")
+      return nullptr;
+    keys.insert(keys.begin(), &(*root)["slice"]);
+  }
+  const std::string kind = root->value("_type", "");
+  return kind == "Name" || kind == "Dict" ? root : nullptr;
+}
+
+/// The dict literal that statement @p node binds to @p name alone, else null.
+static const nlohmann::json *
+dict_literal_bound_to(const nlohmann::json &node, const std::string &name)
+{
+  const std::string type = node.value("_type", "");
+  const nlohmann::json *target = type == "Assign" && node["targets"].size() == 1
+                                   ? &node["targets"][0]
+                                 : type == "AnnAssign" ? &node["target"]
+                                                       : nullptr;
+  if (!target || !is_name(*target, name))
+    return nullptr;
+  const nlohmann::json &value = node["value"];
+  return value.is_object() && value.value("_type", "") == "Dict" ? &value
+                                                                 : nullptr;
+}
+
+/// Whether @p node stores into or deletes from `name[k1]...[kn]` with n at
+/// most @p depth, which can replace a value a read @p depth keys deep sees.
+static bool
+stores_within(const nlohmann::json &node, const std::string &name, size_t depth)
+{
+  if (
+    node.value("_type", "") != "Subscript" ||
+    node["ctx"].value("_type", "") == "Load")
+    return false;
+  size_t n = 0;
+  const nlohmann::json *base = &node;
+  for (; base->value("_type", "") == "Subscript"; base = &(*base)["value"])
+    ++n;
+  return n <= depth && is_name(*base, name);
+}
+
+/// Collects into @p literals the dict literals bound to @p name under
+/// @p node; false when a store reaches @p depth or fewer keys into it.
+static bool collect_dict_literals(
+  const nlohmann::json &node,
+  const std::string &name,
+  size_t depth,
+  std::vector<const nlohmann::json *> &literals)
+{
+  if (node.is_object())
+  {
+    if (const nlohmann::json *literal = dict_literal_bound_to(node, name))
+      literals.push_back(literal);
+    if (stores_within(node, name, depth))
+      return false;
+  }
+  for (const auto &child : node)
+    if (
+      child.is_structured() &&
+      !collect_dict_literals(child, name, depth, literals))
+      return false;
+  return true;
+}
+
+/// The type of the value that the constant-key read chain @p subscript, as in
+/// `d["a"]["b"]`, takes from the dict literals bound to its root name, or from
+/// the dict literal it starts from. For a name, empty unless every binding of
+/// the name is a dict literal, no subscript store can replace a value on the
+/// chain, and every literal holding the key path gives it the same type. A
+/// literal without the path would raise KeyError before this read.
+typet python_dict_handler::nested_literal_value_type(
+  const nlohmann::json &subscript)
+{
+  std::vector<const nlohmann::json *> keys;
+  const nlohmann::json *root = constant_key_path(subscript, keys);
+  if (!root)
+    return empty_typet();
+
+  std::vector<const nlohmann::json *> literals;
+  nlohmann::json scope;
+  if (root->value("_type", "") == "Dict")
+    literals.push_back(root);
+  else
+  {
+    if (keys.size() < 2)
+      return empty_typet();
+    const std::string name = (*root)["id"].get<std::string>();
+    scope = binding_scope(
+      converter_.get_ast_json(), name, converter_.get_current_func_name());
+    if (
+      !collect_dict_literals(scope, name, keys.size(), literals) ||
+      json_utils::count_name_bindings(scope, name) != literals.size())
+      return empty_typet();
+  }
+
+  typet result = empty_typet();
+  for (const nlohmann::json *literal : literals)
+  {
+    const std::optional<const nlohmann::json *> value =
+      literal_value_at_path(*literal, keys);
+    if (!value)
+      return empty_typet();
+    if (!*value)
+      continue;
+    const typet type = (*value)->value("_type", "") == "Dict"
+                         ? typet(get_dict_struct_type())
+                         : stored_literal_type(**value, type_handler_);
+    if (type.is_empty() || (!result.is_empty() && type != result))
+      return empty_typet();
+    result = type;
+  }
+  return result;
+}
+
+/// The list type if every value the program stores into a dict called @p name,
+/// by setdefault() or update() too, is a list literal, else empty.
+static typet only_lists_type(
+  const nlohmann::json &ast,
+  const std::string &name,
+  type_handler &handler)
+{
+  std::vector<nlohmann::json> values;
+  json_utils::collect_dict_values(ast, name, values);
+  const auto is_list = [](const nlohmann::json &value) {
+    return value.value("_type", "") == "List";
+  };
+  return !values.empty() && std::all_of(values.begin(), values.end(), is_list)
+           ? handler.get_list_type()
+           : static_cast<typet>(empty_typet());
 }
 
 typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
@@ -315,6 +710,21 @@ typet python_dict_handler::resolve_stored_key_type(const exprt &dict_expr)
   return empty_typet();
 }
 
+/// The number or bool type that every key recorded for the dict has; empty
+/// when there is no such type.
+typet python_dict_handler::recorded_number_key_type(
+  const exprt &dict_expr) const
+{
+  if (!dict_expr.is_symbol())
+    return empty_typet();
+  const typet uniform =
+    converter_.get_element_type_registry().uniform_element_type(
+      get_internal_list_id(dict_expr.identifier().as_string(), true));
+  return is_number(uniform) || uniform.is_bool()
+           ? uniform
+           : static_cast<typet>(empty_typet());
+}
+
 typet python_dict_handler::key_type_or_default(
   const typet &key_type,
   const exprt &dict_expr)
@@ -323,8 +733,69 @@ typet python_dict_handler::key_type_or_default(
   if (key.is_nil() || key.is_empty())
     key = resolve_stored_key_type(dict_expr);
   if (key.is_nil() || key.is_empty())
+    key = recorded_number_key_type(dict_expr);
+  if (key.is_nil() || key.is_empty())
     key = gen_pointer_type(char_type());
   return key;
+}
+
+/// The value type of the dict that @p operand of an and/or is: that of a
+/// literal's values, or the one a name is annotated with or was built with.
+/// Empty when it is not known.
+typet python_dict_handler::operand_value_type(const nlohmann::json &operand)
+{
+  const std::string kind = operand.value("_type", "");
+  if (kind == "Dict")
+  {
+    typet result = empty_typet();
+    for (const nlohmann::json &value : operand["values"])
+    {
+      const typet type = value.value("_type", "") == "Dict"
+                           ? typet(get_dict_struct_type())
+                           : stored_literal_type(value, type_handler_);
+      if (type.is_empty() || (!result.is_empty() && type != result))
+        return empty_typet();
+      result = type;
+    }
+    return result;
+  }
+  const symbolt *named = kind == "Name"
+                           ? symbol_table_.find_symbol(
+                               converter_.resolve_name_symbol_id(operand["id"]))
+                           : nullptr;
+  // `e = e or {...}` types e by the other operand.
+  if (!named || !operand_names_.insert(named->id.as_string()).second)
+    return empty_typet();
+  const exprt dict = symbol_expr(*named);
+  const typet expected = resolve_expected_type_for_dict_subscript(dict);
+  operand_names_.erase(named->id.as_string());
+  if (!expected.is_nil() && !expected.is_empty())
+    return expected;
+  const typet recorded = recorded_value_type(dict);
+  if (recorded.is_nil() || recorded == typet())
+    return empty_typet();
+  return type_utils::is_string_type(recorded) ? gen_pointer_type(char_type())
+                                              : recorded;
+}
+
+/// The value type of the dict that the and/or @p value yields: the one that
+/// all its operands have, None and `{}` aside. Empty if they differ or one is
+/// not known.
+typet python_dict_handler::boolop_value_type(const nlohmann::json &value)
+{
+  typet agreed = empty_typet();
+  for (const nlohmann::json &operand : value["values"])
+  {
+    const std::string kind = operand.value("_type", "");
+    if (kind == "Constant" || (kind == "Dict" && operand["values"].empty()))
+      continue;
+    const typet type = kind == "BoolOp" ? boolop_value_type(operand)
+                                        : operand_value_type(operand);
+    if (type.is_empty() || (!agreed.is_empty() && type != agreed))
+      return empty_typet();
+    agreed = type;
+  }
+  return agreed;
 }
 
 typet python_dict_handler::resolve_expected_type_for_dict_subscript(
@@ -345,8 +816,7 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
 
     // For self.data[key], look up the dict value type from the class
     // annotation before falling back to the usual symbol-based path.
-    const std::string class_name = converter_.extract_class_name_from_tag(
-      to_struct_type(class_type).tag().as_string());
+    const std::string class_name = converter_.class_name_of(class_type);
     const nlohmann::json class_node =
       json_utils::find_class(converter_.get_ast_json()["body"], class_name);
 
@@ -397,7 +867,7 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   // Look up the variable's declaration in the AST to get its annotation
   std::string var_name = sym->name.as_string();
   nlohmann::json var_decl = json_utils::find_var_decl(
-    var_name, converter_.get_current_func_name(), converter_.get_ast_json());
+    var_name, converter_.current_ast_scope(), converter_.get_ast_json());
 
   if (var_decl.empty())
     return empty_typet();
@@ -407,15 +877,32 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
   const bool no_annotation =
     !var_decl.contains("annotation") || var_decl["annotation"].is_null();
   const bool bare_dict_annotation =
-    !no_annotation && var_decl["annotation"].is_object() &&
-    var_decl["annotation"].value("_type", std::string()) == "Name" &&
-    var_decl["annotation"].value("id", std::string()) == "dict" &&
-    !var_decl["annotation"].contains("slice");
+    !no_annotation &&
+    is_name(type_utils::optional_inner(var_decl["annotation"]), "dict");
   if (no_annotation || bare_dict_annotation)
   {
+    const nlohmann::json bound = var_decl.value("value", nlohmann::json());
+    const std::string bound_kind =
+      bound.is_object() ? bound.value("_type", "") : "";
+    if (bound_kind == "BoolOp")
+      return boolop_value_type(bound);
+
     typet recorded = recorded_tuple_value_type(dict_expr);
     if (!recorded.is_nil() && !recorded.is_empty())
       return recorded;
+
+    // An alias `p = q` reads the tuples recorded for `q` (#13268).
+    if (bound_kind == "Name")
+    {
+      const symbolt *aliased = symbol_table_.find_symbol(
+        converter_.resolve_name_symbol_id(bound["id"]));
+      if (aliased)
+      {
+        recorded = recorded_tuple_value_type(symbol_expr(*aliased));
+        if (!recorded.is_nil() && !recorded.is_empty())
+          return recorded;
+      }
+    }
 
     if (
       var_decl.contains("value") && var_decl["value"].is_object() &&
@@ -497,6 +984,15 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
         {
           typet candidate;
           bool have_candidate = false;
+          // A list store names the type only when every store is a list: the
+          // last store need not be the one a later read sees.
+          std::string body_kind;
+          const bool only_lists = stores_one_literal_kind(
+                                    converter_.get_ast_json(),
+                                    func_node["body"],
+                                    var_name,
+                                    body_kind) &&
+                                  body_kind == "list";
           // Walk statements in document order, descending into For/While/If/
           // Try/With nested bodies — the d[k] = factory() assignments inserted
           // by the defaultdict preprocessor (see
@@ -513,46 +1009,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
           visit_stmt = [&](const nlohmann::json &stmt) {
             if (!stmt.is_object() || !stmt.contains("_type"))
               return;
-            const std::string &kind = stmt["_type"].get<std::string>();
-            if (kind == "For" || kind == "AsyncFor" || kind == "While")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              return;
-            }
-            if (kind == "If")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              return;
-            }
-            if (kind == "With" || kind == "AsyncWith")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              return;
-            }
-            if (kind == "Try" || kind == "TryStar")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              if (stmt.contains("finalbody"))
-                visit_body(stmt["finalbody"]);
-              if (stmt.contains("handlers") && stmt["handlers"].is_array())
-                for (const auto &h : stmt["handlers"])
-                  if (h.is_object() && h.contains("body"))
-                    visit_body(h["body"]);
-              return;
-            }
-            // Don't descend into nested FunctionDef/Lambda/ClassDef — their
-            // assignments belong to a different scope.
-            if (kind != "Assign")
+            for_each_nested_body(stmt, visit_body);
+            if (stmt["_type"] != "Assign")
               return;
             if (
               !stmt.contains("targets") || !stmt["targets"].is_array() ||
@@ -581,33 +1039,16 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
               return;
             const auto &rhs = stmt["value"];
 
-            // Literal RHS: pick the value type from the constant's kind.
-            // Covers `d[k] = 5`, `d[k] = 0.0`, `d[k] = True`, `d[k] = "x"`.
-            if (
-              rhs.value("_type", std::string()) == "Constant" &&
-              rhs.contains("value"))
+            const typet stored = stored_value_type(
+              converter_.get_ast_json(),
+              rhs,
+              converter_.get_current_func_name(),
+              only_lists,
+              type_handler_);
+            if (!stored.is_empty())
             {
-              const auto &lit = rhs["value"];
-              if (lit.is_boolean())
-              {
-                candidate = bool_type();
-                have_candidate = true;
-              }
-              else if (lit.is_number_integer() || lit.is_number_unsigned())
-              {
-                candidate = type_handler_.get_typet("int", 0);
-                have_candidate = true;
-              }
-              else if (lit.is_number_float())
-              {
-                candidate = type_handler_.get_typet("float", 0);
-                have_candidate = true;
-              }
-              else if (lit.is_string())
-              {
-                candidate = gen_pointer_type(char_type());
-                have_candidate = true;
-              }
+              candidate = stored;
+              have_candidate = true;
               return;
             }
 
@@ -712,6 +1153,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
           visit_body(func_node["body"]);
           if (have_candidate)
             return candidate;
+          return only_lists_type(
+            converter_.get_ast_json(), var_name, type_handler_);
         }
       }
     }
@@ -726,24 +1169,19 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
     var_decl["annotation"]["id"] == "dict" && var_decl.contains("value") &&
     var_decl["value"]["_type"] == "Call")
   {
-    const auto &call_node = var_decl["value"];
-    if (call_node["func"]["_type"] == "Name")
+    // Find the function or method definition to get its return annotation
+    const nlohmann::json func_def = converter_.called_def(var_decl["value"]);
+    if (
+      !func_def.empty() && func_def.contains("returns") &&
+      !func_def["returns"].is_null())
     {
-      std::string func_name = call_node["func"]["id"].get<std::string>();
-
-      // Find the function definition to get its return type annotation
-      nlohmann::json func_def = json_utils::try_find_function(
-        converter_.get_ast_json()["body"], func_name);
-
-      if (
-        !func_def.empty() && func_def.contains("returns") &&
-        !func_def["returns"].is_null())
-      {
-        // Extract the value type from the function's return annotation
-        typet result = get_dict_value_type_from_annotation(func_def["returns"]);
-        if (!result.is_nil())
-          return result;
-      }
+      // Extract the value type from the function's return annotation
+      typet result = returned_value_type(
+        get_dict_value_type_from_annotation(func_def["returns"]),
+        func_def,
+        type_handler_);
+      if (!result.is_nil())
+        return result;
     }
   }
 
@@ -772,7 +1210,7 @@ typet python_dict_handler::recorded_value_type(const exprt &dict_expr) const
   const typet uniform =
     converter_.get_element_type_registry().uniform_element_type(
       vals_id, type_slot::dict_value_types);
-  return uniform.is_floatbv() ? typet() : uniform;
+  return is_floatbv_type(scalar_probe_type(uniform)) ? typet() : uniform;
 }
 
 /// Homogeneous tuple values: the struct type recorded at construction
@@ -831,4 +1269,29 @@ typet python_dict_handler::get_dict_key_type_from_annotation(
   }
 
   return empty_typet();
+}
+
+void python_dict_handler::seed_param_key_type(
+  const std::string &param_id,
+  const nlohmann::json &annotation)
+{
+  if (
+    annotation.value("_type", "") != "Subscript" ||
+    !annotation["value"].is_object() || !annotation["slice"].is_object())
+    return;
+  const std::string container = annotation["value"].value("id", "");
+  const nlohmann::json &slice = annotation["slice"];
+  if (
+    (container != "dict" && container != "Dict") || !slice.contains("elts") ||
+    slice["elts"].empty())
+    return;
+
+  const std::string key = slice["elts"][0].value("id", "");
+  if (key != "int" && key != "str" && key != "float" && key != "bool")
+    return;
+  const typet key_type = key == "str" ? gen_pointer_type(char_type())
+                                      : type_handler_.get_typet(key, 0);
+  const std::string keys_id = param_id + "$keys";
+  dict_keys_list_id_[param_id] = keys_id;
+  converter_.get_element_type_registry().record(keys_id, "", key_type);
 }

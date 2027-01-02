@@ -1,0 +1,5 @@
+CORE
+main.c
+--show-goto-value-sets
+@p = \{ <aligned, 0, 16, signed int> \}
+@q = \{ <plain, 0, 1, signed int> \}

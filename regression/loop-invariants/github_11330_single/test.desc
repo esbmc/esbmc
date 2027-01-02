@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check
+^VERIFICATION SUCCESSFUL$
+\A(?![\s\S]*Vacuous discharge: claim)[\s\S]*\Z

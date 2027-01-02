@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: unsafe \{ \*bytes\.add\(1\) \} != 77
+^VERIFICATION FAILED$

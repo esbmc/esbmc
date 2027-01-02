@@ -4,6 +4,7 @@
 #include <solvers/smt/tuple/smt_tuple_sym.h>
 #include <sstream>
 #include <util/expr/base_type.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/lang/c_types.h>
 
 smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
@@ -13,14 +14,14 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
   std::string name = ctx->mk_fresh_name("tuple_create::");
 
   // Add a . suffix because this is of tuple type.
-  name += ".";
+  name += '.';
 
   smt_astt result =
     new tuple_sym_smt_ast(ctx, ctx->convert_sort(structdef->type), name);
 
   for (size_t i = 0; i < structdef->get_num_sub_exprs(); i++)
   {
-    smt_astt tmp = ctx->convert_ast(*structdef->get_sub_expr(i));
+    smt_astt tmp = ctx->ir_ieee_api->stored(*structdef->get_sub_expr(i));
     smt_astt elem = result->project(ctx, i);
     ctx->assert_ast(elem->eq(ctx, tmp));
   }
@@ -31,7 +32,7 @@ smt_astt smt_tuple_sym_flattener::tuple_create(const expr2tc &structdef)
 smt_astt smt_tuple_sym_flattener::tuple_fresh(smt_sortt s, std::string name)
 {
   std::string n =
-    (name == "") ? ctx->mk_fresh_name("tuple_fresh::") + "." : name;
+    name.empty() ? ctx->mk_fresh_name("tuple_fresh::") + "." : name;
 
   if (s->id == SMT_SORT_ARRAY)
     return new array_sym_smt_ast(ctx, s, n);
@@ -47,7 +48,7 @@ smt_tuple_sym_flattener::mk_tuple_symbol(const std::string &name, smt_sortt s)
   // again, thus accumulating dots. So don't.
   std::string name2 = name;
   if (name2[name2.size() - 1] != '.')
-    name2 += ".";
+    name2 += '.';
 
   assert(s->id != SMT_SORT_ARRAY);
   return new tuple_sym_smt_ast(ctx, s, name2);
@@ -130,7 +131,7 @@ expr2tc smt_tuple_sym_flattener::tuple_get(const expr2tc &expr)
   std::string name = sym.get_symbol_name();
 
   const type2tc &thetype =
-    (is_structure_type(expr->type)) ? expr->type : ctx->pointer_struct;
+    is_structure_type(expr->type) ? expr->type : ctx->pointer_struct;
   const std::vector<type2tc> &members = struct_union_members(thetype);
   const std::vector<irep_idt> &member_names =
     struct_union_member_names(thetype);
@@ -217,17 +218,5 @@ expr2tc smt_tuple_sym_flattener::tuple_get_array_elem(
 
 smt_sortt smt_tuple_sym_flattener::mk_struct_sort(const type2tc &type)
 {
-  if (is_array_type(type))
-  {
-    const array_type2t &arrtype = to_array_type(type);
-    assert(
-      !is_array_type(arrtype.subtype) &&
-      "Arrays dimensions should be flattened by the time they reach tuple "
-      "interface");
-    unsigned int dom_width = array_domain_width_or_word_size(arrtype);
-    return new smt_sort(
-      SMT_SORT_ARRAY, type, dom_width, ctx->convert_sort(arrtype.subtype));
-  }
-
-  return new smt_sort(SMT_SORT_STRUCT, type);
+  return flattened_struct_sort(*ctx, type);
 }

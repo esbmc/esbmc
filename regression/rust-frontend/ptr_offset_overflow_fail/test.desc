@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+ptr::offset requires the address calculation to not overflow
+^VERIFICATION FAILED$

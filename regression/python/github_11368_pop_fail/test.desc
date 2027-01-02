@@ -1,0 +1,6 @@
+CORE
+main.py
+--multi-property --check-vacuity
+^\s+FAILED\s+\[__ESBMC_list_pop\.assertion\.\d+\]\s+line\s+\d+\s+IndexError: pop from empty list$
+^VERIFICATION FAILED$
+\A(?![\s\S]*\(vacuous discharge:)[\s\S]*\Z

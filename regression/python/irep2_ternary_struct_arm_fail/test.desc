@@ -1,0 +1,4 @@
+CORE
+main.py
+--no-unwinding-assertions --unwind 1 --python-irep2-adjust-only
+^VERIFICATION FAILED$

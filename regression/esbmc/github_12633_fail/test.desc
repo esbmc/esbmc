@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^ *assertion b\.p\[0\] == .y.$
+^VERIFICATION FAILED$

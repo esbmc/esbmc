@@ -5,7 +5,9 @@
 #include <goto-programs/k_path_spanning.h>
 #include <goto-programs/remove_no_op.h>
 #include <irep2/irep2_utils.h>
+#include <util/base/filesystem.h>
 #include <util/base/i2string.h>
+#include <util/base/prefix.h>
 #include <util/config/options.h>
 #include <util/irep/std_types.h>
 
@@ -46,9 +48,16 @@ size_t goto_coveraget::total_kpath = 0;
 size_t goto_coveraget::total_kpath_spanning = 0;
 std::set<std::pair<std::string, std::string>>
   goto_coveraget::k_path_spanning_redundant;
-std::set<std::pair<std::string, std::string>> goto_coveraget::all_claims;
 std::map<std::pair<std::string, std::string>, std::string>
-  goto_coveraget::claim_negation;
+  goto_coveraget::all_claims;
+
+// Only --dead-code-check reads a claim's dead-direction text, and printing it
+// with from_expr costs one call per probe (#7302).
+static bool names_dead_code()
+{
+  return config.options.get_bool_option("dead-code-check");
+}
+
 std::set<std::pair<std::string, std::string>> goto_coveraget::covered_set;
 std::string goto_coveraget::covered_set_outpath;
 std::atomic<bool> goto_coveraget::branch_cov_active{false};
@@ -85,12 +94,12 @@ void goto_coveraget::write_covered_set_atomic()
       "coverage-covered-set: atomic rename to {} failed", covered_set_outpath);
 }
 
-std::string goto_coveraget::get_filename_from_path(std::string path)
+std::unordered_set<std::string> goto_coveraget::verified_files() const
 {
-  if (path.find_last_of('/') != std::string::npos)
-    return path.substr(path.find_last_of('/') + 1);
-
-  return path;
+  std::unordered_set<std::string> files = {get_filename_from_path(filename)};
+  for (auto const &inc : config.ansi_c.include_files)
+    files.insert(get_filename_from_path(inc));
+  return files;
 }
 
 /*
@@ -101,10 +110,7 @@ void goto_coveraget::replace_all_asserts_to_guard(
   const expr2tc &guard,
   bool is_instrumentation)
 {
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -117,7 +123,7 @@ void goto_coveraget::replace_all_asserts_to_guard(
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -167,10 +173,7 @@ void goto_coveraget::replace_assert_to_assume(
 */
 void goto_coveraget::replace_all_asserts_to_assume()
 {
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -183,7 +186,7 @@ void goto_coveraget::replace_all_asserts_to_assume()
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -201,7 +204,7 @@ void goto_coveraget::assertion_coverage()
   replace_all_asserts_to_guard(gen_false_expr(), true);
   total_assert = get_total_instrument();
   total_assert_ins = get_total_assert_instance();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 }
 
 /*
@@ -227,11 +230,7 @@ void goto_coveraget::branch_function_coverage()
   log_progress("Adding false assertions...");
   total_func_branch = 0;
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   std::unordered_set<int> catch_tgt_list;
   Forall_goto_functions (f_it, goto_functions)
@@ -242,8 +241,8 @@ void goto_coveraget::branch_function_coverage()
         continue;
 
       auto in_verifying_files = [&](const goto_programt::instructiont &ins) {
-        return location_pool.count(
-                 get_filename_from_path(ins.location.file().as_string())) != 0;
+        return location_pool.contains(
+          get_filename_from_path(ins.location.file().as_string()));
       };
 
       // Add a false assert at the first instruction belonging to one of the
@@ -297,7 +296,7 @@ void goto_coveraget::branch_function_coverage()
   // It seems in kind/incr, the goto_functions used during the BMC is simplified
   // and incomplete
   total_func_branch = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // avoid Assertion `call_stack.back().goto_state_map.size() == 0' failed
   goto_functions.update();
@@ -430,7 +429,7 @@ void goto_coveraget::instrument_decision(
   // declaring ContractDefinition, invariant across inheritance
   // merge-by-copy). Skipping the assert pair for C-foreign
   // decisions auto-scopes BOTH the denominator
-  // (get_total_cond_assert counts instrumented asserts only) and
+  // (build_cond_assert_claims counts instrumented asserts only) and
   // the numerator (reached_claims can only hit instrumented
   // asserts), so the percentage stays correct by construction.
   if (
@@ -439,7 +438,7 @@ void goto_coveraget::instrument_decision(
     return;
 
   // Item 5-d: dependency exclusion. Drop the decision BEFORE the
-  // all_claims.insert below, so an excluded contract's decisions
+  // all_claims store below, so an excluded contract's decisions
   // leave BOTH the denominator (static universe) and the
   // numerator (no assert => reached_claims can never hit it) —
   // exactly the "OZ in no denominator, no numerator" property.
@@ -447,11 +446,12 @@ void goto_coveraget::instrument_decision(
   // filter above already skipped it), so this is a no-op there.
   if (
     !exclude_contracts.empty() &&
-    exclude_contracts.count(it->location.get("sol_decl_contract").as_string()))
+    exclude_contracts.contains(
+      it->location.get("sol_decl_contract").as_string()))
     return;
 
   // Edge keys (guard_str, location.as_string()) — exactly the
-  // identity get_total_cond_assert() and the numerator
+  // identity build_cond_assert_claims() and the numerator
   // (bmc.cpp claim_sig) use, so universe / denominator /
   // numerator stay key-aligned. as_string() excludes custom
   // irep fields, so inheritance/modifier copies fold to one.
@@ -463,12 +463,11 @@ void goto_coveraget::instrument_decision(
   // Static universe (Item 2c): every in-scope edge counts in
   // the denominator regardless of the covered-set skip below,
   // so skipping can never inflate coverage.
-  all_claims.insert(k_g);
-  all_claims.insert(k_ng);
-  // The direction --dead-code-check reports dead when a probe is
-  // never violated, as get_total_cond_assert() records it.
-  claim_negation[k_g] = from_expr(ns, "", neg);
-  claim_negation[k_ng] = from_expr(ns, "", gen_not_expr(neg));
+  // Each maps to the direction --dead-code-check reports dead when its
+  // probe is never violated, as build_cond_assert_claims() records it.
+  all_claims[k_g] = names_dead_code() ? from_expr(ns, "", neg) : "";
+  all_claims[k_ng] =
+    names_dead_code() ? from_expr(ns, "", gen_not_expr(neg)) : "";
 
   // Item 2b: an edge already witnessed P_SATISFIABLE in a prior
   // run (covered_set) is not re-instrumented — fewer SMT
@@ -477,13 +476,13 @@ void goto_coveraget::instrument_decision(
   // removes one observation only and perturbs no other branch;
   // the cross-run cover is monotone-∃ (a real witness stays
   // valid). Only true P_SATISFIABLE is ever written back.
-  if (!covered_set.count(k_g))
+  if (!covered_set.contains(k_g))
   {
     insert_assert(goto_program, it, cond);
     if (cond_reverts)
       std::prev(it)->location.set("sol_revert_edge", true);
   }
-  if (!covered_set.count(k_ng))
+  if (!covered_set.contains(k_ng))
   {
     insert_assert(goto_program, it, neg);
     if (neg_reverts)
@@ -556,17 +555,12 @@ void goto_coveraget::branch_coverage()
   // all_claims is the no-skip static universe, rebuilt every call
   // (Item 2c). covered_set/outpath start clean unless a path is given.
   all_claims.clear();
-  claim_negation.clear();
   covered_set.clear();
   covered_set_outpath.clear();
 
   load_covered_set();
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   std::unordered_set<int> catch_tgt_list;
   Forall_goto_functions (f_it, goto_functions)
@@ -582,11 +576,15 @@ void goto_coveraget::branch_coverage()
           get_filename_from_path(it->location.file().as_string());
         // skip if it's not the verifying files
         // probably a library
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->location.property().as_string() == "skipped")
           // this stands for the auxiliary condition/branch we added.
+          continue;
+
+        // The inductive step's havoc block is not program logic.
+        if (it->inductive_step_instruction)
           continue;
 
         instrument_branch_instruction(goto_program, it);
@@ -603,9 +601,9 @@ void goto_coveraget::branch_coverage()
   // coverage % can never be spuriously inflated. The numerator
   // (reached_claims, matched against all_claims) uses the same key.
   // When no covered-set is given this is identical to the previous
-  // get_total_cond_assert() result (same keys, same dedup), so the
+  // build_cond_assert_claims() result (same keys, same dedup), so the
   // no-path path is behaviour-preserving. Other coverage modes
-  // (assertion/k-path/branch-function) keep get_total_cond_assert() /
+  // (assertion/k-path/branch-function) keep build_cond_assert_claims() /
   // get_total_instrument() by design.
   total_branch = static_cast<size_t>(all_claims.size());
   // Signal-safe snapshot for the timeout/term handlers ("data even on
@@ -646,6 +644,23 @@ static size_t expr_depth(const expr2tc &e, size_t cap)
   return 1 + d;
 }
 
+// True when `e` can be the variable side of a comparison atom: a symbol or
+// integer casts over one, as C's promotions put on char and short operands
+// (`(signed int)c == 1`). A goal's atoms are evaluated in one state and casts
+// are pure, so equal operands have equal values. Keying by the whole operand,
+// not the symbol under it, keeps `(signed char)x == 1` apart from `x == 257`,
+// which hold together. Float and pointer sources are excluded.
+static bool kpath_comparison_operand(const expr2tc &e)
+{
+  if (is_symbol2t(e))
+    return true;
+  if (!is_typecast2t(e) || !is_bv_type(e->type))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  return (is_bv_type(from->type) || is_bool_type(from->type)) &&
+         kpath_comparison_operand(from);
+}
+
 // True when the conjunction of `atoms` ((guard, polarity) pairs) is
 // unsatisfiable because some scalar variable is pinned to an empty integer
 // range — e.g. `x==1 && x==2` or `x<0 && x>10`. This catches mutually
@@ -672,11 +687,11 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     R_GE
   };
 
-  // Normalise `g` to (symbol-name, rel, constant), folding Boolean
+  // Normalise `g` to (operand, rel, constant), folding Boolean
   // negations into `pol`. Returns false unless `g` is a comparison between
-  // a scalar symbol and an integer constant (either operand order).
+  // a scalar operand and an integer constant (either operand order).
   auto normalise =
-    [](expr2tc g, bool pol, irep_idt &var, relt &rel, BigInt &c) -> bool {
+    [](expr2tc g, bool pol, expr2tc &var, relt &rel, BigInt &c) -> bool {
     while (is_not2t(g))
     {
       pol = !pol;
@@ -684,7 +699,8 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     }
 
     relt base;
-    expr2tc s1, s2;
+    expr2tc s1;
+    expr2tc s2;
     if (is_equality2t(g))
     {
       base = R_EQ;
@@ -724,18 +740,18 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     else
       return false;
 
-    // Require one symbol and one integer-constant operand; put the symbol
+    // Require one scalar operand and one integer constant; put the operand
     // on the left, mirroring the relation if the operands were swapped.
     bool swapped = false;
-    if (is_constant_int2t(s1) && is_symbol2t(s2))
+    if (is_constant_int2t(s1) && kpath_comparison_operand(s2))
     {
       std::swap(s1, s2);
       swapped = true;
     }
-    else if (!(is_symbol2t(s1) && is_constant_int2t(s2)))
+    else if (!(kpath_comparison_operand(s1) && is_constant_int2t(s2)))
       return false;
 
-    var = to_symbol2t(s1).get_symbol_name();
+    var = s1;
     c = to_constant_int2t(s2).value;
 
     // Swapping operands mirrors the relation (c < x  <=>  x > c).
@@ -797,7 +813,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
     BigInt lo, hi;
     std::set<BigInt> excluded;
   };
-  std::map<irep_idt, boundst> vars;
+  std::map<expr2tc, boundst> vars;
 
   auto raise_lo = [](boundst &b, const BigInt &v) {
     if (!b.has_lo || v > b.lo)
@@ -816,7 +832,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
 
   for (const auto &[g, pol] : atoms)
   {
-    irep_idt var;
+    expr2tc var;
     relt rel;
     BigInt c;
     if (!normalise(g, pol, var, rel, c))
@@ -856,7 +872,7 @@ kpath_atoms_comparison_unsat(const std::vector<std::pair<expr2tc, bool>> &atoms)
         // empty integer range, e.g. x<0 && x>10
         return true;
       // Single admissible point that is also excluded, e.g. x==1 && x!=1.
-      if (b.lo == b.hi && b.excluded.count(b.lo))
+      if (b.lo == b.hi && b.excluded.contains(b.lo))
         return true;
     }
   }
@@ -905,10 +921,7 @@ void goto_coveraget::k_path_coverage()
     abort();
   }
 
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
   {
@@ -928,7 +941,7 @@ void goto_coveraget::k_path_coverage()
     {
       std::string cur_filename =
         get_filename_from_path(it->location.file().as_string());
-      if (location_pool.count(cur_filename) == 0)
+      if (!location_pool.contains(cur_filename))
         continue;
 
       if (it->location.property().as_string() == "skipped")
@@ -1097,7 +1110,7 @@ void goto_coveraget::k_path_coverage()
   }
 
   total_kpath = get_total_instrument();
-  all_claims = get_total_cond_assert();
+  all_claims = build_cond_assert_claims();
 
   // Soundness invariant: each insert_assert call above paired with
   // exactly one spanning.add_goal call, so the number of goals tracked
@@ -1133,7 +1146,7 @@ void goto_coveraget::k_path_coverage()
   // silently deflate.
   spanning.finalize();
   total_kpath_spanning = spanning.spanning_size();
-  for (const auto &claim : all_claims)
+  for (const auto &[claim, dead_guard] : all_claims)
     if (spanning.is_redundant(claim.first, claim.second))
       k_path_spanning_redundant.insert(claim);
 
@@ -1208,13 +1221,10 @@ int goto_coveraget::get_total_assert_instance() const
   return get_total_instrument();
 }
 
-std::set<std::pair<std::string, std::string>>
-goto_coveraget::get_total_cond_assert() const
+std::map<std::pair<std::string, std::string>, std::string>
+goto_coveraget::build_cond_assert_claims() const
 {
-  std::set<std::pair<std::string, std::string>> total_cond_assert = {};
-  // Rebuilt in lockstep with the returned claim set: every call site assigns
-  // it to all_claims, which report_dead_code indexes this map by.
-  claim_negation.clear();
+  std::map<std::pair<std::string, std::string>, std::string> total_cond_assert;
   forall_goto_functions (f_it, goto_functions)
   {
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -1232,9 +1242,8 @@ goto_coveraget::get_total_cond_assert() const
         {
           std::pair<std::string, std::string> claim_pair = std::make_pair(
             it->location.comment().as_string(), it->location.as_string());
-          total_cond_assert.insert(claim_pair);
-          claim_negation[claim_pair] =
-            from_expr(ns, "", gen_not_expr(it->guard));
+          total_cond_assert[claim_pair] =
+            names_dead_code() ? from_expr(ns, "", dead_guard(it->guard)) : "";
         }
       }
     }
@@ -1262,11 +1271,7 @@ void goto_coveraget::condition_coverage()
   // the builtin library name
   total_cond = {{}};
 
-  std::unordered_set<std::string> location_pool = {};
-  // cmdline.arg[0]
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   Forall_goto_functions (f_it, goto_functions)
     if (f_it->second.body_available && f_it->first != "__ESBMC_main")
@@ -1279,7 +1284,7 @@ void goto_coveraget::condition_coverage()
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->location.property().as_string() == "skipped")
@@ -1307,6 +1312,10 @@ void goto_coveraget::condition_coverage()
         // express path constraints, not program logic, so their guards
         // must not contribute to condition-coverage claims (issue #4291).
         if (it->is_assume())
+          continue;
+
+        // The inductive step's havoc block is not program logic.
+        if (it->inductive_step_instruction)
           continue;
 
         // Skip the uncaught-exception and exception-specification checks that
@@ -1388,8 +1397,13 @@ void goto_coveraget::condition_coverage()
       }
     }
 
-  total_cond = get_total_cond_assert();
-  all_claims = total_cond;
+  all_claims = build_cond_assert_claims();
+  total_cond.clear();
+  std::transform(
+    all_claims.begin(),
+    all_claims.end(),
+    std::inserter(total_cond, total_cond.end()),
+    [](const auto &entry) { return entry.first; });
 
   // recalculate line number/ target number
   goto_functions.update();
@@ -1423,7 +1437,7 @@ void goto_coveraget::gen_cond_cov_assert(
   if (n == 0)
     return; // atom
 
-  auto recurse_all = [&]() {
+  auto recurse_all = [&] {
     for (std::size_t i = 0; i < n; ++i)
       gen_cond_cov_assert(*ptr->get_sub_expr(i), pre_cond, goto_program, it);
   };
@@ -1531,6 +1545,18 @@ expr2tc goto_coveraget::gen_and_expr(const expr2tc &lhs, const expr2tc &rhs)
   expr2tc _lhs = is_bool_type(lhs->type) ? lhs : typecast2tc(bt, lhs);
   expr2tc _rhs = is_bool_type(rhs->type) ? rhs : typecast2tc(bt, rhs);
   return and2tc(_lhs, _rhs);
+}
+
+// The direction a probe `assert(guard)` that is never violated proves dead.
+// A k-path probe's guard is a simplified negation, `!a || !b` for the goal
+// `a && b`, which a bare not2t would print as `!(!a || !b)` (#7302).
+expr2tc goto_coveraget::dead_guard(const expr2tc &guard) const
+{
+  if (is_not2t(guard))
+    return to_not2t(guard).value;
+  expr2tc dead = not2tc(guard);
+  simplify(dead);
+  return dead;
 }
 
 expr2tc goto_coveraget::gen_not_expr(const expr2tc &guard) const
@@ -1723,8 +1749,7 @@ bool goto_coveraget::is_target_func(
   // matches func_modifierName.
   if (
     config.language.lid == language_idt::SOLIDITY &&
-    sym_name.size() > tgt_name.size() &&
-    sym_name.substr(0, tgt_name.size()) == tgt_name &&
+    sym_name.size() > tgt_name.size() && sym_name.starts_with(tgt_name) &&
     sym_name[tgt_name.size()] == '_')
     return true;
 
@@ -1826,16 +1851,15 @@ static std::string contract_of(const std::string &mangled_id)
 // also verified safe, then we say this claim is unreachable
 void goto_coveraget::negating_asserts(const std::string &tgt_spec)
 {
-  std::string contract, fname, target_line;
+  std::string contract;
+  std::string fname;
+  std::string target_line;
   parse_negate_spec(tgt_spec, contract, fname, target_line);
 
   std::string old = target_function;
   target_function = fname;
 
-  std::unordered_set<std::string> location_pool = {};
-  location_pool.insert(get_filename_from_path(filename));
-  for (auto const &inc : config.ansi_c.include_files)
-    location_pool.insert(get_filename_from_path(inc));
+  const auto location_pool = verified_files();
 
   // First pass: collect candidate asserts in functions matching the
   // function-name filter (and the optional case-sensitive contract filter),
@@ -1854,7 +1878,7 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
       {
         std::string cur_filename =
           get_filename_from_path(it->location.file().as_string());
-        if (location_pool.count(cur_filename) == 0)
+        if (!location_pool.contains(cur_filename))
           continue;
 
         if (it->is_assert())
@@ -1895,20 +1919,32 @@ void goto_coveraget::negating_asserts(const std::string &tgt_spec)
   target_function = old;
 }
 
+// A Python function named after a user source file, not after a bundled
+// model under the VFS root.
+static bool is_user_python_function(const irep_idt &func_name)
+{
+  const std::string prefix = "py:";
+  return has_prefix(func_name, prefix) &&
+         !has_prefix(func_name, prefix + file_operations::ESBMC_VFS_ROOT);
+}
+
 // return true if this function is skipped
 bool goto_coveraget::filter(
   const irep_idt &func_name,
   const goto_programt &goto_program) const
 {
   // "--function" mode
-  if (target_function != "" && !is_target_func(func_name, target_function))
+  if (!target_function.empty() && !is_target_func(func_name, target_function))
     return true;
 
   // Skip the function that is labelled with "__ESBMC_HIDE"
   // Extended to support Python in addition to Solidity
-  if (
-    goto_program.hide && (config.language.lid == language_idt::SOLIDITY ||
-                          config.language.lid == language_idt::PYTHON))
+  if (!goto_program.hide)
+    return false;
+  if (config.language.lid == language_idt::SOLIDITY)
     return true;
-  return false;
+  // A function of an imported user module is hidden like a model, but the
+  // program's own code is measured (#11176).
+  return config.language.lid == language_idt::PYTHON &&
+         !is_user_python_function(func_name);
 }

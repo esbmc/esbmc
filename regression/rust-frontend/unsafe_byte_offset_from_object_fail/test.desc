@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function .*
+  distance or comparison of pointers to different objects
+^VERIFICATION FAILED$

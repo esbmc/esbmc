@@ -1,0 +1,6 @@
+CORE
+main.c
+--all-witnesses
+WITH \[1:=ARRAY_OF\(0\) WITH \[1:=5\]\]\]$
+UNSAT after 2 witnesses
+^VERIFICATION FAILED$

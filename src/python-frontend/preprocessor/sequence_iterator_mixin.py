@@ -229,19 +229,6 @@ class SequenceIteratorMixin:
         self.seq_iterator_length[name] = length
         self.seq_iterator_index[name] = 0
 
-    def _make_seq_next_stop(self, template):
-        raise_node = ast.Raise(
-            exc=ast.Call(
-                func=ast.Name(id="StopIteration", ctx=ast.Load()),
-                args=[ast.Constant(value="StopIteration")],
-                keywords=[],
-            ),
-            cause=None,
-        )
-        ast.copy_location(raise_node, template)
-        ast.fix_missing_locations(raise_node)
-        return raise_node
-
     def _build_seq_next(self, iter_var, targets, template):
         """Lower a single ``next``/``__next__`` consumption of ``iter_var``.
 
@@ -250,7 +237,7 @@ class SequenceIteratorMixin:
         idx = self.seq_iterator_index[iter_var]
         length = self.seq_iterator_length[iter_var]
         if idx >= length:
-            return [self._make_seq_next_stop(template)]
+            return [self._build_stop_iteration_raise(template)]
         self.seq_iterator_index[iter_var] = idx + 1
         element = ast.Subscript(
             value=ast.Name(id=iter_var, ctx=ast.Load()),

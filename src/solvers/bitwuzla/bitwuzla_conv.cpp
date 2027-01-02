@@ -1,6 +1,7 @@
 #include <bitwuzla_conv.h>
 #include <cstdio>
 #include <sstream>
+#include <unordered_map>
 
 #define new_ast new_solver_ast<bitw_smt_ast>
 
@@ -59,6 +60,10 @@ bitwuzla_convt::bitwuzla_convt(const namespacet &ns, const optionst &options)
   }
 
   bitw_options.set(bitwuzla::Option::PRODUCE_MODELS, 1);
+  // Unsat assumptions imply unsat cores, which turn off several
+  // preprocessing passes; request them only where cores are read.
+  if (options.get_bool_option("smt-unsat-assumptions"))
+    bitw_options.set(bitwuzla::Option::PRODUCE_UNSAT_ASSUMPTIONS, 1);
   auto user = options.option_values.find("bitwuzla-opt");
   if (user != options.option_values.end())
     for (const std::string &kv : user->second)
@@ -66,7 +71,14 @@ bitwuzla_convt::bitwuzla_convt(const namespacet &ns, const optionst &options)
   bitw = std::make_unique<bitwuzla::Bitwuzla>(tm, bitw_options);
 }
 
-bitwuzla_convt::~bitwuzla_convt() = default;
+bitwuzla_convt::~bitwuzla_convt()
+{
+  if (check_sat_threw)
+    (void)bitw.release();
+  else
+    // Before tm, whose terms the asts hold, is destroyed.
+    delete_all_asts();
+}
 
 void bitwuzla_convt::push_ctx()
 {
@@ -83,11 +95,25 @@ void bitwuzla_convt::pop_ctx()
   smt_solver_baset::pop_ctx();
 }
 
+bitwuzla::Result
+bitwuzla_convt::check_sat(const std::vector<bitwuzla::Term> &assumptions)
+{
+  try
+  {
+    return bitw->check_sat(assumptions);
+  }
+  catch (...)
+  {
+    check_sat_threw = true;
+    throw;
+  }
+}
+
 smt_resultt bitwuzla_convt::dec_solve()
 {
   pre_solve();
 
-  bitwuzla::Result result = bitw->check_sat();
+  bitwuzla::Result result = check_sat({});
 
   if (result == bitwuzla::Result::SAT)
     return P_SATISFIABLE;
@@ -96,6 +122,19 @@ smt_resultt bitwuzla_convt::dec_solve()
     return P_UNSATISFIABLE;
 
   return P_ERROR;
+}
+
+smt_resultt bitwuzla_convt::dec_solve_within(unsigned ms)
+{
+  solve_deadline.deadline =
+    std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  guarded([&] { bitw->configure_terminator(&solve_deadline); });
+  const smt_resultt result = dec_solve();
+  guarded([&] { bitw->configure_terminator(nullptr); });
+  // A --bitwuzla-opt time limit keeps wrapping the terminator until the next
+  // solve, so it must not stop anything any more.
+  solve_deadline.deadline = std::chrono::steady_clock::time_point::max();
+  return result;
 }
 
 smt_resultt bitwuzla_convt::dec_solve_assuming(const ast_vec &assumptions)
@@ -106,12 +145,17 @@ smt_resultt bitwuzla_convt::dec_solve_assuming(const ast_vec &assumptions)
   for (smt_astt a : assumptions)
     terms.push_back(to_solver_smt_ast<bitw_smt_ast>(a)->a);
 
-  bitwuzla::Result result = bitw->check_sat(terms);
+  bitwuzla::Result result = check_sat(terms);
   if (result == bitwuzla::Result::SAT)
     return P_SATISFIABLE;
   if (result == bitwuzla::Result::UNSAT)
     return P_UNSATISFIABLE;
   return P_ERROR;
+}
+
+bool bitwuzla_convt::is_unsat_assumption(smt_astt a)
+{
+  return bitw->is_unsat_assumption(to_solver_smt_ast<bitw_smt_ast>(a)->a);
 }
 
 const std::string bitwuzla_convt::solver_text()
@@ -121,7 +165,7 @@ const std::string bitwuzla_convt::solver_text()
   return ss;
 }
 
-void bitwuzla_convt::assert_ast(smt_astt a)
+void bitwuzla_convt::assert_ast_in_solver(smt_astt a)
 {
   bitw->assert_formula(to_solver_smt_ast<bitw_smt_ast>(a)->a);
 }
@@ -504,10 +548,60 @@ smt_astt bitwuzla_convt::mk_store(smt_astt a, smt_astt b, smt_astt c)
     a->sort);
 }
 
+/* The row of an array of arrays at @p index, resolved through the stores, ites
+ * and constant arrays it is built from: Bitwuzla's array solver answers
+ * unknown when such a read reaches a constant array. */
+static bitwuzla::Term select_row(
+  bitwuzla::TermManager &tm,
+  const bitwuzla::Term &array,
+  const bitwuzla::Term &index,
+  std::unordered_map<bitwuzla::Term, bitwuzla::Term> &rows)
+{
+  if (auto it = rows.find(array); it != rows.end())
+    return it->second;
+
+  bitwuzla::Term row;
+  switch (array.kind())
+  {
+  case bitwuzla::Kind::CONST_ARRAY:
+    row = array[0];
+    break;
+  case bitwuzla::Kind::ARRAY_STORE:
+    row = tm.mk_term(
+      bitwuzla::Kind::ITE,
+      {tm.mk_term(bitwuzla::Kind::EQUAL, {array[1], index}),
+       array[2],
+       select_row(tm, array[0], index, rows)});
+    break;
+  case bitwuzla::Kind::ITE:
+    row = tm.mk_term(
+      bitwuzla::Kind::ITE,
+      {array[0],
+       select_row(tm, array[1], index, rows),
+       select_row(tm, array[2], index, rows)});
+    break;
+  default:
+    row = tm.mk_term(bitwuzla::Kind::ARRAY_SELECT, {array, index});
+  }
+  rows.emplace(array, row);
+  return row;
+}
+
 smt_astt bitwuzla_convt::mk_select(smt_astt a, smt_astt b)
 {
   assert(a->sort->id == SMT_SORT_ARRAY);
   assert(a->sort->get_domain_width() == b->sort->get_data_width());
+  if (a->sort->get_range_sort()->id == SMT_SORT_ARRAY)
+  {
+    std::unordered_map<bitwuzla::Term, bitwuzla::Term> rows;
+    return new_ast(
+      select_row(
+        tm,
+        to_solver_smt_ast<bitw_smt_ast>(a)->a,
+        to_solver_smt_ast<bitw_smt_ast>(b)->a,
+        rows),
+      a->sort->get_range_sort());
+  }
   return new_ast(
     tm.mk_term(
       bitwuzla::Kind::ARRAY_SELECT,
@@ -540,7 +634,7 @@ smt_astt bitwuzla_convt::mk_smt_bv(const BigInt &theint, smt_sortt s)
 
 smt_astt bitwuzla_convt::mk_smt_bool(bool val)
 {
-  bitwuzla::Term node = (val) ? tm.mk_true() : tm.mk_false();
+  bitwuzla::Term node = val ? tm.mk_true() : tm.mk_false();
   const smt_sort *sort = boolean_sort;
   return new_ast(node, sort);
 }
@@ -906,9 +1000,9 @@ smt_sortt bitwuzla_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt bitwuzla_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  /* Keyed on the operand sorts' addresses: no smt_sort is ever freed (nothing
-   * under src/solvers/ deletes one, and pop_ctx frees only smt_asts), so an
-   * address can never be recycled into a different sort. Identity rather than
+  /* Keyed on the operand sorts' addresses: no smt_sort is freed before the
+   * solver (pop_ctx frees only smt_asts), so an address can never be
+   * recycled into a different sort. Identity rather than
    * width because a Bool domain and a 1-bit bit-vector domain are distinct
    * Bitwuzla sorts that share a width. */
   sort_keyt key{
@@ -917,7 +1011,7 @@ smt_sortt bitwuzla_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
     reinterpret_cast<uintptr_t>(range)};
 
   return cached_sort(key, [this, domain, range] {
-    auto domain_sort = to_solver_smt_sort<bitwuzla::Sort>(domain);
+    const auto *domain_sort = to_solver_smt_sort<bitwuzla::Sort>(domain);
     return new solver_smt_sort<bitwuzla::Sort>(
       SMT_SORT_ARRAY,
       tm.mk_array_sort(
@@ -1280,14 +1374,15 @@ smt_astt bitwuzla_convt::mk_from_fp_to_bv(smt_astt op)
    * op = ((_ to_fp e s) b), which the bv -> fp direction can express. The map
    * is injective away from NaN, so b is the bit pattern; for a NaN the
    * constraint holds for every NaN encoding, leaving the payload and sign
-   * free (esbmc/esbmc#7021). A single shared name keeps all NaN conversions
-   * agreeing with one another, as the cvc4/cvc5 backends do. */
-  smt_sortt to = mk_bvfp_sort(
-    op->sort->get_exponent_width(), op->sort->get_significand_width() - 1);
+   * free (esbmc/esbmc#7021). One name per format keeps the NaN conversions of
+   * that format agreeing with one another. */
+  const unsigned ew = op->sort->get_exponent_width();
+  const unsigned sw = op->sort->get_significand_width() - 1;
+  smt_sortt to = mk_bvfp_sort(ew, sw);
 
   const bool is_nan = to_solver_smt_ast<bitw_smt_ast>(op)->a.is_fp_value_nan();
   const std::string name =
-    is_nan ? "__ESBMC_NaN"
+    is_nan ? "__ESBMC_NaN" + std::to_string(ew) + "_" + std::to_string(sw)
            : "__ESBMC_to_ieeebv" + std::to_string(to_bv_counter++);
 
   smt_astt bv = mk_smt_symbol(name, to);

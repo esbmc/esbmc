@@ -1,0 +1,5 @@
+CORE
+main.c
+--smtlib --smtlib-solver-prog "z3 -in" --smt-symex-guard
+REQUIRES z3_binary
+^VERIFICATION FAILED$

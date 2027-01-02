@@ -16,9 +16,7 @@ static const std::string test_file = "/test.c";
 static bool is_under_test(const goto_programt::instructiont &instr)
 {
   const std::string &f = instr.location.get_file().as_string();
-  return f.size() >= test_file.size() &&
-         f.compare(f.size() - test_file.size(), test_file.size(), test_file) ==
-           0;
+  return f.size() >= test_file.size() && f.ends_with(test_file);
 }
 
 /// Counts ASSERT instructions whose property tag is "atomicity"
@@ -405,4 +403,24 @@ SCENARIO(
         instr.location.property() == "atomicity")
         found_generic = true;
   REQUIRE(found_generic);
+}
+
+SCENARIO(
+  "under --partial-order only its event objects are checked",
+  "[atomicity_check]")
+{
+  std::string code = R"(
+    __thread int t = 0;
+    int main() {
+      int x = t;
+      return x;
+    }
+  )";
+
+  REQUIRE(count_atomicity_asserts(run_atomicity_check(code).functions) == 1);
+
+  program P =
+    goto_factory::get_goto_functions(code, goto_factory::Architecture::BIT_32);
+  goto_atomicity_check(P.functions, P.ns, P.context, true);
+  REQUIRE(count_atomicity_asserts(P.functions) == 0);
 }

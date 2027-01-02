@@ -8,17 +8,8 @@
 // symbol Specialization
 #include <util/symtab/symbol.h>
 template <>
-struct fmt::formatter<symbolt>
+struct fmt::formatter<symbolt> : esbmc_unformatted_parse
 {
-  // symbol does not support any specific format
-  constexpr auto parse(format_parse_context &ctx)
-  {
-    auto it = ctx.begin(), end = ctx.end();
-    if (it != end && *it != '}')
-      throw format_error("invalid format");
-    return it;
-  }
-
   // This will teach fmt how to convert irep_idt into a str.
   template <typename FormatContext>
   auto format(const symbolt &p, FormatContext &ctx) const

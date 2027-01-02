@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: x == start \+ 4$
+^VERIFICATION FAILED$

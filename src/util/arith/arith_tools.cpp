@@ -158,6 +158,17 @@ exprt from_double(double val, const typet &type)
   return f.to_expr();
 }
 
+expr2tc from_double(double val, const type2tc &type)
+{
+  if (!is_floatbv_type(type))
+    throw "from_double: unsupported type";
+
+  ieee_floatt f;
+  f.from_double(val);
+  f.change_spec(ieee_float_spect(to_floatbv_type(type)));
+  return constant_floatbv2tc(f);
+}
+
 BigInt power(const BigInt &base, const BigInt &exponent)
 {
   assert(exponent >= 0);
@@ -173,16 +184,6 @@ BigInt power(const BigInt &base, const BigInt &exponent)
     result *= base;
     --count;
   }
-
-  return result;
-}
-
-/// ceil(log2(size))
-BigInt address_bits(const BigInt &size)
-{
-  BigInt result, x = 2;
-  for (result = 1; x < size; result += 1, x *= 2)
-    ;
 
   return result;
 }

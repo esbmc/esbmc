@@ -7,7 +7,10 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <goto-programs/abstract-interpretation/ai_domain.h>
 #include <goto-programs/goto_functions.h>
@@ -25,6 +28,18 @@
  * 2. Accessing the results of an analysis, by looking up the state map
  * 3. Outputting the results of the analysis;
  */
+/// The first argument a body-less call that symex models may write through,
+/// or none.
+std::optional<size_t> first_written_argument(const irep_idt &callee);
+
+/// Whether evaluating \p instruction runs a printf, whose %n conversion writes
+/// through its argument.
+bool contains_printf(const goto_programt::instructiont &instruction);
+
+/// The functions whose address reachable code takes: those a call through a
+/// function pointer may enter.
+std::set<irep_idt> address_taken_functions(const goto_functionst &functions);
+
 class ai_baset
 {
 public:
@@ -66,14 +81,6 @@ public:
   virtual std::unique_ptr<statet>
   abstract_state_before(goto_programt::const_targett l) const = 0;
 
-  // Returns the abstract state after the given instruction
-  virtual std::unique_ptr<statet>
-  abstract_state_after(goto_programt::const_targett l) const
-  {
-    assert(!l->is_end_function()); // No state after the last instruction
-    return abstract_state_before(std::next(l));
-  }
-
   /// Resets the domain
   virtual void clear()
   {
@@ -86,15 +93,52 @@ public:
   /// the violation are missing from every invariant computed here.
   bool continue_past_failed_assertions = false;
 
+  /// Lets a call through a function pointer enter every function whose address
+  /// is taken from the state of the call. Otherwise the call loses the state
+  /// where it returns, and those functions are entered from an unknown one. A
+  /// target without a body is assumed to have no effect, so a client must rule
+  /// out those that symex models.
+  bool enter_pointer_calls = false;
+
   virtual void
   output(const goto_functionst &goto_functions, std::ostream &out) const;
 
-  /// The DECLs of @p caller when it shares a call-graph cycle with @p callee,
-  /// so a nested activation of @p caller, whose locals have the same symbols,
-  /// may have left its own values in the state at the return site; nullptr
-  /// otherwise.
+  /// The DECLs and parameters of @p caller when it shares a call-graph cycle
+  /// with @p callee, so a nested activation of @p caller, whose locals have the
+  /// same symbols, may have left its own values in the state at the return
+  /// site; nullptr otherwise.
   const std::vector<expr2tc> *
   reentered_locals(const irep_idt &caller, const irep_idt &callee) const;
+
+  /// What a function, and every function it calls, may write.
+  struct writest
+  {
+    std::unordered_set<irep_idt, irep_id_hash> symbols;
+    /// Through a pointer, which reaches only the symbols whose address is
+    /// taken.
+    bool through_pointer = false;
+    /// Through a function pointer: anything.
+    bool anything = false;
+  };
+  const writest &writes_of(const irep_idt &function) const
+  {
+    return function_writes.at(function);
+  }
+
+  /// The locals and parameters of @p function that only its own frame can
+  /// write: no code takes their address and no other function names them.
+  const std::vector<irep_idt> &private_locals_of(const irep_idt &function) const
+  {
+    return private_locals.at(function);
+  }
+
+  /// The symbols whose address the analysed functions take, the only ones a
+  /// write through a pointer can change; nullptr when one program was analysed
+  /// on its own.
+  const std::unordered_set<irep_idt, irep_id_hash> *address_taken() const
+  {
+    return taken ? &*taken : nullptr;
+  }
 
   /// The function whose body holds the FUNCTION_CALL @p call.
   const irep_idt &function_of(goto_programt::const_targett call) const
@@ -102,13 +146,30 @@ public:
     return call_site_function.at(&*call);
   }
 
+  /// The function @p call enters: pointer_call_id for one through a pointer.
+  static const irep_idt &callee_of(const code_function_call2t &call);
+
 protected:
   void find_call_cycles(const goto_functionst &goto_functions);
+  void find_writes(const goto_functionst &goto_functions);
+  void build_pointer_call(const goto_functionst &goto_functions);
 
   std::unordered_map<const goto_programt::instructiont *, irep_idt>
     call_site_function;
+  static const irep_idt pointer_call_id;
+  /// The body that every call through a function pointer enters: it calls any
+  /// one of the possible targets, or none. Empty unless enter_pointer_calls.
+  goto_functiont pointer_call;
+  /// The functions each function may call.
+  std::unordered_map<irep_idt, std::set<irep_idt>, irep_id_hash> callees;
   std::unordered_map<irep_idt, unsigned, irep_id_hash> call_cycle;
-  std::unordered_map<irep_idt, std::vector<expr2tc>, irep_id_hash> cycle_locals;
+  std::unordered_map<irep_idt, std::vector<expr2tc>, irep_id_hash>
+    function_locals;
+  std::unordered_map<irep_idt, writest, irep_id_hash> function_writes;
+  std::unordered_map<irep_idt, std::vector<irep_idt>, irep_id_hash>
+    private_locals;
+  std::optional<std::unordered_set<irep_idt, irep_id_hash>> taken;
+  bool pointer_call_reached = false;
 
   // overload to add a factory
   virtual void initialize(const goto_programt &);
@@ -173,7 +234,7 @@ protected:
     goto_programt::const_targett l_call,
     goto_programt::const_targett l_return,
     const goto_functionst &goto_functions,
-    const goto_functionst::function_mapt::const_iterator f_it,
+    const goto_functiont &goto_function,
     const namespacet &ns);
 
   // abstract methods
@@ -182,12 +243,6 @@ protected:
     const statet &src,
     goto_programt::const_targett from,
     goto_programt::const_targett to) = 0;
-  // for concurrent fixedpoint
-  virtual bool merge_shared(
-    const statet &src,
-    goto_programt::const_targett from,
-    goto_programt::const_targett to,
-    const namespacet &ns) = 0;
   virtual statet &get_state(goto_programt::const_targett l) = 0;
   virtual const statet &find_state(goto_programt::const_targett l) const = 0;
   virtual std::unique_ptr<statet> make_temporary_state(const statet &s) = 0;
@@ -256,7 +311,7 @@ public:
 
 protected:
   // this one creates states, if need be
-  virtual statet &get_state(goto_programt::const_targett l) override
+  statet &get_state(goto_programt::const_targett l) override
   {
     return state_map[l]; // calls default constructor
   }
@@ -264,11 +319,7 @@ protected:
   // this one just finds states
   const statet &find_state(goto_programt::const_targett l) const override
   {
-    typename state_mapt::const_iterator it = state_map.find(l);
-    if (it == state_map.end())
-      throw "failed to find state";
-
-    return it->second;
+    return (*this)[l];
   }
 
   bool merge(
@@ -298,16 +349,6 @@ private:
   {
     const statet &x = s;
     (void)x;
-  }
-
-  // not implemented in sequential analyses
-  bool merge_shared(
-    const statet &,
-    goto_programt::const_targett,
-    goto_programt::const_targett,
-    const namespacet &) override
-  {
-    throw "not implemented";
   }
 };
 

@@ -94,10 +94,9 @@ expr2tc cvc_convt::get_array_elem(
   auto const *carray = to_solver_smt_ast<cvc_smt_ast>(array);
   size_t orig_w = array->sort->get_domain_width();
 
-  smt_astt tmpast = mk_smt_bv(BigInt(index), mk_bv_sort(orig_w));
-  auto const *tmpa = to_solver_smt_ast<cvc_smt_ast>(tmpast);
-  CVC4::Expr e = em.mkExpr(CVC4::kind::SELECT, carray->a, tmpa->a);
-  delete tmpast;
+  auto const *idx = to_solver_smt_ast<cvc_smt_ast>(
+    mk_smt_bv(BigInt(index), mk_bv_sort(orig_w)));
+  CVC4::Expr e = em.mkExpr(CVC4::kind::SELECT, carray->a, idx->a);
 
   return get_by_ast(subtype, new_ast(e, convert_sort(subtype)));
 }
@@ -590,7 +589,7 @@ smt_astt cvc_convt::mk_smt_fpbv_neg(smt_astt op)
     op->sort);
 }
 
-void cvc_convt::assert_ast(smt_astt a)
+void cvc_convt::assert_ast_in_solver(smt_astt a)
 {
   auto const *ca = to_solver_smt_ast<cvc_smt_ast>(a);
   smt.assertFormula(ca->a);

@@ -152,11 +152,23 @@ void file_operations::kill_registered_pgroups_from_signal()
   }
 }
 
+/* fork() runs pthread_atfork() handlers, and Z3's waits for its timer thread,
+ * which never finishes if the signal interrupted the solver (#13933). _Fork()
+ * runs none; macOS and glibc before 2.34 do not have it. */
+static pid_t fork_from_signal()
+{
+#  if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+  return _Fork();
+#  else
+  return fork();
+#  endif
+}
+
 void file_operations::remove_registered_tmps_from_signal()
 {
   /* The temporaries are directory trees, and no async-signal-safe call removes
-   * one. fork() is safe, and a child that does nothing but execve() is too, so
-   * hand each tree to rm(1): the child never touches the inherited heap.
+   * one. A child that does nothing but execve() is safe, so hand each tree to
+   * rm(1): the child never touches the inherited heap.
    * argv is built here from static storage only. Best effort — if rm is
    * missing the tree is simply left for /tmp ageing, as it would have been
    * with no cleanup at all. */
@@ -169,7 +181,7 @@ void file_operations::remove_registered_tmps_from_signal()
     if (sig_tmp_paths[i][0] == '\0')
       continue;
 
-    pid_t pid = fork();
+    pid_t pid = fork_from_signal();
     if (pid != 0)
       continue;
 
@@ -232,6 +244,11 @@ bool file_operations::is_bundled_source(std::string_view file)
          is_sep(file[root.size() + 1]);
 }
 
+bool file_operations::is_model_source(std::string_view file)
+{
+  return is_bundled_source(file) || file.contains("c2goto/library");
+}
+
 filesystemt &filesystemt::get()
 {
   static filesystemt instance;
@@ -276,12 +293,12 @@ std::optional<file_data> filesystemt::read(const std::string &path) const
 
 bool filesystemt::exists(const std::string &path) const
 {
-  return _bundled.count(path) || boost::filesystem::exists(path);
+  return _bundled.contains(path) || boost::filesystem::exists(path);
 }
 
 bool filesystemt::readable(const std::string &path) const
 {
-  return _bundled.count(path) || std::ifstream(path);
+  return _bundled.contains(path) || std::ifstream(path);
 }
 
 size_t filesystemt::bundled_count() const noexcept
@@ -447,7 +464,7 @@ static FILE *fopen_exclusive(const std::string &path, const char *mode)
   int fd = open(path.c_str(), O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR);
 #endif
   if (fd < 0)
-    return NULL;
+    return nullptr;
 
 #ifdef _WIN32
   FILE *f = _fdopen(fd, mode);
@@ -476,7 +493,7 @@ static inline std::string with_unique_tmp_path(F &&f, const std::string &format)
 tmp_file
 file_operations::create_tmp_file(const std::string &format, const char *mode)
 {
-  FILE *r = NULL;
+  FILE *r = nullptr;
   std::string path = with_unique_tmp_path(
     [&r, mode](auto path) {
       r = fopen_exclusive(path.string(), mode);
@@ -516,5 +533,6 @@ void file_operations::create_path_and_write(
   if (!boost::filesystem::exists(p.parent_path()))
     boost::filesystem::create_directories(p.parent_path());
 
-  std::ofstream(path).write(s, n);
+  // Text mode would rewrite line ends on Windows, and not every file is text.
+  std::ofstream(path, std::ios::binary).write(s, n);
 }

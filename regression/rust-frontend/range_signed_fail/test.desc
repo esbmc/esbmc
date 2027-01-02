@@ -1,0 +1,5 @@
+CORE
+main.rs
+--incremental-bmc
+^VERIFICATION FAILED$
+assertion failed: i != 2

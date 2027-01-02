@@ -35,6 +35,10 @@ enum class SosRule
   CTU_Step, // [CTU]    rising CU, CV < PV => CV++; Q := (CV >= PV); R => CV:=0
   CTD_Step, // [CTD]    rising CD, CV > 0 => CV--; Q := (CV <= 0); LD => CV:=PV
 
+  // Edge-detection rules. M starts false.
+  R_TRIG_Step, // [R_TRIG] Q := CLK and not M; M := CLK
+  F_TRIG_Step, // [F_TRIG] Q := not CLK and not M; M := not CLK
+
   // Arithmetic rules
   Arith_Step, // [ARITH]  OUT := IN1 op IN2
 };

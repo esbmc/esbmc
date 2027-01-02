@@ -65,14 +65,15 @@ bool python_dict_handler::is_dict_literal(const nlohmann::json &element) const
   return element.contains("_type") && element["_type"] == "Dict";
 }
 
-bool python_dict_handler::is_dict_type(const typet &type) const
+bool python_dict_handler::is_dict_type(const type2tc &type)
 {
-  if (!type.is_struct())
-    return false;
+  return is_struct_type(type) && to_struct_type(type).name == "__python_dict__";
+}
 
-  const struct_typet &struct_type = to_struct_type(type);
-  std::string tag = struct_type.tag().as_string();
-  return tag == "__python_dict__";
+bool python_dict_handler::is_dict_type(const typet &type)
+{
+  return type.is_struct() &&
+         is_dict_type(migrate_struct_name(to_struct_type(type)));
 }
 
 bool python_dict_handler::holds_dict_lists(const typet &type) const

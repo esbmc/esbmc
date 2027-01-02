@@ -2,9 +2,12 @@
 #include <util/arith/arith_tools.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
 #include <python-frontend/numpy/numpy_dtype.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/type/type_utils.h>
+#include <irep2/irep2_utils.h>
+#include <util/irep/migrate.h>
 
 #include <algorithm>
 #include <cctype>
@@ -45,7 +48,7 @@ python_converter::numpy_array_dtype(const nlohmann::json &base)
   const typet type = ns.follow(array.type());
   const bool is_view =
     type.is_pointer() && array.is_symbol() &&
-    numpy_pointer_view_info_.count(array.identifier().as_string()) != 0;
+    numpy_pointer_view_info_.contains(array.identifier().as_string());
   if (!type.is_array() && !is_view)
     return std::nullopt;
   const typet &storage = is_view ? type.subtype() : type;
@@ -78,8 +81,9 @@ void python_converter::reject_numpy_scalar_crossing(
   const std::string &action) const
 {
   // A signed 64-bit element has the model of a Python integer.
+  const type2tc type2 = migrate_type(type);
   const bool python_integer_width =
-    type.is_signedbv() && to_signedbv_type(type).get_width() == 64;
+    is_signedbv_type(type2) && type2->get_width() == 64;
   if (type_utils::is_numpy_scalar_type(type) && !python_integer_width)
     throw std::runtime_error(
       "TypeError: " + action +
@@ -100,7 +104,7 @@ static bool
 names_one_of(const nlohmann::json &node, const std::set<std::string> &names)
 {
   return node.value("_type", "") == "Name" &&
-         names.count(node.value("id", "")) != 0;
+         names.contains(node.value("id", ""));
 }
 
 static bool stores_or_aliases(
@@ -124,7 +128,7 @@ passes_to_callee(const nlohmann::json &call, const std::set<std::string> &names)
   static const std::set<std::string> readers = {
     "len", "list", "tuple", "print"};
   const auto &args = call.value("args", nlohmann::json::array());
-  return readers.count(call["func"].value("id", "")) == 0 &&
+  return !readers.contains(call["func"].value("id", "")) &&
          call["func"].value("attr", "") != "choice" &&
          std::any_of(
            args.begin(), args.end(), [&names](const nlohmann::json &arg) {
@@ -142,7 +146,7 @@ static bool string_slice_may_diverge(
   if (
     ((kind == "Assign" || kind == "AugAssign" || kind == "AnnAssign") &&
      stores_or_aliases(node, names)) ||
-    (kind == "arg" && names.count(node.value("arg", "")) != 0) ||
+    (kind == "arg" && names.contains(node.value("arg", ""))) ||
     (kind == "Call" && passes_to_callee(node, names)))
     return true;
   return std::any_of(
@@ -202,7 +206,7 @@ passes_string_slice_to_callee(const nlohmann::json &node, const std::string &id)
     static const std::set<std::string> readers = {
       "len", "list", "tuple", "print"};
     if (
-      readers.count(node["func"].value("id", "")) == 0 &&
+      !readers.contains(node["func"].value("id", "")) &&
       node["func"].value("attr", "") != "choice")
       for (const auto &arg : node.value("args", nlohmann::json::array()))
         if (
@@ -299,10 +303,7 @@ std::optional<long long> literal_index(const nlohmann::json &node)
 nlohmann::json located_index(long long value, const nlohmann::json &source)
 {
   nlohmann::json index = {{"_type", "Constant"}, {"value", value}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (source.contains(key))
-      index[key] = source[key];
+  json_utils::copy_location(source, index);
   return index;
 }
 
@@ -406,14 +407,6 @@ const nlohmann::json *single_assign_target(const nlohmann::json &statement)
   if (kind == "Assign" && statement["targets"].size() == 1)
     return &statement["targets"][0];
   return nullptr;
-}
-
-void copy_statement_location(const nlohmann::json &from, nlohmann::json &to)
-{
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (from.contains(key))
-      to[key] = from[key];
 }
 
 bool is_literal_string_array_call(
@@ -562,7 +555,7 @@ void alias_string_views_in(const nlohmann::json &ast, nlohmann::json &body)
     if (!alias)
       continue;
     nlohmann::json evaluated = {{"_type", "Expr"}, {"value", value}};
-    copy_statement_location(statement, evaluated);
+    json_utils::copy_location(statement, evaluated);
     statement = std::move(evaluated);
     replace_string_view_uses(body, i, name, *alias);
   }
@@ -697,7 +690,7 @@ bool lower_bytes_compare(nlohmann::json &node, const std::string &name)
   if (!is_text_constant(literal))
     return false;
   nlohmann::json folded = {{"_type", "Constant"}, {"value", op == "NotEq"}};
-  copy_statement_location(node, folded);
+  json_utils::copy_location(node, folded);
   node = std::move(folded);
   return true;
 }
@@ -895,7 +888,7 @@ void python_converter::reject_numpy_scalar_read(
   if (
     value.value("_type", "") == "Subscript" &&
     !json_utils::ast_contains_call(value))
-    reject_numpy_scalar_crossing(get_expr_without_lhs(value).type(), action);
+    reject_numpy_scalar_crossing(probe_expr(value).type(), action);
 }
 
 void python_converter::reject_numpy_scalar_in_attribute(
@@ -927,7 +920,8 @@ void python_converter::reject_unmodelled_array_method(
   if (
     root.value("_type", "") != "Name" ||
     json_utils::ast_contains_call(func["value"]) ||
-    !numpy_array_symbols_.count(resolve_name_symbol_id(root.value("id", ""))))
+    !numpy_array_symbols_.contains(
+      resolve_name_symbol_id(root.value("id", ""))))
     return;
   const std::string method = func.value("attr", "");
   if (func["value"].value("_type", "") == "Subscript")
@@ -1041,8 +1035,10 @@ static bool is_retyped_numpy_array(const typet &type)
     type_utils::is_bytes_array(type))
     return false;
   const typet leaf = type_utils::array_scalar_type(type);
-  return is_complex_type(leaf) || leaf.is_floatbv() || leaf.is_signedbv() ||
-         leaf.is_unsignedbv() || leaf.is_bool();
+  const type2tc probe = python_expr::scalar_probe_type(leaf);
+  return is_complex_type(leaf) || is_floatbv_type(probe) ||
+         is_signedbv_type(probe) || is_unsignedbv_type(probe) ||
+         is_bool_type(probe);
 }
 
 static bool binds_name_to(
@@ -1272,8 +1268,8 @@ python_converter::try_numpy_string_membership(const nlohmann::json &element)
                            ? resolve_name_symbol_id(root.value("id", ""))
                            : std::string();
   if (
-    numpy_array_symbols_.count(id) == 0 &&
-    numpy_param_array_types_.count(id) == 0)
+    !numpy_array_symbols_.contains(id) &&
+    !numpy_param_array_types_.contains(id))
     return std::nullopt;
   const auto dtype = numpy_array_dtype(array);
   if (!dtype || dtype->kind != numpy_dtypet::kindt::string)

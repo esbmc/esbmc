@@ -1,0 +1,4 @@
+regression/python/tuple_copy_ne_list
+regression/python/tuple_copy_eq_list_fail
+regression/python/tuple_copy_nested_eq_list_fail
+regression/python/tuple_copy_param_eq_list_fail

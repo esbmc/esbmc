@@ -5,8 +5,10 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_expr.h>
 #include <solvers/smt/smt_conv.h>
+#include <util/arith/ieee_float.h>
 #include <util/lang/c_types.h>
 #include <util/message/message.h>
+#include <fmt/format.h>
 #include <util/config/config.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 #include <filesystem>
@@ -14,6 +16,7 @@
 #include <sstream>
 #include <map>
 #include <algorithm>
+#include <unordered_map>
 #include <unordered_set>
 
 // The entry Python file: the first positional file on the command line.
@@ -39,7 +42,7 @@ std::string pytest_generator::extract_module_name(const std::string &input_file)
     module_name.resize(dot_pos);
 
   // Remove directory path
-  size_t slash_pos = module_name.rfind("/");
+  size_t slash_pos = module_name.rfind('/');
   if (slash_pos != std::string::npos)
     module_name = module_name.substr(slash_pos + 1);
 
@@ -94,20 +97,127 @@ nondet_model_scopet classify_nondet_model(const std::string &function_name)
     scope.size = true;
     scope.dict = true;
   }
-  else if (base == "_nondet_size")
+  else if (base == "_nondet_size" || base == "__ESBMC_tlist_nondet_size")
     scope.size = true;
-  else if (base.rfind("_nondet_list_", 0) == 0 || base == "nondet_list")
+  else if (
+    base.starts_with("_nondet_list_") || base == "nondet_list" ||
+    base == "__ESBMC_tlist_nondet_push")
     scope.list = true;
-  else if (base.rfind("_nondet_dict_", 0) == 0 || base == "nondet_dict")
+  else if (base.starts_with("_nondet_dict_") || base == "nondet_dict")
   {
     scope.dict = true;
     const std::string suffix = base.substr(std::strlen("_nondet_dict_"));
     for (const char *kind : {"int", "str", "bool"})
-      if (suffix.rfind(kind, 0) == 0)
+      if (suffix.starts_with(kind))
         scope.dict_key_kind = kind;
   }
   return scope;
 }
+
+/// The nondet_list/nondet_dict inputs read off a counterexample. Sizes and
+/// elements are collected separately, then combined.
+struct composite_inputst
+{
+  std::vector<std::pair<std::string, BigInt>>
+    list_sizes;                   // (nondet_symbol, size_value)
+  std::vector<BigInt> dict_sizes; // entry counts from a dict builder
+  std::vector<std::pair<std::string, std::string>>
+    list_elems; // (nondet_symbol, elem_value_str)
+  std::vector<std::pair<std::string, std::string>>
+    dict_keys; // (nondet_symbol, key_value_str)
+  // Key type of the builder that produced this dict. The builders use concrete
+  // keys, so no nondet symbol records them and `dict_keys` stays empty for
+  // every key type -- the rendered literal has to be typed from here.
+  std::string dict_key_kind;
+  std::vector<std::pair<std::string, std::string>>
+    dict_values; // (nondet_symbol, value_value_str)
+
+  /// Append the rendered list or dict literals to `params` and their names to
+  /// `param_names`.
+  void append_to(
+    std::vector<std::string> &params,
+    std::vector<std::string> &param_names) const
+  {
+    // The sizes of a dict are internal to it, not a separate list.
+    if (dict_keys.empty() && dict_values.empty() && dict_sizes.empty())
+      append_lists(params, param_names);
+    else
+    {
+      params.push_back(dict_literal());
+      param_names.emplace_back("dict0");
+    }
+  }
+
+private:
+  void append_lists(
+    std::vector<std::string> &params,
+    std::vector<std::string> &param_names) const
+  {
+    if (list_elems.size() > list_sizes.size())
+    {
+      // Each loop iteration of the builder drew a fresh element of one list.
+      std::vector<std::string> elems;
+      elems.reserve(list_elems.size());
+      for (const auto &elem : list_elems)
+        elems.push_back(elem.second);
+      params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
+      param_names.emplace_back("list0");
+      return;
+    }
+
+    // Passed elem_type case: each (size, elem) pair creates [elem] * size, and
+    // a size without an element is filled with 0.
+    for (size_t i = 0; i < list_sizes.size(); ++i)
+    {
+      const int64_t size =
+        std::clamp<int64_t>(list_sizes[i].second.to_int64(), 0, 100);
+      const std::vector<std::string> elems(
+        size, i < list_elems.size() ? list_elems[i].second : "0");
+      params.push_back(fmt::format("[{}]", fmt::join(elems, ", ")));
+      param_names.push_back("list" + std::to_string(i));
+    }
+  }
+
+  std::string dict_literal() const
+  {
+    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
+    for (const BigInt &entries : dict_sizes)
+    {
+      const int64_t count = entries.to_int64();
+      if (count > 0 && static_cast<size_t>(count) > num_entries)
+        num_entries =
+          std::min(static_cast<size_t>(count), max_generated_dict_entries);
+    }
+
+    std::string dict_str = "{";
+    for (size_t i = 0; i < num_entries; ++i)
+    {
+      if (i > 0)
+        dict_str += ", ";
+
+      std::string key_val;
+      if (i < dict_keys.size())
+        key_val = dict_keys[i].second;
+      else if (dict_key_kind == "str")
+        key_val = "\"" + std::to_string(i) + "\"";
+      else if (dict_key_kind == "bool")
+        key_val = i == 0 ? "False" : "True";
+      else
+        key_val = std::to_string(i);
+
+      std::string value_val;
+      if (i < dict_values.size())
+        value_val = dict_values[i].second;
+      else if (i < dict_keys.size())
+        value_val = dict_keys[i].second;
+      else
+        value_val = "0";
+
+      dict_str += key_val + ": " + value_val;
+    }
+    return dict_str + "}";
+  }
+};
 } // namespace
 
 // Refuse to clobber a file we did not generate ourselves (github #6220, same
@@ -129,7 +239,7 @@ static bool begin_pytest_generation(const std::filesystem::path &file_path)
   return can_write_all({file_path}, "--pytest-output-dir");
 }
 
-std::string pytest_generator::clean_variable_name(const std::string &name) const
+std::string pytest_generator::clean_variable_name(const std::string &name)
 {
   std::string var_name = name;
 
@@ -155,17 +265,11 @@ std::string pytest_generator::clean_variable_name(const std::string &name) const
   if (at_pos != std::string::npos)
     var_name = var_name.substr(at_pos + 1);
 
-  // Remove everything after '!' (SSA suffix)
-  size_t exclaim_pos = var_name.find('!');
-  if (exclaim_pos != std::string::npos)
-    if (exclaim_pos < var_name.size())
-      var_name.resize(exclaim_pos);
-
-  // Remove everything after '?' (other suffix)
-  size_t question_pos = var_name.find('?');
-  if (question_pos != std::string::npos)
-    if (question_pos < var_name.size())
-      var_name.resize(question_pos);
+  // Drop the renaming suffixes: `!` level 0, `&` level 1, `#` level 2 and
+  // `?`. Under --ir a global's name has no `!` part (#11175).
+  const size_t suffix_pos = var_name.find_first_of("!?&#");
+  if (suffix_pos != std::string::npos)
+    var_name.resize(suffix_pos);
 
   // Remove "c::main::" prefix if present
   if (has_prefix(var_name, "c::main::"))
@@ -223,7 +327,7 @@ std::string pytest_generator::extract_function_name(
     if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
       continue;
 
-    if (SSA_step.source.pc->location.function() != "")
+    if (!SSA_step.source.pc->location.function().empty())
     {
       std::string full_func =
         SSA_step.source.pc->location.function().as_string();
@@ -273,34 +377,25 @@ std::string pytest_generator::extract_function_name(
   return best_candidate;
 }
 
-std::string
-pytest_generator::convert_float_to_python(const std::string &c_float) const
+std::string pytest_generator::python_float_literal(const ieee_floatt &value)
 {
-  // Convert C-style float representations to Python format
-  // C style: +NAN, -NAN, +INF, -INF, +INFINITY, -INFINITY
-  // Python: float('nan'), float('inf'), float('-inf')
-
-  std::string upper = c_float;
-  // Convert to uppercase for case-insensitive comparison
-  for (char &c : upper)
-    c = std::toupper(c);
-
-  // Check for NaN
-  if (upper.find("NAN") != std::string::npos)
+  if (value.is_NaN())
     return "float('nan')";
-
-  // Check for positive infinity
-  if (
-    upper.find("+INF") != std::string::npos ||
-    (upper.find("INF") != std::string::npos && upper[0] != '-'))
-    return "float('inf')";
-
-  // Check for negative infinity
-  if (upper.find("-INF") != std::string::npos)
-    return "float('-inf')";
-
-  // Regular float - return as-is
-  return c_float;
+  if (value.is_infinity())
+    return value.get_sign() ? "float('-inf')" : "float('inf')";
+  double d;
+  if (value.is_double())
+    d = value.to_double();
+  else if (value.is_float())
+    d = value.to_float(); // binary64 holds a binary32 exactly
+  else
+    return value.to_ansi_c_string();
+  // CPython reads every float as binary64; fmt writes the shortest form that
+  // reads back as the same double.
+  std::string text = fmt::format("{}", d);
+  if (text.find_first_of(".e") == std::string::npos)
+    text += ".0";
+  return text;
 }
 
 std::string pytest_generator::escape_python_string(const std::string &str) const
@@ -441,9 +536,7 @@ pytest_generator::convert_array_to_python_list(const expr2tc &array_expr) const
     }
     else if (is_constant_floatbv2t(elem))
     {
-      std::string c_float =
-        to_constant_floatbv2t(elem).value.to_ansi_c_string();
-      result += convert_float_to_python(c_float);
+      result += python_float_literal(to_constant_floatbv2t(elem).value);
     }
     else if (is_constant_bool2t(elem))
     {
@@ -471,7 +564,7 @@ pytest_generator::convert_array_to_python_list(const expr2tc &array_expr) const
     }
   }
 
-  result += "]";
+  result += ']';
   return result;
 }
 
@@ -546,9 +639,7 @@ std::string pytest_generator::convert_struct_to_python_dict(
     }
     else if (is_constant_floatbv2t(value))
     {
-      std::string c_float =
-        to_constant_floatbv2t(value).value.to_ansi_c_string();
-      value_str = convert_float_to_python(c_float);
+      value_str = python_float_literal(to_constant_floatbv2t(value).value);
     }
     else if (is_constant_bool2t(value))
     {
@@ -577,7 +668,7 @@ std::string pytest_generator::convert_struct_to_python_dict(
     result += key_str + ": " + value_str;
   }
 
-  result += "}";
+  result += '}';
   return result;
 }
 
@@ -608,7 +699,7 @@ pytest_generator::build_param_list(const std::vector<std::string> &params)
   for (size_t i = 0; i < params.size(); ++i)
   {
     if (i > 0)
-      param_list += ",";
+      param_list += ',';
     param_list += params[i];
   }
   return param_list;
@@ -693,6 +784,40 @@ void pytest_generator::write_test_body(
   write_test_function(file, func_name, param_names);
 }
 
+void pytest_generator::write_replay_test(
+  std::ofstream &file,
+  const std::string &module_name,
+  const std::vector<std::string> &param_names,
+  const std::vector<std::vector<std::string>> &test_data) const
+{
+  file << "from collections import deque\n";
+  file << "import builtins\n";
+  file << "import runpy\n";
+  file << "import pytest\n\n";
+  file << "NONDET = (\"nondet_int\", \"nondet_float\", \"nondet_bool\", "
+          "\"nondet_str\",\n";
+  file << "          \"nondet_bytes\", \"nondet_list\", \"nondet_dict\")\n\n";
+  file << "def assume(cond):\n";
+  file << "    if not cond:\n";
+  file << "        pytest.skip(\"the replay leaves the verified path\")\n\n";
+  write_test_data(file, param_names, test_data);
+
+  const std::string param_list = build_param_list(param_names);
+  file << "def test_" << module_name << "(monkeypatch, " << param_list
+       << "):\n";
+  file << R"(    """Replays )" << module_name
+       << " with the counterexample's nondet values\"\"\"\n";
+  file << "    values = deque([" << param_list << "])\n";
+  file << "    for name in NONDET:\n";
+  file << "        monkeypatch.setattr(builtins, name, "
+          "lambda *args: values.popleft(),\n";
+  file << "                            raising=False)\n";
+  file << "    monkeypatch.setattr(builtins, \"__ESBMC_assume\", assume, "
+          "raising=False)\n";
+  file << "    runpy.run_module(\"" << module_name
+       << "\", run_name=\"__main__\")\n";
+}
+
 void pytest_generator::write_test_function(
   std::ofstream &file,
   const std::string &func_name,
@@ -701,7 +826,7 @@ void pytest_generator::write_test_function(
   std::string param_list = build_param_list(param_names);
 
   file << "def test_" << func_name << "(" << param_list << "):\n";
-  file << "    \"\"\"Auto-generated test cases for " << func_name << "\"\"\"\n";
+  file << R"(    """Auto-generated test cases for )" << func_name << "\"\"\"\n";
 
   if (!func_name.empty() && func_name != "coverage")
   {
@@ -718,10 +843,91 @@ void pytest_generator::write_test_function(
 
 void pytest_generator::clear()
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   test_cases.clear();
   param_names.clear();
   function_name.clear();
+  input_names.clear();
+}
+
+void pytest_generator::record_input_names(const symex_target_equationt &eq)
+{
+  const auto names = input_source_names(eq);
+  std::scoped_lock lock(data_mutex);
+  input_names.insert(names.begin(), names.end());
+}
+
+/// Whether @p name says nothing of the input: empty, or the temporary a
+/// nondet_T() call fills.
+static bool is_generic_input_name(const std::string &name)
+{
+  static const std::unordered_set<std::string> generic = {
+    "",
+    "nondet_str",
+    "nondet_list",
+    "nondet_dict",
+    "nondet_int",
+    "nondet_float",
+    "nondet_bool"};
+  return generic.contains(name);
+}
+
+/// @p name, or, when it is generic, the source variable @p names gives for the
+/// nondet symbol @p nondet. A name equal to @p callee would shadow the function
+/// the test calls, so it comes back empty, which becomes argN.
+static std::string input_name(
+  const std::string &name,
+  const std::string &nondet,
+  const std::unordered_map<std::string, std::string> &names,
+  const std::string &callee)
+{
+  std::string result = name;
+  if (is_generic_input_name(name))
+  {
+    const auto named = names.find(nondet);
+    if (named != names.end())
+      result = named->second;
+  }
+  return result == callee ? std::string() : result;
+}
+
+/// The name of the first variable or parameter each nondet symbol is copied
+/// into. nondet_int() fills a `$nondet_int$` temporary first (#9923), so the
+/// step that draws the value names only the temporary (#10009).
+std::unordered_map<std::string, std::string>
+pytest_generator::input_source_names(const symex_target_equationt &target)
+{
+  // Names the generated file binds itself; a parameter of that name would
+  // shadow them, so such an input keeps its argN name.
+  static const std::unordered_set<std::string> generated_names = {
+    "deque", "builtins", "runpy", "pytest", "NONDET", "assume", "monkeypatch"};
+  // The nondet symbol each symbol was last assigned, by its unrenamed name.
+  std::unordered_map<std::string, std::string> origin;
+  std::unordered_map<std::string, std::string> names;
+  for (const auto &step : target.SSA_steps)
+  {
+    // A step sliced away from this path still names the input.
+    if (!step.is_assignment() || !is_symbol2t(step.lhs))
+      continue;
+    const expr2tc source = symex_slicet::get_nondet_symbol(step.rhs);
+    if (!source || !is_symbol2t(source))
+      continue;
+    const std::string source_name = to_symbol2t(source).thename.as_string();
+    std::string nondet = source_name;
+    if (!has_prefix(source_name, "nondet$"))
+    {
+      const auto it = origin.find(source_name);
+      if (it == origin.end())
+        continue;
+      nondet = it->second;
+    }
+    const symbol2t &lhs = to_symbol2t(step.lhs);
+    origin[lhs.thename.as_string()] = nondet;
+    const std::string name = clean_variable_name(lhs.get_symbol_name());
+    if (!is_generic_input_name(name) && !generated_names.count(name))
+      names.emplace(nondet, name);
+  }
+  return names;
 }
 
 void pytest_generator::collect(
@@ -732,34 +938,33 @@ void pytest_generator::collect(
   std::vector<std::string> current_param_names;
   std::unordered_set<std::string> seen_nondets;
 
-  // Track nondet_list/nondet_dict components for building composite values
-  // We collect size values and element values separately, then combine them
-  std::vector<std::pair<std::string, BigInt>>
-    list_sizes;                   // (nondet_symbol, size_value)
-  std::vector<BigInt> dict_sizes; // entry counts from a dict builder
-  std::vector<std::pair<std::string, std::string>>
-    list_elems; // (nondet_symbol, elem_value_str)
-  std::vector<std::pair<std::string, std::string>>
-    dict_keys; // (nondet_symbol, key_value_str)
-  // Key type of the builder that produced this dict. The builders use concrete
-  // keys, so no nondet symbol records them and `dict_keys` stays empty for
-  // every key type -- the rendered literal has to be typed from here.
-  std::string dict_key_kind;
-  std::vector<std::pair<std::string, std::string>>
-    dict_values; // (nondet_symbol, value_value_str)
+  composite_inputst composites;
 
   // Extract function name if not already set
   std::string extracted_func_name;
   if (function_name.empty())
     extracted_func_name = extract_function_name(target, smt_conv);
+  const std::string callee =
+    function_name.empty() ? extracted_func_name : function_name;
 
   // Extract nondet values from counterexample
   int checked_assignments = 0;
   int found_nondets = 0;
+  std::unordered_map<std::string, std::string> source_names =
+    input_source_names(target);
+  {
+    // Slicing for one goal may drop the step that copies an input, so the
+    // whole equation's names fill the gaps.
+    std::scoped_lock lock(data_mutex);
+    source_names.insert(input_names.begin(), input_names.end());
+  }
 
   for (auto const &SSA_step : target.SSA_steps)
   {
-    if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
+    // A #decl_nondet init (mark_decl_as_non_det) is not a program input.
+    if (
+      SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true() ||
+      SSA_step.source.pc->location.get_bool("#decl_nondet"))
       continue;
 
     if (SSA_step.is_assignment())
@@ -783,7 +988,7 @@ void pytest_generator::collect(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string func_name =
           SSA_step.source.pc->location.function().as_string();
@@ -792,15 +997,16 @@ void pytest_generator::collect(
         const bool in_nondet_list = scope.list;
         const bool in_nondet_dict = scope.dict;
         if (!scope.dict_key_kind.empty())
-          dict_key_kind = scope.dict_key_kind;
+          composites.dict_key_kind = scope.dict_key_kind;
 
-        // Track the role of internal variables.  The builders hold the size
-        // in `size`/`bound` and produce each element from an anonymous
-        // `nondet_T()` call, so anything else nondet in scope is an element
-        // (a dict's keys are concrete constants, only its values are nondet).
+        // Track the role of internal variables. A size helper's only input is
+        // the size, which reaches `size` through a temporary since #9923. The
+        // builders produce each element from an anonymous `nondet_T()` call, so
+        // anything else nondet in scope is an element (a dict's keys are
+        // concrete constants, only its values are nondet).
         if (scope.any())
         {
-          if (var_name == "size")
+          if (scope.size)
           {
             is_list_size = true;
             is_dict_size = in_nondet_dict;
@@ -848,10 +1054,10 @@ void pytest_generator::collect(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
       {
         seen_nondets.insert(sym.thename.as_string());
         found_nondets++;
@@ -870,17 +1076,17 @@ void pytest_generator::collect(
         if (is_list_size)
         {
           if (is_dict_size)
-            dict_sizes.push_back(int_value);
+            composites.dict_sizes.push_back(int_value);
           else
-            list_sizes.push_back({sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue; // Don't add as regular param - will be combined later
         }
       }
       else if (is_constant_floatbv2t(concrete_value))
       {
-        std::string c_float =
-          to_constant_floatbv2t(concrete_value).value.to_ansi_c_string();
-        value_str = convert_float_to_python(c_float);
+        value_str =
+          python_float_literal(to_constant_floatbv2t(concrete_value).value);
       }
       else if (is_constant_bool2t(concrete_value))
         value_str = to_constant_bool2t(concrete_value).value ? "True" : "False";
@@ -915,27 +1121,26 @@ void pytest_generator::collect(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue; // Don't add as regular param - will be combined later
       }
       if (is_dict_key)
       {
-        dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
 
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, callee);
+
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
-      if (
-        var_name.empty() || var_name == "nondet_str" ||
-        var_name == "nondet_list" || var_name == "nondet_dict" ||
-        var_name == "nondet_int" || var_name == "nondet_float" ||
-        var_name == "nondet_bool")
+      if (is_generic_input_name(var_name))
       {
         // Generic nondet name - use argN format
         final_var_name = "arg" + std::to_string(current_param_names.size());
@@ -948,7 +1153,7 @@ void pytest_generator::collect(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 
@@ -964,133 +1169,12 @@ void pytest_generator::collect(
     }
   }
 
-  // Determine if we're building a dict (has dict components)
-  // If so, skip list building because list_sizes are internal to dict
-  // construction
-  bool has_dict_components =
-    !dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty();
-
-  // Build composite list values from collected size and element values
-  // Skip if we have dict components - the sizes are for the dict, not a
-  // separate list
-  if (!has_dict_components)
-  {
-    if (list_elems.size() > list_sizes.size())
-    {
-      // Multi-element list: each loop iteration generated a fresh nondet value
-      // Build a single list from all collected element values
-      std::string list_str = "[";
-      for (size_t j = 0; j < list_elems.size(); ++j)
-      {
-        if (j > 0)
-          list_str += ", ";
-        list_str += list_elems[j].second;
-      }
-      list_str += "]";
-      current_params.push_back(list_str);
-      current_param_names.push_back("list0");
-    }
-    else
-    {
-      // Passed elem_type case: each (size, elem) pair creates [elem] * size
-      for (size_t i = 0; i < list_sizes.size() && i < list_elems.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        const std::string &elem = list_elems[i].second;
-
-        std::string list_str = "[";
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100; // Cap at reasonable size
-
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += elem;
-        }
-        list_str += "]";
-
-        std::string param_name = "list" + std::to_string(i);
-        current_params.push_back(list_str);
-        current_param_names.push_back(param_name);
-      }
-
-      // Handle orphan list sizes (build list with default element 0)
-      for (size_t i = list_elems.size(); i < list_sizes.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        std::string list_str = "[";
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += "0";
-        }
-        list_str += "]";
-
-        current_params.push_back(list_str);
-        current_param_names.push_back("list" + std::to_string(i));
-      }
-    }
-  }
-
-  // Build composite dict values from collected key and value values
-  if (!dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty())
-  {
-    std::string dict_str = "{";
-    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
-    for (const BigInt &entries : dict_sizes)
-    {
-      const int64_t count = entries.to_int64();
-      if (count > 0 && static_cast<size_t>(count) > num_entries)
-        num_entries =
-          std::min(static_cast<size_t>(count), max_generated_dict_entries);
-    }
-
-    for (size_t i = 0; i < num_entries; ++i)
-    {
-      if (i > 0)
-        dict_str += ", ";
-
-      std::string key_val;
-      if (i < dict_keys.size())
-        key_val = dict_keys[i].second;
-      else if (dict_key_kind == "str")
-        key_val = "\"" + std::to_string(i) + "\"";
-      else if (dict_key_kind == "bool")
-        key_val = i == 0 ? "False" : "True";
-      else
-        key_val = std::to_string(i);
-
-      std::string value_val;
-      if (i < dict_values.size())
-        value_val = dict_values[i].second;
-      else if (i < dict_keys.size())
-        value_val = dict_keys[i].second;
-      else
-        value_val = "0";
-
-      dict_str += key_val + ": " + value_val;
-    }
-    dict_str += "}";
-
-    current_params.push_back(dict_str);
-    current_param_names.push_back("dict0");
-  }
+  composites.append_to(current_params, current_param_names);
 
   // Store collected data if we found any nondet values
   if (!current_params.empty())
   {
-    std::lock_guard<std::mutex> lock(data_mutex);
+    std::scoped_lock lock(data_mutex);
 
     // Build a map from parameter name to value
     std::map<std::string, std::string> param_map;
@@ -1118,7 +1202,7 @@ void pytest_generator::collect(
         param_names.push_back(new_name);
         // Add default value to all existing test cases
         for (auto &test_case : test_cases)
-          test_case.push_back("0");
+          test_case.emplace_back("0");
       }
     }
 
@@ -1176,7 +1260,7 @@ void pytest_generator::generate(
   const std::string &output_dir,
   const std::string &file_name) const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
 
   if (test_cases.empty())
   {
@@ -1230,8 +1314,20 @@ void pytest_generator::generate(
 
 bool pytest_generator::has_tests() const
 {
-  std::lock_guard<std::mutex> lock(data_mutex);
+  std::scoped_lock lock(data_mutex);
   return !test_cases.empty();
+}
+
+/// The function holding the assertion that the counterexample violates.
+static std::string
+violated_function(const symex_target_equationt &target, smt_convt &smt_conv)
+{
+  for (const auto &step : target.SSA_steps)
+    if (
+      step.is_assert() && smt_conv.l_get(step.guard).is_true() &&
+      smt_conv.l_get(step.cond).is_false())
+      return step.source.pc->location.function().as_string();
+  return "";
 }
 
 void pytest_generator::generate_single(
@@ -1254,25 +1350,22 @@ void pytest_generator::generate_single(
   std::vector<std::string> current_params;
   std::vector<std::string> current_param_names;
 
-  // Track nondet_list/nondet_dict components for building composite values
-  std::vector<std::pair<std::string, BigInt>> list_sizes;
-  std::vector<BigInt> dict_sizes;
-  std::vector<std::pair<std::string, std::string>> list_elems;
-  std::vector<std::pair<std::string, std::string>> dict_keys;
-  // See the identically-named local in collect_nondet_values: dict keys are
-  // concrete, so the key type has to come from the builder name.
-  std::string dict_key_kind;
-  std::vector<std::pair<std::string, std::string>> dict_values;
+  composite_inputst composites;
 
   // Extract function name
   std::string func_name = extract_function_name(target, smt_conv);
   if (func_name.empty())
     func_name = "test_function"; // Fallback
 
+  const auto source_names = input_source_names(target);
+
   // Traverse SSA steps to extract nondet variables
   for (auto const &SSA_step : target.SSA_steps)
   {
-    if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
+    // A #decl_nondet init (mark_decl_as_non_det) is not a program input.
+    if (
+      SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true() ||
+      SSA_step.source.pc->location.get_bool("#decl_nondet"))
       continue;
 
     if (SSA_step.is_assignment())
@@ -1293,7 +1386,7 @@ void pytest_generator::generate_single(
       bool is_dict_value = false;
       bool is_dict_size = false;
 
-      if (SSA_step.source.pc->location.function() != "")
+      if (!SSA_step.source.pc->location.function().empty())
       {
         std::string inner_func_name =
           SSA_step.source.pc->location.function().as_string();
@@ -1303,15 +1396,16 @@ void pytest_generator::generate_single(
         const bool in_nondet_list = scope.list;
         const bool in_nondet_dict = scope.dict;
         if (!scope.dict_key_kind.empty())
-          dict_key_kind = scope.dict_key_kind;
+          composites.dict_key_kind = scope.dict_key_kind;
 
-        // Track the role of internal variables.  The builders hold the size
-        // in `size`/`bound` and produce each element from an anonymous
-        // `nondet_T()` call, so anything else nondet in scope is an element
-        // (a dict's keys are concrete constants, only its values are nondet).
+        // Track the role of internal variables. A size helper's only input is
+        // the size, which reaches `size` through a temporary since #9923. The
+        // builders produce each element from an anonymous `nondet_T()` call, so
+        // anything else nondet in scope is an element (a dict's keys are
+        // concrete constants, only its values are nondet).
         if (scope.any())
         {
-          if (var_name == "size")
+          if (scope.size)
           {
             is_list_size = true;
             is_dict_size = in_nondet_dict;
@@ -1356,10 +1450,10 @@ void pytest_generator::generate_single(
       bool is_component =
         is_list_size || is_list_elem || is_dict_key || is_dict_value;
 
-      if (seen_nondets.count(sym.thename.as_string()) && !is_component)
+      if (seen_nondets.contains(sym.thename.as_string()) && !is_component)
         continue;
 
-      if (!seen_nondets.count(sym.thename.as_string()))
+      if (!seen_nondets.contains(sym.thename.as_string()))
         seen_nondets.insert(sym.thename.as_string());
 
       // Get the concrete value from the solver
@@ -1375,17 +1469,17 @@ void pytest_generator::generate_single(
         if (is_list_size)
         {
           if (is_dict_size)
-            dict_sizes.push_back(int_value);
+            composites.dict_sizes.push_back(int_value);
           else
-            list_sizes.push_back({sym.thename.as_string(), int_value});
+            composites.list_sizes.emplace_back(
+              sym.thename.as_string(), int_value);
           continue;
         }
       }
       else if (is_constant_floatbv2t(concrete_value))
       {
-        std::string c_float =
-          to_constant_floatbv2t(concrete_value).value.to_ansi_c_string();
-        value_str = convert_float_to_python(c_float);
+        value_str =
+          python_float_literal(to_constant_floatbv2t(concrete_value).value);
       }
       else if (is_constant_bool2t(concrete_value))
         value_str = to_constant_bool2t(concrete_value).value ? "True" : "False";
@@ -1420,27 +1514,26 @@ void pytest_generator::generate_single(
       // Store list/dict element values for later combination
       if (is_list_elem)
       {
-        list_elems.push_back({sym.thename.as_string(), value_str});
+        composites.list_elems.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_key)
       {
-        dict_keys.push_back({sym.thename.as_string(), value_str});
+        composites.dict_keys.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
       if (is_dict_value)
       {
-        dict_values.push_back({sym.thename.as_string(), value_str});
+        composites.dict_values.emplace_back(sym.thename.as_string(), value_str);
         continue;
       }
 
+      var_name =
+        input_name(var_name, sym.thename.as_string(), source_names, func_name);
+
       // Handle duplicate parameter names by adding numeric suffix
       std::string final_var_name = var_name;
-      if (
-        var_name.empty() || var_name == "nondet_str" ||
-        var_name == "nondet_list" || var_name == "nondet_dict" ||
-        var_name == "nondet_int" || var_name == "nondet_float" ||
-        var_name == "nondet_bool")
+      if (is_generic_input_name(var_name))
       {
         // Generic nondet name - use argN format
         final_var_name = "arg" + std::to_string(current_param_names.size());
@@ -1453,7 +1546,7 @@ void pytest_generator::generate_single(
         {
           if (
             existing_name == final_var_name ||
-            existing_name.find(final_var_name) == 0)
+            existing_name.starts_with(final_var_name))
             count++;
         }
 
@@ -1469,128 +1562,7 @@ void pytest_generator::generate_single(
     }
   }
 
-  // Determine if we're building a dict (has dict components)
-  // If so, skip list building because list_sizes are internal to dict
-  // construction
-  bool has_dict_components =
-    !dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty();
-
-  // Build composite list values from collected size and element values
-  // Skip if we have dict components - the sizes are for the dict, not a
-  // separate list
-  if (!has_dict_components)
-  {
-    if (list_elems.size() > list_sizes.size())
-    {
-      // Multi-element list: each loop iteration generated a fresh nondet value
-      // Build a single list from all collected element values
-      std::string list_str = "[";
-      for (size_t j = 0; j < list_elems.size(); ++j)
-      {
-        if (j > 0)
-          list_str += ", ";
-        list_str += list_elems[j].second;
-      }
-      list_str += "]";
-      current_params.push_back(list_str);
-      current_param_names.push_back("list0");
-    }
-    else
-    {
-      // Passed elem_type case: each (size, elem) pair creates [elem] * size
-      for (size_t i = 0; i < list_sizes.size() && i < list_elems.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        const std::string &elem = list_elems[i].second;
-
-        std::string list_str = "[";
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += elem;
-        }
-        list_str += "]";
-
-        std::string param_name = "list" + std::to_string(i);
-        current_params.push_back(list_str);
-        current_param_names.push_back(param_name);
-      }
-
-      // Handle orphan list sizes (build list with default element 0)
-      for (size_t i = list_elems.size(); i < list_sizes.size(); ++i)
-      {
-        BigInt size = list_sizes[i].second;
-        int64_t size_val = size.to_int64();
-        if (size_val < 0)
-          size_val = 0;
-        if (size_val > 100)
-          size_val = 100;
-
-        std::string list_str = "[";
-        for (int64_t j = 0; j < size_val; ++j)
-        {
-          if (j > 0)
-            list_str += ", ";
-          list_str += "0";
-        }
-        list_str += "]";
-
-        current_params.push_back(list_str);
-        current_param_names.push_back("list" + std::to_string(i));
-      }
-    }
-  }
-
-  // Build composite dict values from collected key and value values
-  if (!dict_keys.empty() || !dict_values.empty() || !dict_sizes.empty())
-  {
-    std::string dict_str = "{";
-    size_t num_entries = std::max(dict_keys.size(), dict_values.size());
-    for (const BigInt &entries : dict_sizes)
-    {
-      const int64_t count = entries.to_int64();
-      if (count > 0 && static_cast<size_t>(count) > num_entries)
-        num_entries =
-          std::min(static_cast<size_t>(count), max_generated_dict_entries);
-    }
-
-    for (size_t i = 0; i < num_entries; ++i)
-    {
-      if (i > 0)
-        dict_str += ", ";
-
-      std::string key_val;
-      if (i < dict_keys.size())
-        key_val = dict_keys[i].second;
-      else if (dict_key_kind == "str")
-        key_val = "\"" + std::to_string(i) + "\"";
-      else if (dict_key_kind == "bool")
-        key_val = i == 0 ? "False" : "True";
-      else
-        key_val = std::to_string(i);
-
-      std::string value_val;
-      if (i < dict_values.size())
-        value_val = dict_values[i].second;
-      else if (i < dict_keys.size())
-        value_val = dict_keys[i].second;
-      else
-        value_val = "0";
-
-      dict_str += key_val + ": " + value_val;
-    }
-    dict_str += "}";
-
-    current_params.push_back(dict_str);
-    current_param_names.push_back("dict0");
-  }
+  composites.append_to(current_params, current_param_names);
 
   // If no nondets found, nothing to generate
   if (current_params.empty())
@@ -1611,8 +1583,17 @@ void pytest_generator::generate_single(
   write_file_header(pytest_file, original_file);
 
   std::vector<std::vector<std::string>> test_data = {current_params};
-  write_test_body(
-    pytest_file, module_name, func_name, current_param_names, test_data);
+  // A call to func_name cannot fail when the violated assertion lies outside
+  // it (#11175). The replay takes the values in the order they were drawn,
+  // which the composite inputs, appended last, do not keep.
+  const bool replay = !values_only && composites.list_sizes.empty() &&
+                      composites.dict_sizes.empty() &&
+                      violated_function(target, smt_conv) != func_name;
+  if (replay)
+    write_replay_test(pytest_file, module_name, current_param_names, test_data);
+  else
+    write_test_body(
+      pytest_file, module_name, func_name, current_param_names, test_data);
 
   pytest_file.close();
   log_status("Wrote generated files to {}", output_dir);

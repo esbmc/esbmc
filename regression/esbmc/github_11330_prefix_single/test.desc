@@ -1,0 +1,6 @@
+CORE
+main.c
+--check-vacuity
+^WARNING: Vacuous discharge: claim 'pos at file .*main\.c line 4
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z

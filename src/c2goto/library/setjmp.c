@@ -1,6 +1,11 @@
 
 #include <setjmp.h>
 
+#ifdef _WIN32
+// The Windows CRT has no sigjmp_buf; glibc defines it as jmp_buf.
+typedef jmp_buf sigjmp_buf;
+#endif
+
 // longjmp's transfer of control is lowered by goto-programs/lower_longjmp.cpp,
 // which reads these after every call and matches the token against the one
 // each setjmp call site recorded in its frame.
@@ -24,6 +29,9 @@ __ESBMC_HIDE:;
   return setjmp(__env);
 }
 
+// Returns on purpose: lower_longjmp tests the pending flag after the call.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Winvalid-noreturn"
 _Noreturn void longjmp(jmp_buf env, int status)
 {
 __ESBMC_HIDE:;
@@ -32,6 +40,7 @@ __ESBMC_HIDE:;
   __ESBMC_longjmp_value = status ? status : 1;
   __ESBMC_longjmp_pending = 1;
 }
+#pragma clang diagnostic pop
 
 #undef sigsetjmp
 int sigsetjmp(sigjmp_buf env, int savemask)

@@ -7,6 +7,7 @@
 #include "memory" /* std::allocator, for the Allocator parameter */
 #include "utility"
 #include "iterator"
+#include "iterator_edits.h"
 #include "iostream"
 #include "algorithm"
 #include "functional"
@@ -16,6 +17,22 @@
 
 namespace std
 {
+// Reports a reversed range, if its iterators can be ordered.
+template <class Iterator>
+void __check_range(Iterator, Iterator, long)
+{
+}
+#if __cplusplus >= 201103L
+template <class Iterator>
+auto __check_range(Iterator first, Iterator last, int)
+  -> decltype(void(last < first))
+{
+  __ESBMC_assert(
+    !(last < first),
+    "Invalid iterator range: the second argument must not precede the first");
+}
+#endif
+
 template <
   class Key,
   class Compare = less<Key>,
@@ -25,6 +42,7 @@ class multiset
 public:
   Key buf[MAX];
   size_t _size = 0;
+  __iterator_edits _edits;
   Compare rule;
 
   // types:
@@ -35,6 +53,12 @@ public:
   typedef Compare key_compare;
   typedef Compare value_compare;
 
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
+
   typedef size_t size_type;
   typedef int difference_type;
 
@@ -43,28 +67,32 @@ public:
   public:
     int pos;
     key_type *base;
+    const multiset *owner;
+    int made;
 
     iterator(const iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    iterator(key_type *bbase, int ppos)
+    iterator(
+      key_type *bbase,
+      int ppos,
+      const multiset *powner = NULL,
+      int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
     // Constructor that accepts const pointer (for const methods)
     iterator(const key_type *bbase, int ppos)
-      : pos(ppos), base(const_cast<key_type *>(bbase))
+      : pos(ppos), base(const_cast<key_type *>(bbase)), owner(NULL), made(0)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
     }
 
-    iterator()
+    iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
 
@@ -72,47 +100,63 @@ public:
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     iterator &operator++()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator++(int b)
     {
-      return iterator(base, pos++);
+      iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     iterator operator+(int var)
     {
-      return iterator(base, pos + var);
+      return iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     iterator &operator--()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator--(int b)
     {
-      return iterator(base, pos--);
+      iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     iterator operator-(int var)
     {
-      return iterator(base, pos - var);
+      return iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     bool operator==(const iterator &it) const
@@ -137,74 +181,102 @@ public:
   public:
     int pos;
     const key_type *base;
+    const multiset *owner;
+    int made;
 
     const_iterator(const const_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator(const iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
     }
 
-    const_iterator(const key_type *bbase, int ppos)
+    const_iterator(
+      const key_type *bbase,
+      int ppos,
+      const multiset *powner = NULL,
+      int pmade = 0)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
       pos = ppos;
       base = bbase;
+      owner = powner;
+      made = pmade;
     }
 
-    const_iterator()
+    const_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     const_iterator &operator=(const const_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->owner = i.owner;
+      this->made = i.made;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     const_iterator &operator++()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator++(int b)
     {
-      return const_iterator(base, pos++);
+      const_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_iterator operator+(int var)
     {
-      return const_iterator(base, pos + var);
+      return const_iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     const_iterator &operator--()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator--(int b)
     {
-      return const_iterator(base, pos--);
+      const_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_iterator operator-(int var)
     {
-      return const_iterator(base, pos - var);
+      return const_iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     bool operator==(const const_iterator &it) const
@@ -228,68 +300,88 @@ public:
   public:
     int pos;
     key_type *base;
+    const multiset *owner;
+    int made;
 
     reverse_iterator(const reverse_iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    reverse_iterator(key_type *bbase, int ppos)
+    reverse_iterator(
+      key_type *bbase,
+      int ppos,
+      const multiset *powner = NULL,
+      int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    reverse_iterator()
+    reverse_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     reverse_iterator &operator=(const reverse_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     reverse_iterator &operator++()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     reverse_iterator operator++(int b)
     {
-      return reverse_iterator(base, pos--);
+      reverse_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     reverse_iterator operator+(int var)
     {
-      return reverse_iterator(base, pos - var);
+      return reverse_iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     reverse_iterator &operator--()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     reverse_iterator operator--(int b)
     {
-      return reverse_iterator(base, pos++);
+      reverse_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     reverse_iterator operator-(int var)
     {
-      return reverse_iterator(base, pos + var);
+      return reverse_iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     bool operator==(reverse_iterator &it) const
@@ -312,68 +404,90 @@ public:
   public:
     int pos;
     const key_type *base;
+    const multiset *owner;
+    int made;
 
     const_reverse_iterator(const const_reverse_iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    const_reverse_iterator(const key_type *bbase, int ppos)
+    const_reverse_iterator(
+      const key_type *bbase,
+      int ppos,
+      const multiset *powner = NULL,
+      int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    const_reverse_iterator()
+    const_reverse_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->owner = i.owner;
+      this->made = i.made;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     const_reverse_iterator &operator++()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_reverse_iterator operator++(int b)
     {
-      return const_reverse_iterator(base, pos--);
+      const_reverse_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_reverse_iterator operator+(int var)
     {
-      return const_reverse_iterator(base, pos - var);
+      return const_reverse_iterator(
+        base, pos - var, owner, __moved(owner, made));
     }
 
     const_reverse_iterator &operator--()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_reverse_iterator operator--(int b)
     {
-      return const_reverse_iterator(base, pos++);
+      const_reverse_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_reverse_iterator operator-(int var)
     {
-      return const_reverse_iterator(base, pos + var);
+      return const_reverse_iterator(
+        base, pos + var, owner, __moved(owner, made));
     }
 
     bool operator==(const_reverse_iterator &it) const
@@ -391,6 +505,16 @@ public:
     }
   };
 
+  static int __moved(const multiset *owner, int made)
+  {
+    return owner == NULL ? made : owner->_edits.moved(made);
+  }
+
+  bool __is_live(int pos, int made) const
+  {
+    return pos >= 0 && (size_t)pos < _size && _edits.valid(made, pos);
+  }
+
   // construct/copy/destroy:
   explicit multiset(const Compare &comp) : _size(0), rule(comp)
   {
@@ -399,9 +523,8 @@ public:
   explicit multiset(Key v1[], Key *v2)
   {
     __ESBMC_assert(
-      v2 > v1,
-      "Invalid pointer range: the second argument must be greater than the "
-      "first one");
+      v2 >= v1,
+      "Invalid pointer range: the second argument must not precede the first");
     _size = 0;
     int i = 0;
     while (v1 != v2)
@@ -417,10 +540,7 @@ public:
   template <class Iterator>
   explicit multiset(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      first < last,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
+    __check_range(first, last, 0);
     _size = 0;
     int i = 0;
     while (first != last)
@@ -464,6 +584,8 @@ public:
 
   multiset &operator=(const multiset &x)
   {
+    // The target may be raw storage: std::map assigns to its slots.
+    _edits = __iterator_edits();
     _size = 0;
     for (int i = 0; i < x._size; i++)
     {
@@ -477,7 +599,7 @@ public:
   // iterators:
   iterator begin()
   {
-    return iterator(buf, 0);
+    return iterator(buf, 0, this, _edits.count);
   }
 
   iterator end()
@@ -485,37 +607,41 @@ public:
     iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
 
   const_iterator begin() const
   {
-    return const_iterator(buf, 0);
+    return const_iterator(buf, 0, this, _edits.count);
   }
   const_iterator end() const
   {
     const_iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
 
   reverse_iterator rbegin()
   {
-    return reverse_iterator(buf, _size - 1);
+    return reverse_iterator(buf, _size - 1, this, _edits.count);
   }
   reverse_iterator rend()
   {
-    return reverse_iterator(buf, _size);
+    return reverse_iterator(buf, _size, this, _edits.count);
   }
 
   const_reverse_iterator rbegin() const
   {
-    return const_reverse_iterator(buf, _size - 1);
+    return const_reverse_iterator(buf, _size - 1, this, _edits.count);
   }
   const_reverse_iterator rend() const
   {
-    return const_reverse_iterator(buf, 0);
+    return const_reverse_iterator(buf, 0, this, _edits.count);
   }
 
   const_iterator cbegin() const
@@ -552,12 +678,9 @@ public:
   template <class Iterator>
   void insert(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      last > first,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
-    while (first != last)
-      insert(*first++);
+    __check_range(first, last, 0);
+    for (; first != last; ++first)
+      insert(*first);
   }
 
   // modifiers:
@@ -566,6 +689,12 @@ public:
   iterator emplace(Args &&...args)
   {
     return insert(value_type(std::forward<Args>(args)...));
+  }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
   }
 #endif
 
@@ -590,8 +719,9 @@ public:
     // Insert the new element
     buf[insert_pos] = x;
     _size++;
+    _edits.insert();
 
-    return iterator(buf, insert_pos);
+    return iterator(buf, insert_pos, this, _edits.count);
   }
 
   iterator insert(iterator position, const value_type &x)
@@ -600,21 +730,33 @@ public:
     return insert(x);
   }
 
-  void erase(iterator position)
+private:
+  iterator __erase_at(int from, int to)
+  {
+    int n = to - from;
+    for (int i = to; i < _size; i++)
+      buf[i - n] = buf[i];
+    _size -= n;
+    for (int i = 0; i < n; i++)
+      buf[_size + i] = Key();
+    _edits.erase(from, to);
+    return iterator(buf, from, this, _edits.count);
+  }
+
+  static iterator __mutable(const const_iterator &i)
+  {
+    return iterator(const_cast<Key *>(i.base), i.pos, i.owner, i.made);
+  }
+
+public:
+  // [associative.reqmts]: returns the iterator after the erased elements.
+  iterator erase(iterator position)
   {
     __ESBMC_assert(
       (position.pos >= 0) && (position.pos < size()) &&
         (position.base == buf),
       "Invalid argument: iterator out of range");
-    int j;
-    for (int i = position.pos + 1; i < _size; i++)
-    {
-      j = i - 1;
-      buf[j] = buf[i];
-    }
-    _size--;
-    j = _size + 1;
-    buf[j] = Key();
+    return __erase_at(position.pos, position.pos + 1);
   }
 
   size_type erase(const key_type &x)
@@ -622,44 +764,70 @@ public:
     // x may refer to an element that the compaction overwrites.
     const key_type k = x;
     size_type n = 0;
+    size_t first = 0;
+    size_t last = 0;
     for (size_t i = 0; i < _size; i++)
     {
-      if (buf[i] == k)
+      if (__equivalent(buf[i], k))
+      {
+        if (n == 0)
+          first = i;
+        if (i == first + n)
+          last = i + 1;
         n++;
+      }
       else
         buf[i - n] = buf[i];
     }
     for (size_t i = _size - n; i < _size; i++)
       buf[i] = Key();
     _size -= n;
+    if (n > 0)
+      _edits.erase(first, last);
     return n;
   }
 
-  void erase(iterator first, iterator last)
+  iterator erase(iterator first, iterator last)
   {
     __ESBMC_assert(
       first.pos <= last.pos && first.base == last.base,
       "Invalid iterator range");
-
-    // Calculate how many elements to erase
-    int num_to_erase = last.pos - first.pos;
-
-    // Erase elements by repeatedly erasing at the first position
-    // Always erase at the same position since elements shift left
-    for (int i = 0; i < num_to_erase; i++)
-      erase(first);
+    __ESBMC_assert(
+      first.pos == last.pos ||
+        (first.pos >= 0 && last.pos <= size() && first.base == buf),
+      "Invalid argument: iterator out of range");
+    return __erase_at(first.pos, last.pos);
   }
+
+#if __cplusplus >= 201103L
+  iterator erase(const_iterator position)
+  {
+    return erase(__mutable(position));
+  }
+
+  iterator erase(const_iterator first, const_iterator last)
+  {
+    return erase(__mutable(first), __mutable(last));
+  }
+#endif
 
   void swap(multiset &x)
   {
+    __iterator_edits edits = _edits;
+    __iterator_edits x_edits = x._edits;
+    edits.swapped();
+    x_edits.swapped();
     multiset aux;
     aux = *this;
     *this = x;
     x = aux;
+    _edits = edits;
+    x._edits = x_edits;
   }
   void clear()
   {
     _size = 0;
+    _edits.erase_all();
   }
 
   // observers:
@@ -679,18 +847,18 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
-    return iterator(buf, i); // Non-const version
+    return iterator(buf, i, this, _edits.count); // Non-const version
   }
 
   const_iterator find(const key_type &x) const
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
-    return const_iterator(buf, i);
+    return const_iterator(buf, i, this, _edits.count);
   }
 
   size_type count(const key_type &x) const
@@ -699,7 +867,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }
@@ -720,7 +888,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -732,7 +900,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -745,7 +913,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -757,7 +925,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -831,6 +999,7 @@ class set
 public:
   Key buf[MAX];
   size_t _size = 0;
+  __iterator_edits _edits;
   Compare rule;
 
   // types:
@@ -841,6 +1010,22 @@ public:
   typedef Compare key_compare;
   typedef Compare value_compare;
 
+  // [associative.reqmts]: the order alone tells whether two keys are the same.
+  bool __equivalent(const Key &a, const Key &b) const
+  {
+    return !rule(a, b) && !rule(b, a);
+  }
+
+  // Keeps the first of each group of equivalent keys of a sorted buf.
+  void __drop_equivalent()
+  {
+    size_t kept = 0;
+    for (size_t i = 0; i < _size; i++)
+      if (kept == 0 || rule(buf[kept - 1], buf[i]))
+        buf[kept++] = buf[i];
+    _size = kept;
+  }
+
   typedef size_t size_type;
   typedef int difference_type;
 
@@ -849,24 +1034,28 @@ public:
   public:
     int pos;
     key_type *base;
+    const set *owner;
+    int made;
 
-    iterator(const iterator &i) : pos(i.pos), base(i.base)
+    iterator(const iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
     }
 
-    iterator(key_type *bbase, int ppos) : pos(ppos), base(bbase)
+    iterator(key_type *bbase, int ppos, const set *powner = NULL, int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
     }
 
     // Constructor that accepts const pointer (for const methods)
     iterator(const key_type *bbase, int ppos)
-      : pos(ppos), base(const_cast<key_type *>(bbase))
+      : pos(ppos), base(const_cast<key_type *>(bbase)), owner(NULL), made(0)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
     }
 
-    iterator() : pos(0), base(NULL)
+    iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
 
@@ -874,47 +1063,63 @@ public:
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     iterator &operator++()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator++(int b)
     {
-      return iterator(base, pos++);
+      iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     iterator operator+(int var)
     {
-      return iterator(base, pos + var);
+      return iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     iterator &operator--()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     iterator operator--(int b)
     {
-      return iterator(base, pos--);
+      iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     iterator operator-(int var)
     {
-      return iterator(base, pos - var);
+      return iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     bool operator==(const iterator &it) const
@@ -939,74 +1144,102 @@ public:
   public:
     int pos;
     const key_type *base;
+    const set *owner;
+    int made;
 
     const_iterator(const const_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
     }
 
     const_iterator(const iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
     }
 
-    const_iterator(const key_type *bbase, int ppos)
+    const_iterator(
+      const key_type *bbase,
+      int ppos,
+      const set *powner = NULL,
+      int pmade = 0)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
       pos = ppos;
       base = bbase;
+      owner = powner;
+      made = pmade;
     }
 
-    const_iterator()
+    const_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     const_iterator &operator=(const const_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->owner = i.owner;
+      this->made = i.made;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     const_iterator &operator++()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator++(int b)
     {
-      return const_iterator(base, pos++);
+      const_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_iterator operator+(int var)
     {
-      return const_iterator(base, pos + var);
+      return const_iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     const_iterator &operator--()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_iterator operator--(int b)
     {
-      return const_iterator(base, pos--);
+      const_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_iterator operator-(int var)
     {
-      return const_iterator(base, pos - var);
+      return const_iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     bool operator==(const const_iterator &it) const
@@ -1029,68 +1262,88 @@ public:
   public:
     int pos;
     key_type *base;
+    const set *owner;
+    int made;
 
     reverse_iterator(const reverse_iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    reverse_iterator(key_type *bbase, int ppos)
+    reverse_iterator(
+      key_type *bbase,
+      int ppos,
+      const set *powner = NULL,
+      int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    reverse_iterator()
+    reverse_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     reverse_iterator &operator=(const reverse_iterator &i)
     {
       pos = i.pos;
       base = i.base;
+      owner = i.owner;
+      made = i.made;
       return *this;
     }
 
     value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     reverse_iterator &operator++()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     reverse_iterator operator++(int b)
     {
-      return reverse_iterator(base, pos--);
+      reverse_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     reverse_iterator operator+(int var)
     {
-      return reverse_iterator(base, pos - var);
+      return reverse_iterator(base, pos - var, owner, __moved(owner, made));
     }
 
     reverse_iterator &operator--()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     reverse_iterator operator--(int b)
     {
-      return reverse_iterator(base, pos++);
+      reverse_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     reverse_iterator operator-(int var)
     {
-      return reverse_iterator(base, pos + var);
+      return reverse_iterator(base, pos + var, owner, __moved(owner, made));
     }
 
     bool operator==(reverse_iterator &it) const
@@ -1113,68 +1366,90 @@ public:
   public:
     int pos;
     const key_type *base;
+    const set *owner;
+    int made;
 
     const_reverse_iterator(const const_reverse_iterator &i)
+      : pos(i.pos), base(i.base), owner(i.owner), made(i.made)
     {
-      pos = i.pos;
-      base = i.base;
     }
 
-    const_reverse_iterator(const key_type *bbase, int ppos)
+    const_reverse_iterator(
+      const key_type *bbase,
+      int ppos,
+      const set *powner = NULL,
+      int pmade = 0)
+      : pos(ppos), base(bbase), owner(powner), made(pmade)
     {
       __ESBMC_assert(bbase != NULL, "Invalid null pointer");
-      pos = ppos;
-      base = bbase;
     }
 
-    const_reverse_iterator()
+    const_reverse_iterator() : pos(0), base(NULL), owner(NULL), made(0)
     {
     }
     const_reverse_iterator &operator=(const const_reverse_iterator &i)
     {
       this->pos = i.pos;
       this->base = i.base;
+      this->owner = i.owner;
+      this->made = i.made;
       return *this;
     }
 
     const value_type *operator->() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return &base[pos];
     }
 
     const value_type &operator*() const
     {
+      __ESBMC_assert(
+        owner == NULL || owner->__is_live(pos, made),
+        "Dereference of an erased or end iterator");
       return base[pos];
     }
 
     const_reverse_iterator &operator++()
     {
       --pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_reverse_iterator operator++(int b)
     {
-      return const_reverse_iterator(base, pos--);
+      const_reverse_iterator old(*this);
+      pos--;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_reverse_iterator operator+(int var)
     {
-      return const_reverse_iterator(base, pos - var);
+      return const_reverse_iterator(
+        base, pos - var, owner, __moved(owner, made));
     }
 
     const_reverse_iterator &operator--()
     {
       ++pos;
+      made = __moved(owner, made);
       return *this;
     }
     const_reverse_iterator operator--(int b)
     {
-      return const_reverse_iterator(base, pos++);
+      const_reverse_iterator old(*this);
+      pos++;
+      made = __moved(owner, made);
+      return old;
     }
 
     const_reverse_iterator operator-(int var)
     {
-      return const_reverse_iterator(base, pos + var);
+      return const_reverse_iterator(
+        base, pos + var, owner, __moved(owner, made));
     }
 
     bool operator==(const_reverse_iterator &it) const
@@ -1192,6 +1467,16 @@ public:
     }
   };
 
+  static int __moved(const set *owner, int made)
+  {
+    return owner == NULL ? made : owner->_edits.moved(made);
+  }
+
+  bool __is_live(int pos, int made) const
+  {
+    return pos >= 0 && (size_t)pos < _size && _edits.valid(made, pos);
+  }
+
   // construct/copy/destroy:
   explicit set(const Compare &comp) : _size(0), rule(comp)
   {
@@ -1200,25 +1485,21 @@ public:
   explicit set(Key v1[], Key *v2)
   {
     __ESBMC_assert(
-      v2 > v1,
-      "Invalid pointer range: the second argument must be greater than the "
-      "first one");
+      v2 >= v1,
+      "Invalid pointer range: the second argument must not precede the first");
     _size = 0;
     int i = 0;
     while (v1 != v2)
       buf[i++] = *v1++;
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   template <class Iterator>
   explicit set(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      first < last,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
+    __check_range(first, last, 0);
     _size = 0;
     int i = 0;
     while (first != last)
@@ -1229,7 +1510,7 @@ public:
     }
     _size = i;
     std::sort(buf, buf + _size, rule);
-    _size = std::unique(buf, buf + _size) - buf;
+    __drop_equivalent();
   }
 
   set() : _size(0), rule(Compare())
@@ -1262,6 +1543,8 @@ public:
 
   set &operator=(const set &x)
   {
+    // The target may be raw storage: std::map assigns to its slots.
+    _edits = __iterator_edits();
     _size = 0;
     for (int i = 0; i < x._size; i++)
     {
@@ -1275,7 +1558,7 @@ public:
   // iterators:
   iterator begin()
   {
-    return iterator(buf, 0);
+    return iterator(buf, 0, this, _edits.count);
   }
 
   iterator end()
@@ -1283,37 +1566,41 @@ public:
     iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
 
   const_iterator begin() const
   {
-    return const_iterator(buf, 0);
+    return const_iterator(buf, 0, this, _edits.count);
   }
   const_iterator end() const
   {
     const_iterator buffer;
     buffer.base = buf;
     buffer.pos = _size;
+    buffer.owner = this;
+    buffer.made = _edits.count;
     return buffer;
   }
 
   reverse_iterator rbegin()
   {
-    return reverse_iterator(buf, _size - 1);
+    return reverse_iterator(buf, _size - 1, this, _edits.count);
   }
   reverse_iterator rend()
   {
-    return reverse_iterator(buf, _size);
+    return reverse_iterator(buf, _size, this, _edits.count);
   }
 
   const_reverse_iterator rbegin() const
   {
-    return const_reverse_iterator(buf, _size - 1);
+    return const_reverse_iterator(buf, _size - 1, this, _edits.count);
   }
   const_reverse_iterator rend() const
   {
-    return const_reverse_iterator(buf, 0);
+    return const_reverse_iterator(buf, 0, this, _edits.count);
   }
 
   const_iterator cbegin() const
@@ -1350,12 +1637,9 @@ public:
   template <class Iterator>
   void insert(Iterator first, Iterator last)
   {
-    __ESBMC_assert(
-      last > first,
-      "Invalid iterator range: the second argument must be greater than the "
-      "first one");
-    while (first != last)
-      insert(*first++);
+    __check_range(first, last, 0);
+    for (; first != last; ++first)
+      insert(*first);
   }
 
   // modifiers:
@@ -1366,6 +1650,12 @@ public:
   {
     return insert(value_type(std::forward<Args>(args)...));
   }
+
+  void insert(std::initializer_list<value_type> init)
+  {
+    for (const value_type &x : init)
+      this->insert(x);
+  }
 #endif
 
   pair<iterator, bool> insert(const value_type &x)
@@ -1373,9 +1663,9 @@ public:
     // Check if element already exists (for set, duplicates not allowed)
     for (int i = 0; i < _size; i++)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
       {
-        return make_pair(iterator(buf, i), false);
+        return make_pair(iterator(buf, i, this, _edits.count), false);
       }
     }
 
@@ -1395,8 +1685,9 @@ public:
     // Insert the new element
     buf[insert_pos] = x;
     _size++;
+    _edits.insert();
 
-    return make_pair(iterator(buf, insert_pos), true);
+    return make_pair(iterator(buf, insert_pos, this, _edits.count), true);
   }
 
   iterator insert(iterator position, const value_type &x)
@@ -1405,28 +1696,40 @@ public:
     return result.first;
   }
 
-  void erase(iterator position)
+private:
+  iterator __erase_at(int from, int to)
+  {
+    int n = to - from;
+    for (int i = to; i < _size; i++)
+      buf[i - n] = buf[i];
+    _size -= n;
+    for (int i = 0; i < n; i++)
+      buf[_size + i] = Key();
+    _edits.erase(from, to);
+    return iterator(buf, from, this, _edits.count);
+  }
+
+  static iterator __mutable(const const_iterator &i)
+  {
+    return iterator(const_cast<Key *>(i.base), i.pos, i.owner, i.made);
+  }
+
+public:
+  // [associative.reqmts]: returns the iterator after the erased elements.
+  iterator erase(iterator position)
   {
     __ESBMC_assert(
       (position.pos >= 0) && (position.pos < size()) &&
         (position.base == buf),
       "Invalid argument: iterator out of range");
-    int j;
-    for (int i = position.pos + 1; i < _size; i++)
-    {
-      j = i - 1;
-      buf[j] = buf[i];
-    }
-    _size--;
-    j = _size + 1;
-    buf[j] = Key();
+    return __erase_at(position.pos, position.pos + 1);
   }
 
   size_type erase(const key_type &x)
   {
     int k;
     for (k = 0; k != _size; k++)
-      if (buf[k] == x)
+      if (__equivalent(buf[k], x))
         break;
 
     if (k == _size)
@@ -1441,32 +1744,49 @@ public:
     }
     _size--;
     buf[_size] = Key();
+    _edits.erase(k, k + 1);
     return 1; // One element erased
   }
 
-  void erase(iterator first, iterator last)
+  iterator erase(iterator first, iterator last)
   {
     __ESBMC_assert(
       first.pos <= last.pos && first.base == last.base,
       "Invalid iterator range");
-
-    // Calculate how many elements to erase
-    int num_to_erase = last.pos - first.pos;
-
-    // Erase elements by repeatedly erasing at the first position
-    // Always erase at the same position since elements shift left
-    for (int i = 0; i < num_to_erase; i++)
-      erase(first);
+    __ESBMC_assert(
+      first.pos == last.pos ||
+        (first.pos >= 0 && last.pos <= size() && first.base == buf),
+      "Invalid argument: iterator out of range");
+    return __erase_at(first.pos, last.pos);
   }
+
+#if __cplusplus >= 201103L
+  iterator erase(const_iterator position)
+  {
+    return erase(__mutable(position));
+  }
+
+  iterator erase(const_iterator first, const_iterator last)
+  {
+    return erase(__mutable(first), __mutable(last));
+  }
+#endif
   void swap(set &x)
   {
+    __iterator_edits edits = _edits;
+    __iterator_edits x_edits = x._edits;
+    edits.swapped();
+    x_edits.swapped();
     set aux(*this); // Use copy constructor to create aux as a copy of *this
     *this = x;
     x = aux;
+    _edits = edits;
+    x._edits = x_edits;
   }
   void clear()
   {
     _size = 0;
+    _edits.erase_all();
   }
 
   // observers:
@@ -1486,18 +1806,18 @@ public:
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
-    return iterator(buf, i); // Non-const version
+    return iterator(buf, i, this, _edits.count); // Non-const version
   }
 
   const_iterator find(const key_type &x) const
   {
     int i;
     for (i = 0; i != _size; i++)
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         break;
-    return const_iterator(buf, i);
+    return const_iterator(buf, i, this, _edits.count);
   }
 
   size_type count(const key_type &x) const
@@ -1506,7 +1826,7 @@ public:
     int i = 0;
     while (i != _size)
     {
-      if (buf[i] == x)
+      if (__equivalent(buf[i], x))
         counter++;
       i++;
     }
@@ -1527,7 +1847,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -1539,7 +1859,7 @@ public:
     {
       if (!rule(buf[i], x))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -1552,7 +1872,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return iterator(buf, i);
+        return iterator(buf, i, this, _edits.count);
       }
     }
     return end();
@@ -1564,7 +1884,7 @@ public:
     {
       if (rule(x, buf[i]))
       {
-        return const_iterator(buf, i);
+        return const_iterator(buf, i, this, _edits.count);
       }
     }
     return end();

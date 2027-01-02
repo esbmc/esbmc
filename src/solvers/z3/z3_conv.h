@@ -2,6 +2,8 @@
 #define _ESBMC_SOLVERS_Z3_Z3_CONV_H
 
 #include <solvers/smt/smt_solver.h>
+#include <limits>
+#include <unordered_set>
 #include <z3++.h>
 #include <fstream>
 
@@ -33,11 +35,12 @@ public:
   z3_convt(const namespacet &ns, const optionst &options);
   ~z3_convt() override;
 
-public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;
+  smt_resultt dec_solve_within(unsigned ms) override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
+  bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
   {
     return true;
@@ -45,6 +48,7 @@ public:
 
   tvt get_bool(smt_astt a) override;
   BigInt get_bv(smt_astt a, bool is_signed) override;
+  bool has_bv_value(smt_astt a) override;
   ieee_floatt get_fpbv(smt_astt a) override;
   bool
   get_rational(smt_astt a, BigInt &numerator, BigInt &denominator) override;
@@ -75,6 +79,10 @@ public:
   smt_astt mk_neg(smt_astt a) override;
   smt_astt mk_bvneg(smt_astt a) override;
   smt_astt mk_bvnot(smt_astt a) override;
+  smt_astt mk_int_bitop(
+    smt_astt a,
+    smt_astt b,
+    z3::expr (*op)(const z3::expr &, const z3::expr &));
   smt_astt mk_bvxor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvor(smt_astt a, smt_astt b) override;
   smt_astt mk_bvand(smt_astt a, smt_astt b) override;
@@ -112,7 +120,7 @@ public:
   smt_sortt mk_fbv_sort(std::size_t width) override;
   smt_sortt mk_bvfp_sort(std::size_t ew, std::size_t sw) override;
   smt_sortt mk_bvfp_rm_sort() override;
-  smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw) override;
+  smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw) override;
   smt_sortt mk_fpbv_rm_sort() override;
 
   smt_astt mk_smt_int(const BigInt &theint) override;
@@ -202,11 +210,14 @@ public:
   smt_astt
   convert_array_of(smt_astt init_val, unsigned long domain_width) override;
 
-  void assert_ast(smt_astt a) override;
+  void assert_ast_in_solver(smt_astt a) override;
 
   const std::string solver_text() override
   {
-    unsigned int major, minor, build, revision;
+    unsigned int major;
+    unsigned int minor;
+    unsigned int build;
+    unsigned int revision;
     Z3_get_version(&major, &minor, &build, &revision);
     std::stringstream ss;
     ss << "Z3 v" << major << "." << minor << "." << build;
@@ -215,6 +226,9 @@ public:
 
   std::string dump_smt() override;
   void print_model() override;
+  bool has_native_lambdas() const override;
+  smt_astt
+  mk_array_lambda(smt_astt index, smt_astt body, smt_sortt sort) override;
   smt_astt mk_quantifier(
     bool is_forall,
     std::vector<smt_astt> lhs,
@@ -222,14 +236,17 @@ public:
 
 private:
   void print_smt_formulae(std::ostream &dest);
+  void dump_debug_smt();
   bool
   parse_rational_bigint(Z3_string str, BigInt &numerator, BigInt &denominator);
 
 public:
-  virtual void output_smt();
   //  Must be first member; that way it's the last to be destroyed.
   z3::context z3_ctx;
   z3::solver solver;
+  std::unordered_set<unsigned> unsat_core_ids;
+  /// The solver's own time limit: none, or the one --z3-opt timeout gives.
+  unsigned timeout_ms = std::numeric_limits<unsigned>::max();
 };
 
 #endif /* _ESBMC_SOLVERS_Z3_Z3_CONV_H_ */

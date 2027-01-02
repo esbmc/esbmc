@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 17
+^Generated [0-9]+ VCC\(s\), [0-9] remaining after simplification
+^VERIFICATION SUCCESSFUL$

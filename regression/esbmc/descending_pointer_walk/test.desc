@@ -2,4 +2,4 @@ CORE
 main.c
 --unwind 8
 ^VERIFICATION SUCCESSFUL$
-^Generated 1 VCC\(s\), 1 remaining after simplification
+^Generated 1 VCC\(s\), 0 remaining after simplification

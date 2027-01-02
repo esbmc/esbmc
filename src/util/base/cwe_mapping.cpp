@@ -81,6 +81,10 @@ const std::vector<entry_t> &rules_table()
        {"array-bounds-violated",
         "Array bounds violated",
         {121, 125, 129, 131, 193, 787}}},
+      {"pointer arithmetic out of bounds",
+       {"pointer-arithmetic-out-of-bounds",
+        "Pointer arithmetic out of bounds",
+        {823}}},
       {"Access to object out of bounds: heap object",
        {"heap-object-out-of-bounds",
         "Access to heap object out of bounds",
@@ -209,7 +213,7 @@ const cwe_rule_t &cwe_rule_for(std::string_view comment)
   static const cwe_rule_t fallback{
     "esbmc-assertion", "ESBMC assertion violation", {}};
   for (const auto &e : rules_table())
-    if (comment.find(e.substring) != std::string_view::npos)
+    if (comment.contains(e.substring))
       return e.rule;
   return fallback;
 }

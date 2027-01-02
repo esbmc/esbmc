@@ -3,6 +3,7 @@
 #include <python-frontend/json_utils.h>
 #include <python-frontend/math/python_int_overflow.h>
 #include <python-frontend/python-list/python_list.h>
+#include <util/arith/mp_arith.h>
 #include <util/base/host_rounding_mode.h>
 #include <python-frontend/string/string_method_dispatch.h>
 #include <python-frontend/string/string_handler.h>
@@ -40,7 +41,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <optional>
+#include <string_view>
 #include <set>
 #include <functional>
 #include <stdexcept>
@@ -64,7 +65,7 @@ string_handler::string_handler(
 
 namespace
 {
-static size_t utf8_codepoint_count(const std::string &text)
+size_t utf8_codepoint_count(const std::string &text)
 {
   size_t count = 0;
   for (unsigned char c : text)
@@ -75,7 +76,7 @@ static size_t utf8_codepoint_count(const std::string &text)
   return count;
 }
 
-static std::optional<std::vector<BigInt>>
+std::optional<std::vector<BigInt>>
 extract_constant_char_values(const exprt *array_expr)
 {
   if (array_expr == nullptr || !array_expr->type().is_array())
@@ -92,15 +93,14 @@ extract_constant_char_values(const exprt *array_expr)
     if (!ops[i].is_constant())
       return std::nullopt;
 
-    values.push_back(
-      binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv()));
+    values.push_back(constant_int_value(ops[i]));
   }
 
   return values;
 }
 
 /// len() of a constant UTF-8 char array: its code points, not its bytes.
-static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
+std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
 {
   auto chars = extract_constant_char_values(&array_expr);
   if (!chars)
@@ -111,10 +111,10 @@ static std::optional<size_t> constant_codepoint_len(const exprt &array_expr)
   return utf8_codepoint_count(bytes);
 }
 
-static constexpr long long kMembershipMaxHaystackContentLen = 256;
-static constexpr long long kMembershipMaxNeedleLen = 64;
+constexpr long long kMembershipMaxHaystackContentLen = 256;
+constexpr long long kMembershipMaxNeedleLen = 64;
 
-static bool contains_subsequence(
+bool contains_subsequence(
   const std::vector<BigInt> &haystack,
   const std::vector<BigInt> &needle)
 {
@@ -142,7 +142,7 @@ static bool contains_subsequence(
   return false;
 }
 
-static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
+std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
 {
   if (!array_expr.type().is_array())
     return std::nullopt;
@@ -155,25 +155,6 @@ static std::optional<BigInt> get_constant_array_extent(const exprt &array_expr)
   if (to_integer(array_type.size(), sz))
     return std::nullopt;
   return sz;
-}
-
-static exprt
-make_binary_bool_expr(const irep_idt &id, const exprt &lhs, const exprt &rhs)
-{
-  // V.3: build the boolean binop in IREP2 (the only ids used are =/and/or),
-  // back-migrated for the legacy callers.
-  expr2tc l2, r2;
-  migrate_expr(lhs, l2);
-  migrate_expr(rhs, r2);
-  if (id == "=")
-    return migrate_expr_back(equality2tc(l2, r2));
-  if (id == "and")
-    return migrate_expr_back(and2tc(l2, r2));
-  if (id == "or")
-    return migrate_expr_back(or2tc(l2, r2));
-  exprt out(id, bool_type()); // fallback for any other id
-  out.copy_to_operands(lhs, rhs);
-  return out;
 }
 
 static std::optional<exprt> build_symbolic_membership_from_array(
@@ -208,36 +189,29 @@ static std::optional<exprt> build_symbolic_membership_from_array(
     return std::nullopt;
 
   const long long max_start = (haystack_content_len - needle_len).to_int64();
-  exprt disjunction = migrate_expr_back(gen_false_expr()); // V.3
+  const expr2tc haystack = migrate_expr(haystack_array_expr);
+  const type2tc character = char_type2();
 
+  std::vector<expr2tc> matches = {gen_false_expr()};
   for (long long start = 0; start <= max_start; ++start)
   {
-    // Prefix guard first; only build the full window match if prefix matches.
-    exprt prefix_index("index", char_type());
-    prefix_index.copy_to_operands(haystack_array_expr);
-    prefix_index.copy_to_operands(from_integer(start, int_type()));
-    exprt prefix_expected = from_integer(needle_values.front(), char_type());
-    exprt conjunction =
-      make_binary_bool_expr("=", prefix_index, prefix_expected);
-
-    for (std::size_t i = 1; i < needle_values.size(); ++i)
-    {
-      exprt index_expr("index", char_type());
-      index_expr.copy_to_operands(haystack_array_expr);
-      index_expr.copy_to_operands(
-        from_integer(static_cast<long long>(start + i), int_type()));
-
-      exprt expected = from_integer(needle_values[i], char_type());
-      exprt equal_expr = make_binary_bool_expr("=", index_expr, expected);
-      conjunction = make_binary_bool_expr("and", conjunction, equal_expr);
-    }
-    disjunction = make_binary_bool_expr("or", disjunction, conjunction);
+    std::vector<expr2tc> window;
+    window.reserve(needle_values.size());
+    for (std::size_t i = 0; i < needle_values.size(); ++i)
+      window.push_back(equality2tc(
+        index2tc(
+          character,
+          haystack,
+          migrate_expr(
+            from_integer(static_cast<long long>(start + i), int_type()))),
+        migrate_expr(from_integer(needle_values[i], char_type()))));
+    matches.push_back(conjunction(window));
   }
 
-  return disjunction;
+  return migrate_expr_back(disjunction(matches));
 }
 
-static int count_name_assignments_in_node(
+int count_name_assignments_in_node(
   const nlohmann::json &node,
   const std::string &var_name,
   bool &has_augassign)
@@ -306,11 +280,8 @@ static int count_name_assignments_in_node(
   return count;
 }
 
-static bool is_name_node(const nlohmann::json &node, const std::string &id)
-{
-  return node.is_object() && node.contains("_type") &&
-         node["_type"] == "Name" && node.contains("id") && node["id"] == id;
-}
+using json_utils::is_name;
+using json_utils::is_none_literal;
 
 struct list_use_scan
 {
@@ -321,14 +292,13 @@ struct list_use_scan
   std::unordered_set<const nlohmann::json *> safe_reads;
 };
 
-static void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
+void mark_if_list_name(const nlohmann::json &node, list_use_scan &scan)
 {
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
     scan.safe_reads.insert(&node);
 }
 
-static void
-mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
+void mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
 {
   static const std::set<std::string> pure_methods = {"count", "index", "copy"};
   static const std::set<std::string> pure_builtins = {
@@ -352,20 +322,19 @@ mark_safe_call_reads(const nlohmann::json &call, list_use_scan &scan)
   if (func["_type"] == "Attribute")
   {
     const std::string attr = func["attr"].get<std::string>();
-    if (pure_methods.count(attr))
+    if (pure_methods.contains(attr))
       mark_if_list_name(func["value"], scan);
     args_safe = attr == "join";
   }
   else if (func["_type"] == "Name")
-    args_safe = pure_builtins.count(func["id"].get<std::string>()) > 0;
+    args_safe = pure_builtins.contains(func["id"].get<std::string>());
 
   if (args_safe)
     for (const auto &arg : call["args"])
       mark_if_list_name(arg, scan);
 }
 
-static void
-mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
+void mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
 {
   const std::string type = node["_type"].get<std::string>();
   if (type == "Call" && node.contains("func") && node.contains("args"))
@@ -384,7 +353,7 @@ mark_safe_list_reads(const nlohmann::json &node, list_use_scan &scan)
   }
 }
 
-static bool declares_list_name_outer(
+bool declares_list_name_outer(
   const nlohmann::json &node,
   const std::string &var_name)
 {
@@ -399,7 +368,7 @@ static bool declares_list_name_outer(
 // it (`ys = xs; ys.append(..)`, #8422). str.join folds a list variable from
 // its initialiser only when this is false. Conservative by design: a false
 // "may change" only costs the (correct) runtime dispatch.
-static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
+bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
 {
   if (node.is_array())
   {
@@ -411,11 +380,11 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   if (!node.is_object() || !node.contains("_type"))
     return false;
 
-  if (is_name_node(node, scan.var_name))
+  if (is_name(node, scan.var_name))
   {
     if (node.contains("ctx") && node["ctx"]["_type"] == "Store")
       return ++scan.stores > 1;
-    return scan.safe_reads.count(&node) == 0;
+    return !scan.safe_reads.contains(&node);
   }
   if (declares_list_name_outer(node, scan.var_name))
     return true;
@@ -427,8 +396,9 @@ static bool list_var_may_change(const nlohmann::json &node, list_use_scan &scan)
   return false;
 }
 
-static bool
-list_var_may_change(const std::string &var_name, python_converter &converter)
+bool list_var_may_change(
+  const std::string &var_name,
+  python_converter &converter)
 {
   list_use_scan scan{var_name, 0, {}};
   return list_var_may_change(converter.get_ast_json()["body"], scan);
@@ -440,18 +410,36 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
-bool is_none_constant(const nlohmann::json &node)
+/// Read bytes([i0, i1, ...]) whose elements are constant ints in range(0, 256).
+bool extract_bytes_literal(const nlohmann::json &n, std::vector<unsigned> &out)
 {
-  return node.value("_type", "") == "Constant" && node.contains("value") &&
-         node["value"].is_null();
+  if (!(json_utils::is_named_call(n) && is_name(n["func"], "bytes") &&
+        n["args"].size() == 1 &&
+        n["args"][0].value("_type", std::string()) == "List" &&
+        n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
+    return false;
+  out.clear();
+  for (const auto &e : n["args"][0]["elts"])
+  {
+    if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
+          e.contains("value") && e["value"].is_number_unsigned()))
+      return false;
+    const unsigned long long v = e["value"].get<unsigned long long>();
+    if (v > 255)
+      return false; // out of range(0, 256): CPython raises ValueError
+    out.push_back(static_cast<unsigned>(v));
+  }
+  return true;
 }
 
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
 {
-  return is_none_constant(elem) || type.is_bool() || type.is_floatbv() ||
-         (type_utils::is_integer_type(type) && !type_utils::is_char_type(type));
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  return is_none_literal(elem) || is_bool_type(probe) ||
+         is_floatbv_type(probe) ||
+         (is_bv_type(probe) && !type_utils::is_char_type(type));
 }
 
 bool is_nonempty_constants(const nlohmann::json &elements)
@@ -640,6 +628,8 @@ string_handler::fstring_repr_of_constant(const nlohmann::json &operand)
     return {};
 
   const nlohmann::json &literal = operand["value"];
+  if (literal.is_boolean())
+    return literal.get<bool>() ? "True" : "False";
   if (literal.is_number_integer())
     return std::to_string(literal.get<long long>());
 
@@ -667,7 +657,14 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
   const typet &type = value.type();
   if (type_utils::is_char_type(type))
     return nil_exprt();
-  if (type.is_bool() || type_utils::is_integer_type(type) || type.is_floatbv())
+  if (type_utils::is_none_type(type))
+    return converter_.get_string_builder().build_string_literal("None");
+  if (value.is_symbol() && python_expr::is_void_pointer(type))
+    return untyped_to_string(value, location, true);
+  const type2tc probe = python_expr::scalar_probe_type(type);
+  if (
+    is_bool_type(probe) || is_bv_type(probe) || is_floatbv_type(probe) ||
+    type_handler::is_list_type(type))
     return convert_to_string(value);
   if (!type_utils::is_string_type(type))
     return nil_exprt();
@@ -680,25 +677,29 @@ exprt string_handler::build_repr(const exprt &value, const locationt &location)
 
   exprt string_copy = value;
   exprt str = ensure_null_terminated_string(string_copy);
-  // Symex bounds the model's loops only over a named object: a literal's
-  // address does not constant-propagate into the callee (#7559).
   if (str.type().is_array() && !str.is_symbol())
-  {
-    symbolt &tmp =
-      converter_.create_tmp_symbol(location, "$repr_arg$", str.type(), exprt());
-    code_declt decl(symbol_expr(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(symbol_expr(tmp), str);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    str = symbol_expr(tmp);
-  }
+    str = bind_string_to_tmp(str, "$repr_arg$", location);
   exprt str_addr = get_array_base_address(str);
   exprt repr_call =
     build_call_expr(*repr_symbol, pointer_typet(char_type()), {str_addr});
   repr_call.location() = location;
   return repr_call;
+}
+
+exprt string_handler::bind_string_to_tmp(
+  const exprt &str,
+  const std::string &name,
+  const locationt &location)
+{
+  symbolt &tmp =
+    converter_.create_tmp_symbol(location, name, str.type(), exprt());
+  code_declt decl(symbol_expr(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(symbol_expr(tmp), str);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  return symbol_expr(tmp);
 }
 
 exprt string_handler::build_fstring_conversion(
@@ -765,6 +766,106 @@ int string_handler::nondet_str_buffer_size()
   return length < std::numeric_limits<int>::max() ? length + 1 : length;
 }
 
+/// Assume 0 <= @p length < @p buffer_size. The lower bound is not implied
+/// under --ir, where an unsigned value is an unbounded integer.
+void string_handler::assume_length_in_buffer(
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  exprt below("<", bool_type());
+  below.copy_to_operands(length, from_integer(buffer_size, size_type()));
+  exprt not_negative(">=", bool_type());
+  not_negative.copy_to_operands(length, from_integer(0, size_type()));
+  for (const exprt &bound : {below, not_negative})
+  {
+    code_assumet assume(bound);
+    assume.location() = location;
+    converter_.add_instruction(assume);
+  }
+}
+
+/// Assume @p array holds a NUL at @p length, and store one in its last byte.
+/// Assumed at each constant index rather than stored at the symbolic one: such
+/// a store leaves no constant terminator, so a scan without --unwind never
+/// stops, and its bounds checks become unreachable coverage goals (#10455).
+void string_handler::assume_nul_at(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  code_assignt last_nul(
+    build_index(array, from_integer(buffer_size - 1, size_type())),
+    from_integer(0, char_type()));
+  last_nul.location() = location;
+  converter_.add_instruction(last_nul);
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt elsewhere("notequal", bool_type());
+    elsewhere.copy_to_operands(length, index);
+    code_assumet term_assume(or_exprt(
+      elsewhere,
+      equality_exprt(build_index(array, index), from_integer(0, char_type()))));
+    term_assume.location() = location;
+    converter_.add_instruction(term_assume);
+  }
+}
+
+/// Assume the bytes of @p array before @p length are not NUL, so strlen of
+/// the string agrees with @p length (#9955).
+void string_handler::assume_no_nul_before(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    exprt past_end("<=", bool_type());
+    past_end.copy_to_operands(length, index);
+    exprt not_nul("notequal", bool_type());
+    not_nul.copy_to_operands(
+      build_index(array, index), from_integer(0, char_type()));
+    exprt holds("or", bool_type());
+    holds.copy_to_operands(past_end, not_nul);
+    code_assumet assume(holds);
+    assume.location() = location;
+    converter_.add_instruction(assume);
+  }
+}
+
+/// Assume the bytes of @p array before @p length are printable ASCII
+/// (0x09-0x0D, 0x20-0x7E), the characters _sv_verifier.nondet_str() draws
+/// from string.printable. Byte and code-point lengths then agree (#12321).
+void string_handler::assume_printable_before(
+  const exprt &array,
+  const exprt &length,
+  int buffer_size,
+  const locationt &location)
+{
+  auto in_range = [](const exprt &c, int lo, int hi) {
+    exprt above(">=", bool_type());
+    above.copy_to_operands(c, from_integer(lo, char_type()));
+    exprt below("<=", bool_type());
+    below.copy_to_operands(c, from_integer(hi, char_type()));
+    return and_exprt(above, below);
+  };
+  for (int i = 0; i + 1 < buffer_size; ++i)
+  {
+    const exprt index = from_integer(i, size_type());
+    const exprt c = build_index(array, index);
+    exprt past_end("<=", bool_type());
+    past_end.copy_to_operands(length, index);
+    code_assumet assume(or_exprt(
+      past_end, or_exprt(in_range(c, 0x09, 0x0D), in_range(c, 0x20, 0x7E))));
+    assume.location() = location;
+    converter_.add_instruction(assume);
+  }
+}
+
 exprt string_handler::build_nondet_string(const locationt &location)
 {
   const int max_str_length = nondet_str_buffer_size();
@@ -786,18 +887,65 @@ exprt string_handler::build_nondet_string(const locationt &location)
   nondet_assign.location() = location;
   converter_.add_instruction(nondet_assign);
 
-  // Ensure null terminator at the last position
-  exprt last_elem = build_index(
+  // A length symbol, as input() has, lets len() answer without scanning the
+  // buffer, so a guard such as len(s) <= 4 bounds every later scan.
+  symbolt &len_sym = converter_.create_tmp_symbol(
+    location, "$nondet_str_len$", size_type(), exprt());
+  code_declt len_decl(symbol_expr(len_sym));
+  len_decl.location() = location;
+  converter_.add_instruction(len_decl);
+  code_assignt len_assign(
+    symbol_expr(len_sym), side_effect_expr_nondett(size_type()));
+  len_assign.location() = location;
+  // The buffer already holds the input, so a generated test must not take
+  // the length as an argument of its own.
+  len_assign.location().set("#decl_nondet", true);
+  converter_.add_instruction(len_assign);
+  assume_length_in_buffer(symbol_expr(len_sym), max_str_length, location);
+  assume_nul_at(
     symbol_expr(nondet_str_symbol),
-    from_integer(max_str_length - 1, size_type()));
-  code_assignt null_assign(last_elem, from_integer(0, char_type()));
-  null_assign.location() = location;
-  converter_.add_instruction(null_assign);
+    symbol_expr(len_sym),
+    max_str_length,
+    location);
+  assume_printable_before(
+    symbol_expr(nondet_str_symbol),
+    symbol_expr(len_sym),
+    max_str_length,
+    location);
+  converter_.input_str_to_len_sym_[nondet_str_symbol.id.as_string()] =
+    len_sym.id.as_string();
 
   // Return address of first element: &arr[0] which is char*
   exprt first_elem =
     build_index(symbol_expr(nondet_str_symbol), from_integer(0, size_type()));
   return build_address_of(first_elem);
+}
+
+/// str() of a value whose type was lost, or repr() when @p repr is set: the
+/// value itself where it is a str (quoted for repr), "None" where it is None,
+/// and any string otherwise.
+exprt string_handler::untyped_to_string(
+  const exprt &value,
+  const locationt &location,
+  bool repr)
+{
+  expr2tc value2;
+  migrate_expr(value, value2);
+  const expr2tc str2 = gen_zero(untyped_str_type2());
+  const exprt is_str = migrate_expr_back(isinstance2tc(value2, str2));
+  const exprt none_str = bind_string_to_tmp(
+    converter_.get_string_builder().build_string_literal("None"),
+    "$none_str$",
+    location);
+  const exprt other = build_nondet_string_fallback(location);
+  const exprt str = build_typecast(value, gen_pointer_type(char_type()));
+  return if_exprt(
+    is_str,
+    repr ? build_repr(str, location) : str,
+    if_exprt(
+      equality_exprt(value, gen_zero(value.type())),
+      get_array_base_address(none_str),
+      other));
 }
 
 exprt string_handler::build_nondet_string_fallback(const locationt &location)
@@ -910,19 +1058,20 @@ BigInt string_handler::get_string_size(const exprt &expr)
   if (!expr.type().is_array())
   {
     // For non-array types in f-strings, convert them first to get actual size
-    if (expr.is_constant() && type_utils::is_integer_type(expr.type()))
+    if (
+      expr.is_constant() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type())))
     {
       // Convert the actual integer to string to get real size
-      BigInt value =
-        binary2integer(expr.value().as_string(), expr.type().is_signedbv());
-      std::string str_repr = std::to_string(value.to_int64());
+      BigInt value = constant_int_value(expr);
+      std::string str_repr = integer2string(value);
       return BigInt(str_repr.size() + 1); // +1 for null terminator
     }
 
     if (expr.is_symbol())
     {
       const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
-      if (symbol && symbol->get_type().is_array())
+      if (symbol && is_array_type(migrate_symbol_type(*symbol)))
       {
         const auto &arr_type = to_array_type(symbol->get_type());
         return binary2integer(arr_type.size().value().as_string(), false);
@@ -933,7 +1082,7 @@ BigInt string_handler::get_string_size(const exprt &expr)
     }
 
     // For other types, use conservative defaults
-    if (expr.type().is_bool())
+    if (is_bool_type(python_expr::scalar_probe_type(expr.type())))
       return BigInt(6); // "False" + null terminator
 
     // Default fallback
@@ -1019,7 +1168,7 @@ std::string string_handler::float_to_string(
   if (n < 0)
     throw std::runtime_error("float formatting failed");
   std::string out(static_cast<std::size_t>(n), '\0');
-  std::snprintf(&out[0], out.size() + 1, "%.*f", precision, val);
+  std::snprintf(out.data(), out.size() + 1, "%.*f", precision, val);
   return out;
 }
 
@@ -1174,15 +1323,15 @@ exprt string_handler::apply_format_specification(
   if (format.empty())
     return convert_to_string(expr);
 
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+
   // Thousands grouping for an integer: "{:,}" / "{:,d}". Computed exactly for
   // a constant integer value here; grouping combined with a width, sign
   // option, or float presentation falls through to the existing handling
   // (which uses a sound nondet fallback), so this never introduces a wrong
   // value. Without this the ',' is not consumed and the whole format is a
   // nondet string.
-  if (
-    (format == "," || format == ",d") &&
-    (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+  if ((format == "," || format == ",d") && is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1226,23 +1375,22 @@ exprt string_handler::apply_format_specification(
 
   // Pad/align prefix ([[fill]align][width]). Default-align right for
   // numerics and left for strings, matching CPython.
-  char fill, align;
+  char fill;
+  char align;
   int width;
   bool zero_pad;
   std::string rest;
-  const bool numeric_expr = expr.type().is_signedbv() ||
-                            expr.type().is_unsignedbv() ||
-                            expr.type().is_floatbv() || expr.type().is_bool();
+  const bool numeric_expr =
+    is_bv_type(probe) || is_floatbv_type(probe) || is_bool_type(probe);
   // A trailing 'd'/'i' presentation type on an integer value renders the
   // same text as str(), so padding composes with it directly.
   auto int_presentation = [&](const std::string &type_char) {
-    return (type_char == "d" || type_char == "i") &&
-           (expr.type().is_signedbv() || expr.type().is_unsignedbv());
+    return (type_char == "d" || type_char == "i") && is_bv_type(probe);
   };
   // The '0'-shorthand's implied alignment is type-dependent (CPython:
   // sign-aware '=' for numbers, '<' for strings — format('ab', '05') is
   // 'ab000').
-  auto resolve_zero_pad_align = [&]() {
+  auto resolve_zero_pad_align = [&] {
     if (zero_pad && align == '\0')
       align = numeric_expr ? '=' : '<';
   };
@@ -1284,15 +1432,14 @@ exprt string_handler::apply_format_specification(
     }
     // When the rendered text cannot be read at conversion time, returning
     // the unpadded body would be a wrong value whenever the width exceeds
-    // the runtime length — fall back to a sound nondet string instead.
-    auto unfoldable_padding = [&]() {
-      log_warning(
-        "f-string format spec '{}' on a value not foldable at conversion "
-        "time: using a nondet string",
-        format);
-      return build_nondet_string_fallback(expr.location());
+    // the runtime length. Model decimal padding and use a nondet string for
+    // other specifications.
+    auto unfoldable_padding = [&] {
+      return format_runtime_padding(expr, format, rest, width, align, fill);
     };
-    if (!body.type().is_array() || body.type().subtype() != char_type())
+    if (
+      !body.type().is_array() ||
+      !type_utils::is_char_integer(body.type().subtype()))
       return width > 0 ? unfoldable_padding() : body;
     // Extract the literal characters; bail out if the body isn't a
     // string-constant or constant char array we can read.
@@ -1316,12 +1463,10 @@ exprt string_handler::apply_format_specification(
     return convert_to_string(expr);
 
   // The 'c' type renders an integer as the character with that code point.
-  // Fold only 1-127 (printable-through-DEL ASCII) for a constant integer:
-  // code point 0 embeds a NUL (unreliable in the null-terminated string model)
-  // and > 127 is multi-byte UTF-8, so those fall through to the nondet
-  // handling.
-  if (
-    format == "c" && (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+  // Fold only 0-127 (ASCII) for a constant integer: > 127 is multi-byte UTF-8,
+  // so it falls through to the nondet handling. Code point 0 is the array
+  // {NUL, NUL} of length 1, as chr(0) builds it (#12784).
+  if (format == "c" && is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1332,7 +1477,7 @@ exprt string_handler::apply_format_specification(
         v = sym->get_value();
     }
     BigInt n;
-    if (v.is_constant() && !to_integer(v, n) && n >= 1 && n <= 127)
+    if (v.is_constant() && !to_integer(v, n) && n >= 0 && n <= 127)
     {
       std::vector<unsigned char> chars{
         static_cast<unsigned char>(n.to_uint64()), '\0'};
@@ -1346,7 +1491,7 @@ exprt string_handler::apply_format_specification(
   // unary- literal). A non-constant value falls through to the handling below.
   if (
     (format == "x" || format == "X" || format == "o" || format == "b") &&
-    (expr.type().is_signedbv() || expr.type().is_unsignedbv()))
+    is_bv_type(probe))
   {
     exprt v = expr;
     if (v.is_symbol())
@@ -1384,17 +1529,17 @@ exprt string_handler::apply_format_specification(
       return make_char_array_expr(
         chars, type_handler_.build_array(char_type(), out.size() + 1));
     }
-    // A non-constant integer falls through: `format` is a base type, never a
-    // float spec, so the `else if` float branch below is correctly skipped and
-    // the tail nondet fallback handles it.
+    // Any other integer falls through: `format` is a base type, never a float
+    // spec, so the `else if` float branch below is skipped and the tail nondet
+    // fallback handles it.
   }
 
   // Handle float formatting with precision
-  else if (format.find(".") != std::string::npos && format.back() == 'f')
+  else if (format.contains('.') && format.back() == 'f')
   {
     // Extract precision from format string (e.g., ".2f" -> 2)
-    size_t dot_pos = format.find(".");
-    size_t f_pos = format.find("f");
+    size_t dot_pos = format.find('.');
+    size_t f_pos = format.find('f');
     if (
       dot_pos != std::string::npos && f_pos != std::string::npos &&
       f_pos > dot_pos)
@@ -1412,13 +1557,12 @@ exprt string_handler::apply_format_specification(
       }
 
       // Handle floatbv expressions (both constant and symbols)
-      if (expr.type().is_floatbv())
+      if (is_floatbv_type(probe))
       {
-        const typet &t = expr.type();
-        const std::size_t float_width = bv_width(t);
+        const std::size_t float_width = bv_width(expr.type());
 
         // Support common floating point widths
-        if (t.is_floatbv() && (float_width == 32 || float_width == 64))
+        if (float_width == 32 || float_width == 64)
         {
           const std::string *float_bits = nullptr;
           std::string negated_bits;
@@ -1442,7 +1586,9 @@ exprt string_handler::apply_format_specification(
               const exprt &val = symbol->get_value();
               if (
                 val.id() == "unary-" && val.operands().size() == 1 &&
-                val.op0().is_constant() && val.op0().type().is_floatbv())
+                val.op0().is_constant() &&
+                is_floatbv_type(
+                  python_expr::scalar_probe_type(val.op0().type())))
               {
                 negated_bits = val.op0().value().as_string();
                 if (negated_bits.length() == float_width)
@@ -1486,6 +1632,77 @@ exprt string_handler::apply_format_specification(
   return format_runtime_value(expr, format);
 }
 
+exprt string_handler::wide_int_to_text(
+  const exprt &expr,
+  int shift,
+  char prefix,
+  bool upper,
+  int width,
+  char fill)
+{
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+  if (
+    !is_signedbv_type(probe) ||
+    probe->get_width() <= config.ansi_c.long_long_int_width)
+    return nil_exprt();
+  symbolt *model =
+    find_cached_c_function_symbol("c:@F@__python_wide_int_to_base");
+  if (!model)
+    return nil_exprt();
+  return build_call_expr(
+    *model,
+    gen_pointer_type(char_type()),
+    {build_typecast(expr, type_handler::python_int_typet()),
+     from_integer(shift, int_type()),
+     from_integer(prefix, char_type()),
+     from_integer(upper, bool_type()),
+     from_integer(width, size_type()),
+     from_integer(fill, char_type())});
+}
+
+exprt string_handler::format_runtime_padding(
+  const exprt &expr,
+  const std::string &format,
+  const std::string &presentation,
+  int width,
+  char align,
+  char fill)
+{
+  // A number is aligned right, or after the sign for a '0' fill, unless the
+  // spec says otherwise.
+  if (align == '\0')
+    align = fill == '0' ? '=' : '>';
+  if (
+    (presentation == "d" || presentation.empty()) && width < 1000000 &&
+    is_signedbv_type(python_expr::scalar_probe_type(expr.type())) &&
+    !type_utils::is_char_type(expr.type()))
+  {
+    // __python_wide_int_to_base pads on the left, after the sign only for a
+    // '0' fill.
+    if (align == (fill == '0' ? '=' : '>'))
+    {
+      const exprt wide = wide_int_to_text(expr, 0, 0, false, width, fill);
+      if (wide.is_not_nil())
+        return wide;
+    }
+    if (
+      symbolt *decimal =
+        find_cached_c_function_symbol("c:@F@__python_decimal_aligned"))
+      return build_call_expr(
+        *decimal,
+        gen_pointer_type(char_type()),
+        {build_typecast(expr, long_long_int_type()),
+         from_integer(width, size_type()),
+         from_integer(fill, char_type()),
+         from_integer(align, char_type())});
+  }
+  log_warning(
+    "f-string format spec '{}' on a value not foldable at conversion "
+    "time: using a nondet string",
+    format);
+  return build_nondet_string_fallback(expr.location());
+}
+
 // The precision of a bare "f" or ".<digits>f" spec of at most 15 digits.
 static std::optional<long long> fixed_point_precision(const std::string &format)
 {
@@ -1511,14 +1728,46 @@ exprt string_handler::format_runtime_value(
   const std::optional<long long> precision = fixed_point_precision(format);
   symbolt *fixed_symbol =
     find_cached_c_function_symbol("c:@F@__python_float_to_fixed_str");
-  if (expr.type().is_floatbv() && precision && fixed_symbol)
+  const type2tc probe = python_expr::scalar_probe_type(expr.type());
+  if (is_floatbv_type(probe) && precision && fixed_symbol)
     return build_call_expr(
       *fixed_symbol,
       gen_pointer_type(char_type()),
       {build_typecast(expr, double_type()),
        from_integer(*precision, long_long_int_type())});
 
-  // Any other spec (e.g. "x", ",", combined width+precision) changes the
+  char fill;
+  char align;
+  int width;
+  bool zero_pad;
+  std::string presentation;
+  parse_format_padding(format, fill, align, width, zero_pad, presentation);
+  symbolt *to_base = find_cached_c_function_symbol("c:@F@__python_int_to_base");
+  if (
+    to_base && presentation.size() == 1 && align == '\0' && width < 1000000 &&
+    std::string_view("xXob").contains(presentation[0]) &&
+    is_signedbv_type(probe) && !type_utils::is_char_type(expr.type()))
+  {
+    const int shift = presentation[0] == 'o'   ? 3
+                      : presentation[0] == 'b' ? 1
+                                               : 4;
+    const bool upper = presentation[0] == 'X';
+    const char pad = zero_pad ? '0' : ' ';
+    const exprt wide = wide_int_to_text(expr, shift, 0, upper, width, pad);
+    if (wide.is_not_nil())
+      return wide;
+    return build_call_expr(
+      *to_base,
+      gen_pointer_type(char_type()),
+      {build_typecast(expr, long_long_int_type()),
+       from_integer(shift, int_type()),
+       from_integer(0, char_type()),
+       from_integer(upper, bool_type()),
+       from_integer(width, size_type()),
+       from_integer(pad, char_type())});
+  }
+
+  // Any other spec (e.g. ",", combined width+precision) changes the
   // rendered text; folding to the unformatted value would be a wrong value
   // that can satisfy a false assertion. Fall back to a sound nondet string.
   log_warning(
@@ -1564,13 +1813,14 @@ exprt string_handler::constant_to_string(const exprt &expr)
 {
   const typet &t = expr.type();
   // str(None) is repr(None): NoneType inherits object.__str__.
-  if (t == none_type())
+  if (type_utils::is_none_type(t))
     return converter_.get_string_builder().build_string_literal("None");
 
-  if (type_utils::is_integer_type(t))
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_signedbv_type(probe) || is_unsignedbv_type(probe))
   {
-    BigInt value = binary2integer(expr.value().as_string(), t.is_signedbv());
-    std::string str_value = std::to_string(value.to_int64());
+    BigInt value = constant_int_value(expr);
+    std::string str_value = integer2string(value);
 
     typet string_type =
       type_handler_.build_array(char_type(), str_value.size() + 1);
@@ -1579,7 +1829,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
     return make_char_array_expr(chars, string_type);
   }
-  else if (t.is_floatbv())
+  else if (is_floatbv_type(probe))
   {
     // Fold to CPython's shortest round-trip repr. Only a 64-bit double with a
     // concrete value is rendered; a 32-bit float or an empty (nondet) value
@@ -1601,7 +1851,7 @@ exprt string_handler::constant_to_string(const exprt &expr)
 
     return make_char_array_expr(chars, string_type);
   }
-  else if (t.is_bool())
+  else if (is_bool_type(probe))
   {
     // Convert boolean to string
     bool value = expr.is_true();
@@ -1623,9 +1873,10 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   const symbolt *symbol = find_cached_symbol(expr.identifier().as_string());
   if (symbol == nullptr)
     return nil_exprt();
+  const type2tc symbol_type = migrate_symbol_type(*symbol);
   if (
-    symbol->get_type().is_array() &&
-    symbol->get_type().subtype() == char_type())
+    is_array_type(symbol_type) &&
+    to_array_type(symbol_type).subtype == char_type2())
     return expr;
   const symbolt *foldable = find_foldable_symbol(expr.identifier().as_string());
   if (foldable != nullptr && foldable->get_value().is_constant())
@@ -1633,10 +1884,37 @@ exprt string_handler::symbol_to_string(const exprt &expr)
   return nil_exprt();
 }
 
+static bool names_frozenset(const nlohmann::json &node)
+{
+  if (node.is_string())
+    return node == "frozenset" || node == "FrozenSet";
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), names_frozenset);
+}
+
+/// The text of a list or a set, which are both held as a list (#13737). A set
+/// that may be a frozenset, whose text differs, gives any string.
+exprt string_handler::list_to_string(const exprt &expr)
+{
+  string_builder &builder = converter_.get_string_builder();
+  const symbolt *symbol = expr.is_symbol()
+                            ? find_cached_symbol(expr.identifier().as_string())
+                            : nullptr;
+  if (!symbol || !symbol->is_set)
+    return builder.build_runtime_list_repr_call(expr);
+  if (converter_.any_program_ast(names_frozenset))
+    return build_nondet_string_fallback(expr.location());
+  return builder.build_runtime_list_repr_call(expr, "__python_set_repr");
+}
+
 /// A str held as a pointer, or any string for a pointer to a list or a class
 /// instance, whose bytes are not a str.
 exprt string_handler::pointer_to_string(const exprt &expr)
 {
+  if (type_handler::is_list_type(expr.type()))
+    return list_to_string(expr);
+  if (expr.is_symbol() && python_expr::is_void_pointer(expr.type()))
+    return untyped_to_string(expr, expr.location());
   if (expr.type().subtype().id() == typet::t_symbol)
     return build_nondet_string_fallback(expr.location());
 
@@ -1651,11 +1929,11 @@ exprt string_handler::convert_to_string(const exprt &expr)
   const typet &t = expr.type();
 
   // Already a string/char array - return as is
-  if (t.is_array() && t.subtype() == char_type())
+  if (t.is_array() && type_utils::is_char_integer(t.subtype()))
     return expr;
 
   // A char is a one-character str (an element of a str), not an int.
-  if (t == char_type())
+  if (type_utils::is_char_integer(t))
     return char_to_string(expr);
 
   if (expr.is_symbol())
@@ -1683,15 +1961,19 @@ exprt string_handler::convert_to_string(const exprt &expr)
   // operational model in src/c2goto/library/python/string.c. The model
   // returns a char* whose contents depend on the runtime value of `expr`,
   // so symex builds an accurate string for every reachable case.
-  if (t.is_bool())
+  const type2tc probe = python_expr::scalar_probe_type(t);
+  if (is_bool_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_bool_to_str", bool_type(), expr);
 
-  if (type_utils::is_integer_type(t))
+  if (const exprt wide = wide_int_to_text(expr, 0); wide.is_not_nil())
+    return wide;
+
+  if (is_bv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_int_to_str", long_long_int_type(), expr);
 
-  if (t.is_floatbv())
+  if (is_floatbv_type(probe))
     return converter_.get_string_builder().build_runtime_str_conversion_call(
       "__python_float_to_str", double_type(), expr);
 
@@ -1735,14 +2017,14 @@ exprt string_handler::convert_to_string(const exprt &expr)
     code_ifthenelset inner;
     inner.cond() = build_equal(tagged_type_id, int_id);
     inner.location() = location;
-    inner.then_case() = int_assign;
-    inner.else_case() = fallback_assign;
+    inner.then_case() = std::move(int_assign);
+    inner.else_case() = std::move(fallback_assign);
 
     code_ifthenelset outer;
     outer.cond() = build_equal(tagged_type_id, str_id);
     outer.location() = location;
-    outer.then_case() = str_assign;
-    outer.else_case() = inner;
+    outer.then_case() = std::move(str_assign);
+    outer.else_case() = std::move(inner);
 
     converter_.add_instruction(outer);
     return build_symbol(result_sym);
@@ -1774,6 +2056,7 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if ((has_spec || conversion != -1) && converter_.can_emit_runtime_guard())
     expr = converter_.store_call_result(expr, expr.location(), "fstring_arg");
   converter_.convert_function_call_to_side_effect(expr);
+  converter_.run_element_reprs(expr, value["value"]);
 
   if (conversion != -1 && conversion != 's')
     return has_spec ? build_nondet_string_fallback(expr.location())
@@ -1783,7 +2066,9 @@ exprt string_handler::format_fstring_part(const nlohmann::json &value)
   if (has_spec)
     return apply_format_specification(
       expr, process_format_spec(value["format_spec"]));
-  return convert_to_string(expr);
+  // An instance renders as str() does, running its class's __str__ (#13733).
+  const exprt str_call = converter_.str_dunder_call(expr, expr.location());
+  return convert_to_string(str_call.is_nil() ? expr : str_call);
 }
 
 exprt string_handler::get_fstring_expr(const nlohmann::json &element)
@@ -1856,7 +2141,8 @@ exprt string_handler::get_fstring_expr(const nlohmann::json &element)
   exprt result = parts[0];
   for (size_t i = 1; i < parts.size(); ++i)
   {
-    nlohmann::json empty_left, empty_right;
+    nlohmann::json empty_left;
+    nlohmann::json empty_right;
     result =
       handle_string_concatenation(result, parts[i], empty_left, empty_right);
   }
@@ -1903,7 +2189,8 @@ std::string string_handler::extract_string_from_array_operands(
   // but store chars as individual operands with an empty value attribute.
   if (
     array_expr.is_constant() && array_expr.operands().empty() &&
-    array_expr.type().is_array() && array_expr.type().subtype() == char_type())
+    array_expr.type().is_array() &&
+    type_utils::is_char_integer(array_expr.type().subtype()))
     return to_constant_expr(array_expr).get_value().as_string();
 
   std::string result;
@@ -1911,8 +2198,7 @@ std::string string_handler::extract_string_from_array_operands(
   {
     if (op.is_constant())
     {
-      BigInt val =
-        binary2integer(op.value().as_string(), op.type().is_signedbv());
+      BigInt val = constant_int_value(op);
       if (val == 0)
         break;
       result += static_cast<char>(val.to_int64());
@@ -1933,7 +2219,7 @@ void string_handler::ensure_string_array(exprt &expr)
     typet t = type_handler_.build_array(expr.type(), 2);
     exprt arr = gen_zero(t);
     arr.operands().at(0) = expr;
-    expr = arr;
+    expr = std::move(arr);
   }
 }
 
@@ -1955,11 +2241,76 @@ exprt string_handler::handle_string_operations(
   assert(rhs.type().is_array() || rhs.type().is_pointer());
 
   if (op == "Eq" || op == "NotEq" || type_utils::is_ordered_comparison(op))
-    return handle_string_comparison(op, lhs, rhs, element);
+    return compare_str_or_none(op, lhs, rhs, element);
   else if (op == "Add")
     return handle_string_concatenation(lhs, rhs, left, right);
 
   return nil_exprt();
+}
+
+/// `p == NULL` for a str operand held by a pointer that is NULL for None, as a
+/// name assigned both None and a str is (#12780); nil for any other operand.
+static expr2tc none_pointer_test(const exprt &operand)
+{
+  const typet &t = operand.type();
+  if (
+    !python_expr::is_void_pointer(t) &&
+    !(t.is_pointer() && t.subtype().is_array()))
+    return expr2tc();
+  expr2tc p;
+  migrate_expr(operand, p);
+  return equality2tc(p, gen_zero(p->type));
+}
+
+/// `==` or `!=` where an operand may be None: None equals None only, and the
+/// strings are compared through an empty stand-in so no read goes through NULL.
+exprt string_handler::compare_str_or_none(
+  const std::string &op,
+  exprt &lhs,
+  exprt &rhs,
+  const nlohmann::json &element)
+{
+  expr2tc lhs_none = none_pointer_test(lhs);
+  expr2tc rhs_none = none_pointer_test(rhs);
+  if (
+    (op != "Eq" && op != "NotEq") ||
+    (is_nil_expr(lhs_none) && is_nil_expr(rhs_none)))
+    return handle_string_comparison(op, lhs, rhs, element);
+
+  const exprt empty = get_array_base_address(make_char_array_expr(
+    {'\0', '\0'}, type_handler_.build_array(char_type(), 2)));
+  auto stand_in = [&](exprt &operand, const expr2tc &is_none) {
+    if (!is_nil_expr(is_none))
+      operand = build_if(
+        migrate_expr_back(is_none),
+        build_typecast(empty, operand.type()),
+        operand);
+  };
+  stand_in(lhs, lhs_none);
+  stand_in(rhs, rhs_none);
+
+  // Nil means the operands were rewritten to strcmp(a, b) and 0.
+  const exprt folded = handle_string_comparison("Eq", lhs, rhs, element);
+  expr2tc values2;
+  expr2tc lhs2;
+  expr2tc rhs2;
+  if (folded.is_nil())
+  {
+    migrate_expr(lhs, lhs2);
+    migrate_expr(rhs, rhs2);
+    values2 = equality2tc(lhs2, rhs2);
+  }
+  else
+    migrate_expr(folded, values2);
+
+  // Equal when neither is None and the strings match, or when both are None.
+  expr2tc same = values2;
+  for (const expr2tc &is_none : {rhs_none, lhs_none})
+    if (!is_nil_expr(is_none))
+      same = and2tc(not2tc(is_none), same);
+  if (!is_nil_expr(lhs_none) && !is_nil_expr(rhs_none))
+    same = or2tc(and2tc(lhs_none, rhs_none), same);
+  return migrate_expr_back(op == "Eq" ? same : not2tc(same));
 }
 
 exprt string_handler::get_array_base_address(const exprt &arr)
@@ -1988,19 +2339,21 @@ exprt string_handler::handle_string_concatenation_with_promotion(
   if (lhs.type().is_array() && !rhs.type().is_array())
   {
     // LHS is array, RHS is single char - promote RHS to string array
-    if (type_utils::is_integer_type(rhs.type()))
+    const type2tc rhs_probe = python_expr::scalar_probe_type(rhs.type());
+    if (is_signedbv_type(rhs_probe) || is_unsignedbv_type(rhs_probe))
     {
       typet string_type = type_handler_.build_array(char_type(), 2);
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = rhs;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      rhs = str_array;
+      rhs = std::move(str_array);
     }
   }
   else if (!lhs.type().is_array() && rhs.type().is_array())
   {
     // RHS is array, LHS is single char - promote LHS to string array
-    if (type_utils::is_integer_type(lhs.type()))
+    const type2tc lhs_probe = python_expr::scalar_probe_type(lhs.type());
+    if (is_signedbv_type(lhs_probe) || is_unsignedbv_type(lhs_probe))
     {
       // Extract index/dereference to avoid nested dereferences
       exprt lhs_value = lhs;
@@ -2017,7 +2370,7 @@ exprt string_handler::handle_string_concatenation_with_promotion(
       exprt str_array = gen_zero(string_type);
       str_array.operands().at(0) = lhs_value;
       str_array.operands().at(1) = gen_zero(char_type()); // null terminator
-      lhs = str_array;
+      lhs = std::move(str_array);
     }
   }
 
@@ -2056,7 +2409,7 @@ exprt string_handler::handle_string_membership(
     {
       const typet &value_type = sym->get_value().type();
       if (
-        (value_type.is_signedbv() || value_type.is_unsignedbv()) &&
+        is_bv_type(python_expr::scalar_probe_type(value_type)) &&
         bv_width(value_type) == char_width)
       {
         lhs_is_char_value = true;
@@ -2077,12 +2430,8 @@ exprt string_handler::handle_string_membership(
       new_symbol.mode = "C";
       new_symbol.is_extern = true;
 
-      code_typet strchr_type;
-      typet char_ptr = gen_pointer_type(char_type());
-      strchr_type.return_type() = char_ptr;
-      strchr_type.arguments().push_back(code_typet::argumentt(char_ptr));
-      strchr_type.arguments().push_back(code_typet::argumentt(int_type()));
-      new_symbol.set_type(migrate_type(strchr_type));
+      const type2tc char_ptr = pointer_type2tc(char_type2());
+      new_symbol.set_type(function_type2(char_ptr, {char_ptr, int_type2()}));
 
       symbol_table_.add(new_symbol);
       strchr_symbol = find_cached_c_function_symbol("c:@F@strchr");
@@ -2174,8 +2523,7 @@ exprt string_handler::handle_string_membership(
       if (!ops[i].is_constant())
         return std::nullopt;
 
-      BigInt val =
-        binary2integer(ops[i].value().as_string(), ops[i].type().is_signedbv());
+      BigInt val = constant_int_value(ops[i]);
       if (val == 0)
         return true;
     }
@@ -2385,14 +2733,19 @@ static bool resolve_join_iterable(
          seq.contains("elts");
 }
 
-static bool is_name_binop_or_split_call(const nlohmann::json &arg)
+static bool is_runtime_list_iterable(const nlohmann::json &arg)
 {
   const std::string type = arg.value("_type", "");
-  if (type == "Name" || type == "BinOp")
+  if (type == "Name" || type == "BinOp" || type == "Attribute")
     return true;
   if (type != "Call" || !arg.contains("func"))
     return false;
   const auto &func = arg["func"];
+  if (func.value("_type", "") == "Name")
+  {
+    const std::string name = func.value("id", "");
+    return name == "reversed" || name == "sorted" || name == "list";
+  }
   return func.value("_type", "") == "Attribute" &&
          func.value("attr", "") == "split";
 }
@@ -2450,7 +2803,9 @@ static bool fold_string_method_call(
 
   if (method == "replace")
   {
-    std::string subject, old_sub, new_sub;
+    std::string subject;
+    std::string old_sub;
+    std::string new_sub;
     if (
       args.size() < 2 || args.size() > 3 ||
       !fold_constant_string(func["value"], converter, subject, depth + 1) ||
@@ -2520,7 +2875,8 @@ static bool fold_constant_string(
     node["op"]["_type"] == "Add" && node.contains("left") &&
     node.contains("right"))
   {
-    std::string lhs, rhs;
+    std::string lhs;
+    std::string rhs;
     if (
       fold_constant_string(node["left"], converter, lhs, depth + 1) &&
       fold_constant_string(node["right"], converter, rhs, depth + 1))
@@ -2610,7 +2966,7 @@ exprt string_handler::handle_string_to_int(
     // Default base is 10
     base_expr = from_integer(10, int_type());
   }
-  else if (!base_expr.type().is_signedbv() && !base_expr.type().is_unsignedbv())
+  else if (!is_bv_type(python_expr::scalar_probe_type(base_expr.type())))
   {
     // Cast base to int if needed
     base_expr = build_typecast(base_expr, int_type());
@@ -2637,7 +2993,7 @@ exprt string_handler::handle_string_to_int(
         "ValueError", "invalid literal for int()"));
     code_ifthenelset guard;
     guard.cond() = not_exprt(valid);
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -2647,8 +3003,12 @@ exprt string_handler::handle_string_to_int(
   // the model's `long long` return); a 32-bit result type here would make the
   // assigned-to variable 32-bit and truncate a string pointer rebound through
   // it, e.g. `a, b = s.split('-'); a = int(a)` (#5159).
-  exprt int_call =
-    build_call_expr(*int_symbol, long_long_int_type(), {str_addr, base_expr});
+  exprt int_call = build_call_expr(
+    *int_symbol,
+    long_long_int_type(),
+    {str_addr,
+     base_expr,
+     gen_boolean(!config.options.get_bool_option("int-encoding"))});
   int_call.location() = location;
 
   return int_call;
@@ -2669,19 +3029,20 @@ exprt string_handler::handle_int_conversion(
   // Handle int() with different argument types
 
   // If argument is already an integer type, return as is
-  if (type_utils::is_integer_type(arg.type()))
+  const type2tc arg_probe = python_expr::scalar_probe_type(arg.type());
+  if (is_signedbv_type(arg_probe) || is_unsignedbv_type(arg_probe))
   {
     return arg;
   }
 
   // If argument is a float, truncate to integer
-  if (arg.type().is_floatbv())
+  if (is_floatbv_type(arg_probe))
   {
     return build_typecast(arg, long_long_int_type());
   }
 
   // If argument is a boolean, convert to 0 or 1
-  if (arg.type().is_bool())
+  if (is_bool_type(arg_probe))
   {
     exprt result("if", int_type());
     result.copy_to_operands(arg);
@@ -2691,7 +3052,8 @@ exprt string_handler::handle_int_conversion(
   }
 
   // If argument is a string or char array, use string conversion
-  if (arg.type().is_array() && arg.type().subtype() == char_type())
+  if (
+    arg.type().is_array() && type_utils::is_char_integer(arg.type().subtype()))
   {
     return handle_string_to_int_base10(arg, location);
   }
@@ -2722,7 +3084,7 @@ exprt string_handler::handle_int_conversion_with_base(
 
   // Ensure base is an integer
   exprt base_expr = base;
-  if (!base_expr.type().is_signedbv() && !base_expr.type().is_unsignedbv())
+  if (!is_bv_type(python_expr::scalar_probe_type(base_expr.type())))
   {
     base_expr = build_typecast(base_expr, int_type());
   }
@@ -2781,26 +3143,27 @@ exprt string_handler::handle_chr_conversion(
   exprt codepoint_expr = codepoint_arg;
 
   // If not already an integer, try to convert it
-  if (!type_utils::is_integer_type(codepoint_expr.type()))
+  const type2tc probe = python_expr::scalar_probe_type(codepoint_expr.type());
+  if (!is_signedbv_type(probe) && !is_unsignedbv_type(probe))
   {
     // If it's a float, truncate to integer
-    if (codepoint_expr.type().is_floatbv())
+    if (is_floatbv_type(probe))
       codepoint_expr = build_typecast(codepoint_expr, int_type());
     // If it's a boolean, convert to 0 or 1
-    else if (codepoint_expr.type().is_bool())
+    else if (is_bool_type(probe))
     {
       exprt result("if", int_type());
       result.copy_to_operands(codepoint_expr);
       result.copy_to_operands(from_integer(1, int_type()));
       result.copy_to_operands(from_integer(0, int_type()));
-      codepoint_expr = result;
+      codepoint_expr = std::move(result);
     }
     else
       throw std::runtime_error("chr() argument must be an integer");
   }
 
   // Cast to int type if it's a different integer width
-  if (codepoint_expr.type() != int_type())
+  if (type_utils::scalar_kind(codepoint_expr.type()) != int_type2())
     codepoint_expr = build_typecast(codepoint_expr, int_type());
 
   // Find the __python_chr function symbol
@@ -2829,9 +3192,23 @@ exprt string_handler::handle_ord_conversion(
   if (!ord_symbol)
     throw std::runtime_error("__python_ord function not found in symbol table");
 
-  exprt ord_call = build_call_expr(*ord_symbol, int_type(), {str_addr});
+  exprt ord_call =
+    build_call_expr(*ord_symbol, long_long_int_type(), {str_addr});
   ord_call.location() = location;
   return ord_call;
+}
+
+// Whether @p value is a call to the builtin chr(), which returns one code point
+// or raises, whatever bytes hold it (#7552). `*` counts a star import, which
+// may rebind chr.
+static bool
+is_builtin_chr_call(const nlohmann::json &ast, const nlohmann::json &value)
+{
+  return value.value("_type", "") == "Call" &&
+         value["func"].value("_type", "") == "Name" &&
+         value["func"].value("id", "") == "chr" &&
+         json_utils::count_name_bindings(ast, "chr") == 0 &&
+         json_utils::count_name_bindings(ast, "*") == 0;
 }
 
 exprt string_handler::try_handle_len_string_fast_path(
@@ -2886,21 +3263,93 @@ exprt string_handler::try_handle_len_string_fast_path(
     }
   }
 
-  if (arg_expr.is_symbol())
+  if (exprt length = recorded_length(arg_json, arg_expr); !length.is_nil())
+    return length;
+
+  return type_or_parameter_length(call_json, arg_expr);
+}
+
+/// The length a char array's type gives @p arg_expr or, for a str parameter or
+/// any char pointer of a program with non-ASCII text, its code points counted
+/// at run time rather than the UTF-8 bytes strlen counts (#7552, #11690); nil
+/// otherwise. A parameter's binding is not in the body, so the folds above
+/// never apply to it.
+exprt string_handler::type_or_parameter_length(
+  const nlohmann::json &call_json,
+  const exprt &arg_expr)
+{
+  if (exprt length = char_array_type_length(arg_expr); !length.is_nil())
+    return length;
+  // A folded `chr(233) + "a"` is an array whose type does not give the length.
+  if (
+    arg_expr.type().is_array() &&
+    type_utils::is_char_integer(arg_expr.type().subtype()) &&
+    converter_.has_non_ascii_str_literal())
   {
-    const std::string sym_id =
-      to_symbol_expr(arg_expr).get_identifier().as_string();
-    const auto &len_map = converter_.input_str_to_len_sym_;
-    auto it = len_map.find(sym_id);
-    if (it != len_map.end())
+    exprt call = codepoint_length(get_array_base_address(arg_expr));
+    call.location() = converter_.get_location_from_decl(call_json);
+    return call;
+  }
+  if (
+    arg_expr.is_code() || !arg_expr.type().is_pointer() ||
+    !type_utils::is_char_storage(arg_expr.type().subtype()))
+    return nil_exprt();
+  const symbolt *param =
+    arg_expr.is_symbol()
+      ? converter_.find_symbol(
+          to_symbol_expr(arg_expr).get_identifier().as_string())
+      : nullptr;
+  if (is_builtin_chr_call(converter_.get_ast_json(), call_json["args"][0]))
+  {
+    // Counting bytes gives 0 for chr(0) and 2 to 4 above 0x7F. The call is
+    // still evaluated, for its range check.
+    if (converter_.in_type_probe())
+      return from_integer(1, size_type());
+    if (converter_.can_emit_operand_statement())
     {
-      const symbolt *len_sym = converter_.find_symbol(it->second);
-      if (len_sym)
-        return build_typecast(build_symbol(*len_sym), size_type());
+      converter_.hoist_side_effecting_operand(
+        arg_expr, call_json["args"][0], "$chr_len$");
+      return from_integer(1, size_type());
     }
   }
+  if (
+    !converter_.has_non_ascii_str_literal() && (!param || !param->is_parameter))
+    return nil_exprt();
+  exprt call = codepoint_length(arg_expr);
+  call.location() = converter_.get_location_from_decl(call_json);
+  return call;
+}
 
-  return char_array_type_length(arg_expr);
+exprt string_handler::codepoint_length(const exprt &str)
+{
+  symbolt *count_symbol =
+    find_cached_c_function_symbol("c:@F@__python_str_codepoint_len");
+  if (!count_symbol)
+    throw std::runtime_error(
+      "__python_str_codepoint_len function not found in symbol table");
+  return build_call_expr(*count_symbol, size_type(), {str});
+}
+
+/// The length symbol recorded for the string @p arg_expr names, or nil. The
+/// name-to-length map is filled in conversion order, not along paths, so it
+/// only holds for a name bound once (#9955).
+exprt string_handler::recorded_length(
+  const nlohmann::json &arg_json,
+  const exprt &arg_expr)
+{
+  // The symbol counts bytes, so it is the length only while a str index does.
+  if (
+    converter_.has_non_ascii_str_literal() || !arg_expr.is_symbol() ||
+    arg_json.value("_type", "") != "Name" ||
+    !is_single_binding(arg_json["id"].get<std::string>()))
+    return nil_exprt();
+  const auto &len_map = converter_.input_str_to_len_sym_;
+  auto it = len_map.find(to_symbol_expr(arg_expr).get_identifier().as_string());
+  if (it == len_map.end())
+    return nil_exprt();
+  const symbolt *len_sym = converter_.find_symbol(it->second);
+  return len_sym ? build_typecast(build_symbol(*len_sym), size_type())
+                 : nil_exprt();
 }
 
 // The length a char array's type gives @p arg_expr, or nil. An element of a
@@ -2943,7 +3392,7 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
   }
   if (
     arg_expr.is_constant() && arg_expr.type().is_array() &&
-    arg_expr.type().subtype() == char_type())
+    type_utils::is_char_integer(arg_expr.type().subtype()))
   {
     if (auto len = constant_codepoint_len(arg_expr))
       return from_integer(*len, size_type());
@@ -2951,17 +3400,11 @@ exprt string_handler::try_len_fast_path_from_constant_arg(
   return nil_exprt();
 }
 
-exprt string_handler::try_len_fast_path_from_name_arg(
-  const nlohmann::json &arg_json)
+/// Whether @p var_name is bound exactly once in the current scope, by a plain
+/// assignment, and by no function in it, so a value recorded at that binding
+/// holds on every path.
+bool string_handler::is_single_binding(const std::string &var_name)
 {
-  const std::string arg_type =
-    (arg_json.contains("_type") && arg_json["_type"].is_string())
-      ? arg_json["_type"].get<std::string>()
-      : "";
-  if (!(arg_type == "Name" && arg_json.contains("id")))
-    return nil_exprt();
-
-  const std::string var_name = arg_json["id"].get<std::string>();
   const std::string current_scope_id = converter_.get_current_func_name();
   const std::string cache_key = current_scope_id + "::" + var_name;
   int assign_count = 0;
@@ -2982,7 +3425,8 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     if (current_scope_id.empty())
     {
       assign_count =
-        count_name_assignments_in_node(ast["body"], var_name, has_augassign);
+        count_name_assignments_in_node(ast["body"], var_name, has_augassign) +
+        json_utils::rebinds_outer(ast["body"], var_name);
     }
     else
     {
@@ -2993,7 +3437,8 @@ exprt string_handler::try_len_fast_path_from_name_arg(
       if (!func_node.empty() && func_node.contains("body"))
       {
         assign_count = count_name_assignments_in_node(
-          func_node["body"], var_name, has_augassign);
+                         func_node["body"], var_name, has_augassign) +
+                       json_utils::rebinds_outer(func_node["body"], var_name);
       }
     }
 
@@ -3001,7 +3446,53 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     assignment_has_augassign_cache_[cache_key] = has_augassign;
   }
 
-  if (!(assign_count == 1 && !has_augassign))
+  return assign_count == 1 && !has_augassign;
+}
+
+// Whether @p value is `f"{k:c}"` for a code point k: one character, which may
+// be a NUL that strlen does not count (#12784).
+static bool is_char_fstring(const nlohmann::json &value)
+{
+  const auto field = [](const nlohmann::json &node, const char *key) {
+    return node.is_object() && node.contains(key) ? node[key]
+                                                  : nlohmann::json();
+  };
+  const nlohmann::json parts = field(value, "values");
+  if (field(value, "_type") != "JoinedStr" || parts.size() != 1)
+    return false;
+  const nlohmann::json spec = field(field(parts[0], "format_spec"), "values");
+  const nlohmann::json code = field(field(parts[0], "value"), "value");
+  return field(parts[0], "conversion") == -1 && spec.size() == 1 &&
+         field(spec[0], "value") == "c" && code.is_number_integer() &&
+         code >= 0 && code <= 0x10FFFF;
+}
+
+// Whether @p var_name's only binding in @p ast is one character: a call to the
+// builtin chr() or `f"{k:c}"`. The binding is read directly: get_var_value
+// follows `b = a` to a's first binding, which need not be its only one.
+static bool binds_only_one_char(
+  const nlohmann::json &ast,
+  const std::string &function,
+  const std::string &var_name)
+{
+  const nlohmann::json decl =
+    json_utils::find_var_decl(var_name, function, ast);
+  return decl.contains("value") &&
+         (is_builtin_chr_call(ast, decl["value"]) ||
+          is_char_fstring(decl["value"])) &&
+         json_utils::count_name_bindings(ast, var_name) == 1;
+}
+
+exprt string_handler::try_len_fast_path_from_name_arg(
+  const nlohmann::json &arg_json)
+{
+  if (arg_json.value("_type", "") != "Name" || !arg_json.contains("id"))
+    return nil_exprt();
+
+  const std::string var_name = arg_json["id"].get<std::string>();
+  const std::string cache_key =
+    converter_.get_current_func_name() + "::" + var_name;
+  if (!is_single_binding(var_name))
   {
     var_value_cache_.erase(cache_key);
     return nil_exprt();
@@ -3019,7 +3510,7 @@ exprt string_handler::try_len_fast_path_from_name_arg(
     {
       const std::string &file = converter_.python_file();
       size_t last_slash = file.find_last_of("/\\");
-      size_t last_dot = file.find_last_of(".");
+      size_t last_dot = file.find_last_of('.');
       if (
         last_slash != std::string::npos && last_dot != std::string::npos &&
         last_dot > last_slash)
@@ -3089,7 +3580,7 @@ exprt string_handler::try_len_fast_path_from_name_arg(
   else
   {
     var_value = json_utils::get_var_value(
-      var_name, current_scope_id, converter_.get_ast_json());
+      var_name, converter_.get_current_func_name(), converter_.get_ast_json());
     var_value_cache_[cache_key] = var_value;
   }
 
@@ -3109,6 +3600,11 @@ exprt string_handler::try_len_fast_path_from_name_arg(
       return from_integer(BigInt(utf8_codepoint_count(text)), size_type());
     }
   }
+
+  if (
+    binds_only_one_char(
+      converter_.get_ast_json(), converter_.get_current_func_name(), var_name))
+    return from_integer(1, size_type());
 
   return nil_exprt();
 }
@@ -3133,35 +3629,97 @@ exprt string_handler::read_tagged_str_receiver(
   const nlohmann::json &call_json)
 {
   if (!converter_.get_type_handler().is_tagged_scalar_type(receiver.type()))
-    return receiver;
+    return call_json["func"]["value"]["_type"] == "Attribute"
+             ? converter_.guard_method_receiver(receiver, method, call_json)
+             : receiver;
 
-  // The receiver is read twice, so only a symbol qualifies, and the guard
-  // must run exactly where the call is evaluated. A type probe is discarded,
-  // so it only needs the type of the str the real conversion reads.
-  if (!receiver.is_symbol() || !type_utils::is_str_only_method(method))
-    throw std::runtime_error(
-      "calling '" + method +
-      "' on a dynamically-typed variable is not yet supported");
-  if (converter_.in_type_probe())
-    return build_typecast(
-      build_member(receiver, "value", pointer_typet(empty_typet())),
-      pointer_typet(char_type()));
-  if (!converter_.can_emit_runtime_guard())
-    throw std::runtime_error(
-      "calling '" + method +
-      "' on a dynamically-typed variable is not yet supported");
-
-  const exprt is_str = converter_.dynamic_type_handler_.build_isinstance_check(
-    receiver, "str", false);
-  converter_.emit_guarded_raise(
-    build_not(is_str),
+  const std::string refusal =
+    "calling '" + method +
+    "' on a dynamically-typed variable is not yet supported";
+  if (!type_utils::is_str_only_method(method))
+    throw std::runtime_error(refusal);
+  return read_tagged_str(
+    held_tagged_receiver(receiver, call_json, refusal),
     "AttributeError",
     "object has no attribute '" + method + "'",
+    refusal,
     converter_.get_location_from_decl(call_json));
+}
 
-  return build_typecast(
-    build_member(receiver, "value", pointer_typet(empty_typet())),
+/// Whether @p e reads a member chain of a symbol, as `self.b` does: reading it
+/// twice reads the same value.
+static bool is_member_of_symbol(const exprt &e)
+{
+  if (e.is_symbol())
+    return true;
+  if (e.is_member() || e.id() == "dereference")
+    return is_member_of_symbol(e.op0());
+  return false;
+}
+
+exprt string_handler::held_tagged_receiver(
+  const exprt &receiver,
+  const nlohmann::json &call_json,
+  const std::string &refusal)
+{
+  // The receiver is read twice, so one that is not a symbol, such as the
+  // result of `f().strip()`, is first held in a temporary where the call is
+  // evaluated. A type probe is discarded, so it only needs the type.
+  if (is_member_of_symbol(receiver) || converter_.in_type_probe())
+    return receiver;
+  if (!converter_.can_emit_operand_statement())
+    throw std::runtime_error(refusal);
+  exprt held = converter_.store_call_result(
+    receiver, converter_.get_location_from_decl(call_json), "tagged_recv");
+  held =
+    converter_.hoist_side_effecting_operand(held, call_json, "$tagged_recv$");
+  if (!held.is_symbol())
+    throw std::runtime_error(refusal);
+  return held;
+}
+
+exprt string_handler::read_tagged_str_argument(
+  const exprt &argument,
+  const std::string &method,
+  const locationt &location)
+{
+  if (!converter_.get_type_handler().is_tagged_scalar_type(argument.type()))
+    return argument;
+
+  const std::string refusal = "passing a dynamically-typed variable to '" +
+                              method + "' is not yet supported";
+  if (!argument.is_symbol())
+    throw std::runtime_error(refusal);
+  return read_tagged_str(
+    argument,
+    "TypeError",
+    method + "() argument must be str",
+    refusal,
+    location);
+}
+
+exprt string_handler::read_tagged_str(
+  const exprt &tagged,
+  const std::string &exception,
+  const std::string &message,
+  const std::string &refusal,
+  const locationt &location)
+{
+  const exprt str = build_typecast(
+    build_member(tagged, "value", pointer_typet(empty_typet())),
     pointer_typet(char_type()));
+  if (converter_.in_type_probe())
+    return str;
+  // In an and/or tail the guard goes to the operand's own block, which runs
+  // only where the operand is evaluated, as for len().
+  if (!converter_.can_emit_operand_statement())
+    throw std::runtime_error(refusal);
+
+  const exprt is_str = converter_.dynamic_type_handler_.build_isinstance_check(
+    tagged, "str", false);
+  converter_.emit_guarded_raise(
+    build_not(is_str), exception, message, location);
+  return str;
 }
 
 exprt string_handler::handle_string_attribute_call(
@@ -3201,7 +3759,7 @@ exprt string_handler::handle_string_attribute_call(
     return nil_exprt();
 
   std::optional<exprt> cached_receiver_expr;
-  auto get_receiver_expr = [&]() -> exprt {
+  auto get_receiver_expr = [&] -> exprt {
     if (!cached_receiver_expr.has_value())
       cached_receiver_expr = to_value_expr(
         read_tagged_str_receiver(
@@ -3214,11 +3772,11 @@ exprt string_handler::handle_string_attribute_call(
   if (method_name == "count" || method_name == "index")
   {
     exprt recv = get_receiver_expr();
-    const typet list_type = converter_.get_type_handler().get_list_type();
     if (
       converter_.get_tuple_handler().is_tuple_type(recv.type()) ||
-      recv.type() == list_type ||
-      (recv.type().is_pointer() && recv.type().subtype() == list_type))
+      type_handler::is_list_type(recv.type()) ||
+      (recv.type().is_pointer() &&
+       type_handler::is_list_type(recv.type().subtype())))
       return nil_exprt();
   }
 
@@ -3240,7 +3798,7 @@ exprt string_handler::handle_string_attribute_call(
         recv = s->get_value();
     }
     const typet &rt = recv.type();
-    if (rt.is_array() && rt.subtype() != char_type())
+    if (rt.is_array() && !type_utils::is_char_integer(rt.subtype()))
     {
       // A non-constant separator or grouping size is not folded — control
       // falls through to the regular (unsupported) dispatch, never a wrong
@@ -3316,32 +3874,6 @@ exprt string_handler::handle_string_attribute_call(
     (method_name == "startswith" || method_name == "endswith") &&
     args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false; // out of range(0, 256): CPython raises ValueError
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     std::vector<unsigned> arg_bytes;
     if (
@@ -3377,32 +3909,6 @@ exprt string_handler::handle_string_attribute_call(
   // other form fall through to the existing dispatch, sound and unchanged.
   if ((method_name == "find" || method_name == "rfind") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {
@@ -3473,31 +3979,6 @@ exprt string_handler::handle_string_attribute_call(
   // existing dispatch.
   if ((method_name == "index" || method_name == "rindex") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {
@@ -3577,7 +4058,10 @@ exprt string_handler::handle_string_attribute_call(
       mk.contains("args") && mk["args"].is_array())
     {
       const nlohmann::json &mkargs = mk["args"];
-      std::string from_chars, to_chars, del_chars, recv;
+      std::string from_chars;
+      std::string to_chars;
+      std::string del_chars;
+      std::string recv;
       auto all_ascii = [](const std::string &s) {
         for (unsigned char ch : s)
           if (ch >= 0x80)
@@ -3605,7 +4089,7 @@ exprt string_handler::handle_string_attribute_call(
         result.reserve(recv.size());
         for (char c : recv)
         {
-          if (del_chars.find(c) != std::string::npos)
+          if (del_chars.contains(c))
             continue;
           const std::size_t pos = from_chars.find(c);
           result.push_back(pos == std::string::npos ? c : to_chars[pos]);
@@ -3616,13 +4100,13 @@ exprt string_handler::handle_string_attribute_call(
   }
 
   std::optional<locationt> cached_location;
-  auto get_location = [&]() -> locationt {
+  auto get_location = [&] -> locationt {
     if (!cached_location.has_value())
       cached_location = converter_.get_location_from_decl(call_json);
     return *cached_location;
   };
 
-  auto has_keyword_unpacking = [&]() -> bool {
+  auto has_keyword_unpacking = [&] -> bool {
     for (const auto &kw : keywords)
     {
       if (kw.contains("arg") && kw["arg"].is_null())
@@ -3828,7 +4312,7 @@ exprt string_handler::convert_join_items(
         "TypeError",
         "sequence item " + std::to_string(elem_exprs.size()) +
           ": expected str instance, " +
-          (is_none_constant(elem)
+          (is_none_literal(elem)
              ? std::string("NoneType")
              : type_handler_.get_python_type_name(elem_expr.type())) +
           " found");
@@ -3845,11 +4329,29 @@ exprt string_handler::join_unfoldable_iterable(
   // A list built at run time, such as s.split(" ") on a symbolic s, is read
   // by the runtime join model rather than left nondet.
   const nlohmann::json &list_arg = call_json["args"][0];
-  if (is_name_binop_or_split_call(list_arg))
+  exprt list_expr = is_runtime_list_iterable(list_arg) ||
+                        list_arg.value("_type", "") == "Constant"
+                      ? converter_.get_expr(list_arg)
+                      : nil_exprt();
+  if (string_builder::is_str_value(list_expr))
+    return string_builder_->build_str_join_chars_call(separator, list_expr);
+  if (type_handler::is_list_type(list_expr.type()))
   {
-    exprt list_expr = converter_.get_expr(list_arg);
-    if (list_expr.type() == type_handler_.get_list_type())
-      return string_builder_->build_runtime_str_join_call(separator, list_expr);
+    // get_expr gives a call such as reversed(xs) as a statement; its result
+    // must be bound before the join model can read it.
+    if (list_expr.is_function_call())
+    {
+      symbolt &tmp = converter_.create_tmp_symbol(
+        call_json, "$join_iterable$", list_expr.type(), exprt());
+      code_declt decl(symbol_expr(tmp));
+      decl.location() = converter_.get_location_from_decl(call_json);
+      converter_.add_instruction(decl);
+      code_function_callt call = to_code_function_call(to_code(list_expr));
+      call.lhs() = symbol_expr(tmp);
+      converter_.add_instruction(call);
+      list_expr = symbol_expr(tmp);
+    }
+    return string_builder_->build_runtime_str_join_call(separator, list_expr);
   }
 
   // Iterable arg isn't a literal `List` and couldn't be folded (e.g.
@@ -3978,19 +4480,17 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
         std::vector<std::string> parts;
         if (sep.empty())
         {
-          size_t i = 0;
+          const bool str_ws = !type_utils::is_bytes_value(
+            converter_.get_expr((*call_to_resolve)["func"]["value"]).type());
+          size_t i = python_char_utils::skip_spaces(input, 0, str_ws);
           while (i < input.size())
           {
-            while (i < input.size() &&
-                   std::isspace(static_cast<unsigned char>(input[i])))
-              i++;
-            if (i >= input.size())
-              break;
             size_t start = i;
             while (i < input.size() &&
-                   !std::isspace(static_cast<unsigned char>(input[i])))
+                   !python_char_utils::space_length_at(input, i, str_ws))
               i++;
             parts.push_back(input.substr(start, i - start));
+            i = python_char_utils::skip_spaces(input, i, str_ws);
           }
         }
         else
@@ -4054,6 +4554,8 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   // Edge case: empty list literal
   if (elements.empty())
   {
+    if (type_utils::is_bytes_array(separator.type()))
+      return exprt("array", type_handler_.get_typet("bytes", 0));
     typet empty_string_type = type_handler_.build_array(char_type(), 1);
     exprt empty_str = gen_zero(empty_string_type);
     empty_str.operands().at(0) = from_integer(0, char_type());
@@ -4065,17 +4567,38 @@ exprt string_handler::handle_str_join(const nlohmann::json &call_json)
   if (raise.is_not_nil())
     return raise;
 
+  return join_items(separator, elem_exprs);
+}
+
+exprt string_handler::join_items(
+  const exprt &separator,
+  const std::vector<exprt> &items)
+{
   // Edge case: single element returns the element itself (no separator)
-  if (elem_exprs.size() == 1)
-    return elem_exprs[0];
+  if (items.size() == 1)
+    return items[0];
+
+  // bytes are not NUL-terminated, so they are joined as bytes, not as str.
+  if (type_utils::is_bytes_array(separator.type()))
+  {
+    exprt joined = items[0];
+    for (size_t i = 1; i < items.size() && joined.is_not_nil(); ++i)
+    {
+      joined = converter_.build_bytes_concat(joined, separator);
+      if (joined.is_not_nil())
+        joined = converter_.build_bytes_concat(joined, items[i]);
+    }
+    if (joined.is_not_nil())
+      return joined;
+  }
 
   // Concatenate pairwise: concatenate_strings folds constant operands and
   // falls back to the runtime model for an element whose characters are not
   // known here (a parameter, a call result), which would otherwise be dropped.
-  exprt joined = elem_exprs[0];
-  for (size_t i = 1; i < elem_exprs.size(); ++i)
+  exprt joined = items[0];
+  for (size_t i = 1; i < items.size(); ++i)
     joined = string_builder_->concatenate_strings(
-      string_builder_->concatenate_strings(joined, separator), elem_exprs[i]);
+      string_builder_->concatenate_strings(joined, separator), items[i]);
 
   return joined;
 }
@@ -4108,8 +4631,8 @@ exprt string_handler::handle_single_char_comparison(
   // Dereference pointer to character if needed
   auto maybe_dereference = [](const exprt &expr) -> exprt {
     if (
-      expr.type().is_pointer() && (expr.type().subtype().is_signedbv() ||
-                                   expr.type().subtype().is_unsignedbv()))
+      expr.type().is_pointer() &&
+      is_bv_type(python_expr::scalar_probe_type(expr.type().subtype())))
     {
       exprt deref("dereference", expr.type().subtype());
       deref.copy_to_operands(expr);

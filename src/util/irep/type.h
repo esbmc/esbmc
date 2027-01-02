@@ -46,8 +46,6 @@ public:
     return !find(f_subtype).is_nil();
   }
 
-  void move_to_subtypes(typet &type); // destroys expr
-
   const locationt &location() const
   {
     return (const locationt &)find(f_location);
@@ -122,14 +120,6 @@ protected:
   static irep_idt f_location;
   static irep_idt f_can_carry_provenance;
 };
-
-typedef std::list<typet> type_listt;
-
-#define forall_type_list(it, type)                                             \
-  for (type_listt::const_iterator it = (type).begin(); it != (type).end(); it++)
-
-#define Forall_type_list(it, type)                                             \
-  for (type_listt::iterator it = (type).begin(); it != (type).end(); it++)
 
 #define forall_subtypes(it, type)                                              \
   if ((type).has_subtypes())                                                   \

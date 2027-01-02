@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <functional>
 #include <set>
+
 using namespace python_expr;
 
 // Consumers of numpy views whose extents or strides are only known at run
@@ -177,7 +178,7 @@ exprt python_list::reduce_view_extreme(
   throw_code.location() = loc;
   code_ifthenelset empty_guard;
   empty_guard.cond() = build_equal(count, from_integer(0, ll_type()));
-  empty_guard.then_case() = throw_code;
+  empty_guard.then_case() = std::move(throw_code);
   empty_guard.location() = loc;
   empty_guard.location().property("skipped");
   converter_.add_instruction(empty_guard);
@@ -228,7 +229,7 @@ std::optional<exprt> python_list::reduce_view_argextreme(
   throw_code.location() = loc;
   code_ifthenelset empty_guard;
   empty_guard.cond() = build_equal(count, from_integer(0, ll_type()));
-  empty_guard.then_case() = throw_code;
+  empty_guard.then_case() = std::move(throw_code);
   empty_guard.location() = loc;
   empty_guard.location().property("skipped");
   converter_.add_instruction(empty_guard);
@@ -245,7 +246,7 @@ std::optional<exprt> python_list::reduce_view_argextreme(
     code_ifthenelset update;
     update.cond() = function == "argmin" ? build_less_than(element, best)
                                          : build_greater_than(element, best);
-    update.then_case() = take;
+    update.then_case() = std::move(take);
     update.location() = loc;
     converter_.add_instruction(update);
   });
@@ -260,7 +261,7 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
     return reduce_view_argextreme(function, arg);
   static const std::set<std::string> reducers = {
     "sum", "mean", "min", "max", "any", "all"};
-  if (reducers.count(function) == 0)
+  if (!reducers.contains(function))
     return std::nullopt;
   std::optional<strided_view_desc> view = symbolic_view_operand(arg);
   if (!view)
@@ -272,8 +273,9 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
   if (function == "min" || function == "max")
     return reduce_view_extreme(function, arg, *view, count);
 
-  const typet sum_type =
-    view->elem_type.is_floatbv() ? view->elem_type : ll_type();
+  const typet sum_type = is_floatbv_type(scalar_probe_type(view->elem_type))
+                           ? view->elem_type
+                           : ll_type();
   const exprt acc = emit_view_accumulator(arg, sum_type, gen_zero(sum_type));
   emit_view_loops(arg, *view, [&](const exprt &element) {
     converter_.add_instruction(code_assignt(
@@ -282,10 +284,9 @@ std::optional<exprt> python_list::try_reduce_symbolic_view(
   if (function == "sum")
     return acc;
 
-  expr2tc total2, count2;
-  migrate_expr(build_typecast(acc, double_type()), total2);
-  migrate_expr(build_typecast(count, double_type()), count2);
-  return migrate_expr_back(div2tc(migrate_type(double_type()), total2, count2));
+  const expr2tc total2 = build_typecast2(acc, double_type2());
+  const expr2tc count2 = build_typecast2(count, double_type2());
+  return migrate_expr_back(div2tc(double_type2(), total2, count2));
 }
 
 std::optional<exprt> python_list::try_build_symbolic_view_list(
@@ -520,7 +521,7 @@ void python_list::emit_reshape_size_guard(
   throw_code.location() = loc;
   code_ifthenelset size_guard;
   size_guard.cond() = build_notequal(count, from_integer(requested, ll_type()));
-  size_guard.then_case() = throw_code;
+  size_guard.then_case() = std::move(throw_code);
   size_guard.location() = loc;
   size_guard.location().property("skipped");
   converter_.add_instruction(size_guard);

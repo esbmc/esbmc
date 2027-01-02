@@ -59,6 +59,15 @@ class TypeInferenceMixin:
         if not isinstance(annotation, ast.Subscript):
             return None
         element_annotation = annotation.slice
+        if isinstance(element_annotation, ast.Tuple) and getattr(annotation.value, "id",
+                                                                 None) in ("tuple", "Tuple"):
+            # tuple[int, int] and tuple[int, ...]: one type for every element.
+            kinds = {
+                ast.dump(e)
+                for e in element_annotation.elts if getattr(e, "value", None) is not Ellipsis
+            }
+            if len(kinds) == 1:
+                element_annotation = element_annotation.elts[0]
         if isinstance(element_annotation, ast.Name):
             return element_annotation.id
         if isinstance(element_annotation, ast.Subscript) and isinstance(
@@ -105,6 +114,14 @@ class TypeInferenceMixin:
         for name in poisoned:
             var_classes.pop(name, None)
         return class_names, var_classes
+
+    @staticmethod
+    def _scan_class_bases(module):
+        """Map each module-level class to the names of its direct bases."""
+        return {
+            s.name: [b.id for b in s.bases if isinstance(b, ast.Name)]
+            for s in module.body if isinstance(s, ast.ClassDef)
+        }
 
     @staticmethod
     def _plain_user_classes(module):
@@ -287,7 +304,8 @@ class TypeInferenceMixin:
         return "Any"
 
     def _get_iterable_type_annotation(self, iterable):
-        if isinstance(iterable, ast.Constant) and isinstance(iterable.value, str):
+        if (isinstance(iterable, ast.Constant) and isinstance(iterable.value, str)
+                or self._is_str_slice(iterable)):
             return "str"
         if isinstance(iterable, ast.List):
             return "list"
@@ -328,6 +346,23 @@ class TypeInferenceMixin:
             return "str"
         return None
 
+    def _uniform_sequence_literal(self, node):
+        """node when it is a list literal or a tuple or set literal whose elements
+        are constants of one type, or the tuple or set a name bound once is bound
+        to; else None. Those may mix types, so only then does the first element
+        give the type of all of them."""
+        if isinstance(node, ast.Name):
+            bound = self._once_bound_value(node.id)
+            return bound if isinstance(
+                bound, (ast.Tuple, ast.Set)) and self._uniform_sequence_literal(bound) else None
+        if isinstance(node, ast.List):
+            return node
+        if isinstance(node, (ast.Tuple, ast.Set)) and len(
+            {type(getattr(e, "value", e))
+             for e in node.elts}) == 1 and all(isinstance(e, ast.Constant) for e in node.elts):
+            return node
+        return None
+
     def _get_element_type_from_container(self, container_type, iterable_node=None):  # pylint: disable=too-many-branches,too-many-nested-blocks
         dict_method_type = self._extract_dict_method_element_type(iterable_node)
         if dict_method_type is not None:
@@ -351,8 +386,9 @@ class TypeInferenceMixin:
             list_var_class = getattr(self, "list_var_element_classes", {}).get(iterable_node.id)
             if list_var_class:
                 return list_var_class
-        if isinstance(iterable_node, ast.List) and iterable_node.elts:
-            first_elem = iterable_node.elts[0]
+        literal = self._uniform_sequence_literal(iterable_node)
+        if literal is not None and literal.elts:
+            first_elem = literal.elts[0]
             if isinstance(first_elem, ast.Constant):
                 return type(first_elem.value).__name__
             elem_class = self._element_instance_class(first_elem)

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: v.as_ptr\(\) as usize % 8 == 0
+^VERIFICATION FAILED$

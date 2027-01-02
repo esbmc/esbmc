@@ -1,0 +1,5 @@
+regression/esbmc-unix/partial_order_user_sync_prefix
+regression/esbmc-unix/partial_order_user_sync_prefix_fail
+regression/esbmc-unix/partial_order_race_user_sync_prefix
+regression/esbmc-unix/partial_order_race_user_sync_prefix_fail
+regression/esbmc-unix/partial_order_reject_user_pthread_prefix

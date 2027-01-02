@@ -1,0 +1,12 @@
+regression/cuda/benchmarks/099_test8
+regression/cuda/benchmarks/099_test8_fail
+regression/esbmc-unix/03_wait_notify
+regression/esbmc-unix/03_wait_notify2
+regression/esbmc-unix/03_wait_notify2_safe
+regression/esbmc-unix/03_wait_notify_safe
+regression/esbmc-unix2/11_cook.fig2.pldi07.extended
+regression/esbmc-unix2/11_cook.fig2.pldi07.extended_fail
+regression/esbmc-unix2/11_spin2003-cex
+regression/esbmc-unix2/11_spin2003-cex_locked
+regression/esbmc-unix2/23_picosat-846_03
+regression/nonz3/21_printtokens2

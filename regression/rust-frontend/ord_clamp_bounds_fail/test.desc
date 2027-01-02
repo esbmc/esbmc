@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 4 function rust::main$
+assertion failed: c < 5
+^VERIFICATION FAILED$

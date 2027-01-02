@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: w.whole == 0x0102_0304
+^VERIFICATION FAILED$

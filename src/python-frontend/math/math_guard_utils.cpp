@@ -148,13 +148,14 @@ namespace math_guard_utils
 const std::unordered_set<std::string> &math_wrapper_function_names()
 {
   static const std::unordered_set<std::string> names = {
-    "__ESBMC_sin",   "__ESBMC_cos",      "__ESBMC_sqrt",  "__ESBMC_exp",
-    "__ESBMC_log",   "__ESBMC_acos",     "__ESBMC_atan",  "__ESBMC_atan2",
-    "__ESBMC_log2",  "__ESBMC_pow",      "__ESBMC_fabs",  "__ESBMC_trunc",
-    "__ESBMC_fmod",  "__ESBMC_copysign", "__ESBMC_tan",   "__ESBMC_asin",
-    "__ESBMC_sinh",  "__ESBMC_cosh",     "__ESBMC_tanh",  "__ESBMC_log10",
-    "__ESBMC_expm1", "__ESBMC_log1p",    "__ESBMC_exp2",  "__ESBMC_asinh",
-    "__ESBMC_acosh", "__ESBMC_atanh",    "__ESBMC_hypot", "__ESBMC_ldexp"};
+    "__ESBMC_sin",      "__ESBMC_cos",      "__ESBMC_sqrt",  "__ESBMC_exp",
+    "__ESBMC_log",      "__ESBMC_acos",     "__ESBMC_atan",  "__ESBMC_atan2",
+    "__ESBMC_log2",     "__ESBMC_pow",      "__ESBMC_fabs",  "__ESBMC_trunc",
+    "__ESBMC_fmod",     "__ESBMC_copysign", "__ESBMC_tan",   "__ESBMC_asin",
+    "__ESBMC_sinh",     "__ESBMC_cosh",     "__ESBMC_tanh",  "__ESBMC_log10",
+    "__ESBMC_expm1",    "__ESBMC_log1p",    "__ESBMC_exp2",  "__ESBMC_asinh",
+    "__ESBMC_acosh",    "__ESBMC_atanh",    "__ESBMC_hypot", "__ESBMC_ldexp",
+    "__ESBMC_remainder"};
   return names;
 }
 
@@ -272,7 +273,7 @@ bool call_first_cpp_throw_in_args_or_keywords(
       exprt arg_expr = converter.get_expr(arg_json);
       if (is_cpp_throw(arg_expr))
       {
-        throw_expr = arg_expr;
+        throw_expr = std::move(arg_expr);
         return true;
       }
     }
@@ -288,7 +289,7 @@ bool call_first_cpp_throw_in_args_or_keywords(
       exprt kw_expr = converter.get_expr(kw_json["value"]);
       if (is_cpp_throw(kw_expr))
       {
-        throw_expr = kw_expr;
+        throw_expr = std::move(kw_expr);
         return true;
       }
     }

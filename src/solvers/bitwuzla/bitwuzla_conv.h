@@ -1,6 +1,7 @@
 #ifndef _ESBMC_SOLVERS_BITWUZLA_BITWUZLA_CONV_H_
 #define _ESBMC_SOLVERS_BITWUZLA_BITWUZLA_CONV_H_
 
+#include <chrono>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -32,14 +33,16 @@ public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;
+  smt_resultt dec_solve_within(unsigned ms) override;
   smt_resultt dec_solve_assuming(const ast_vec &assumptions) override;
+  bool is_unsat_assumption(smt_astt a) override;
   bool supports_assumptions() const override
   {
     return true;
   }
   const std::string solver_text() override;
 
-  void assert_ast(smt_astt a) override;
+  void assert_ast_in_solver(smt_astt a) override;
 
   smt_astt mk_bvadd(smt_astt a, smt_astt b) override;
   smt_astt mk_bvsub(smt_astt a, smt_astt b) override;
@@ -83,7 +86,7 @@ public:
 
   /* Native floating-point support, the default; under --fp2bv these are never
    * reached because solve.cpp installs a plain fp_convt instead. */
-  smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw) override;
+  smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw) override;
   smt_sortt mk_fpbv_rm_sort() override;
 
   smt_astt mk_smt_fpbv(const ieee_floatt &thereal) override;
@@ -169,10 +172,23 @@ public:
     std::vector<smt_astt> lhs,
     smt_astt rhs) override;
 
+  /** Stops a solve once its deadline has passed; dec_solve_within sets it. */
+  class deadline_terminatort : public bitwuzla::Terminator
+  {
+  public:
+    std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::time_point::max();
+    bool terminate() override
+    {
+      return std::chrono::steady_clock::now() >= deadline;
+    }
+  };
+
   /* Declaration order is the destruction contract: bitw is destroyed before
-   * the term manager and options it was built from. */
+   * the term manager, options and terminator it was built from. */
   bitwuzla::TermManager tm;
   bitwuzla::Options bitw_options;
+  deadline_terminatort solve_deadline;
   std::unique_ptr<bitwuzla::Bitwuzla> bitw;
 
   symtabt symtable;
@@ -183,6 +199,11 @@ public:
   std::unordered_map<std::string, bitwuzla::Term> uf_decls;
 
 private:
+  bitwuzla::Result check_sat(const std::vector<bitwuzla::Term> &assumptions);
+
+  /** Bitwuzla cannot be destroyed after check_sat threw (#10054). */
+  bool check_sat_threw = false;
+
   /** Identifies a sort by kind plus the two values that parameterise it: the
    *  bit-width for bit-vectors, (exponent, significand) for floating-point, and
    *  the domain and range sorts' addresses for arrays -- identity rather than
@@ -191,9 +212,9 @@ private:
 
   /** Sorts are immutable and outlive every context, so one instance per
    *  distinct sort suffices. mk_extract, mk_concat and the extends ask for a
-   *  bit-vector sort per call, and neither the solver_smt_sort nor the
-   *  Bitwuzla sort reference behind it is ever freed. */
-  std::map<sort_keyt, smt_sortt> bitw_sorts;
+   *  bit-vector sort per call; each is freed only with the solver, before tm
+   *  (declared after it). */
+  std::map<sort_keyt, std::unique_ptr<const smt_sort>> bitw_sorts;
 
   template <typename buildt>
   smt_sortt cached_sort(const sort_keyt &key, buildt build)
@@ -201,7 +222,7 @@ private:
     auto it = bitw_sorts.find(key);
     if (it == bitw_sorts.end())
       it = bitw_sorts.emplace(key, build()).first;
-    return it->second;
+    return it->second.get();
   }
 
   smt_astt

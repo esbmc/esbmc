@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --no-pointer-check --max-k-step 20
+^VERIFICATION FAILED$
+^  FAILED +\[bump\.assertion\.1\] +line 12 +assertion count < 3$

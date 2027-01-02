@@ -1,0 +1,3 @@
+regression/loop-invariants/callee_local_write
+regression/loop-invariants/callee_local_write_fail
+regression/loop-invariants/callee_global_write_fail

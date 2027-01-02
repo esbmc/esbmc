@@ -1,4 +1,7 @@
+#include <stdio.h>
+#include <stdlib.h>
 #include <wchar.h>
+#include <wctype.h>
 
 // Wide-character models. Each mirrors the narrow-character model in string.c:
 // a plain loop, so the bodies are exact rather than nondet and a caller that
@@ -110,6 +113,31 @@ __ESBMC_HIDE:;
   return (wchar_t *)found;
 }
 
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept)
+{
+__ESBMC_HIDE:;
+  for (size_t i = 0; s[i] != 0; i++)
+    for (size_t j = 0; accept[j] != 0; j++)
+      if (s[i] == accept[j])
+        return (wchar_t *)&s[i];
+  return (wchar_t *)0;
+}
+
+wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  do
+  {
+    size_t j = 0;
+    while (needle[j] != 0 && haystack[i + j] == needle[j])
+      j++;
+    if (needle[j] == 0)
+      return (wchar_t *)&haystack[i];
+  } while (haystack[i++] != 0);
+  return (wchar_t *)0;
+}
+
 int wmemcmp(const wchar_t *s1, const wchar_t *s2, size_t n)
 {
 __ESBMC_HIDE:;
@@ -161,6 +189,155 @@ __ESBMC_HIDE:;
   return (wchar_t *)0;
 }
 
+size_t wcsnlen(const wchar_t *s, size_t maxlen)
+{
+__ESBMC_HIDE:;
+  size_t len = 0;
+  while (len < maxlen && s[len] != 0)
+    len++;
+  return len;
+}
+
+size_t wcsspn(const wchar_t *s, const wchar_t *accept)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (s[i] != 0 && wcschr(accept, s[i]) != 0)
+    i++;
+  return i;
+}
+
+size_t wcscspn(const wchar_t *s, const wchar_t *reject)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (s[i] != 0 && wcschr(reject, s[i]) == 0)
+    i++;
+  return i;
+}
+
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = wcsnlen(src, n);
+  wchar_t *end = dst + wcslen(dst);
+  wmemcpy(end, src, len);
+  end[len] = 0;
+  return dst;
+}
+
+/* As in glibc, *saveptr is left at the end of the string after the last token.
+ */
+wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr)
+{
+__ESBMC_HIDE:;
+  if (str == 0)
+    str = *saveptr;
+  str += wcsspn(str, delim);
+  wchar_t *end = str + wcscspn(str, delim);
+  *saveptr = *end != 0 ? end + 1 : end;
+  if (end == str)
+    return (wchar_t *)0;
+  *end = 0;
+  return str;
+}
+
+wchar_t *wcsdup(const wchar_t *s)
+{
+__ESBMC_HIDE:;
+  size_t n = wcslen(s) + 1;
+  wchar_t *copy = malloc(n * sizeof(wchar_t));
+  return copy == 0 ? copy : wmemcpy(copy, s, n);
+}
+
+/* As strcasecmp. towlower() may give any result outside ASCII, but a character
+ * equals itself. */
+static _Bool __esbmc_same_letter(wchar_t a, wchar_t b)
+{
+__ESBMC_HIDE:;
+  return a == b || towlower(a) == towlower(b);
+}
+
+int wcsncasecmp(const wchar_t *s1, const wchar_t *s2, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  while (i < n && s1[i] != 0 && __esbmc_same_letter(s1[i], s2[i]))
+    i++;
+  if (i == n || s1[i] == s2[i])
+    return 0;
+  return towlower(s1[i]) < towlower(s2[i]) ? -1 : 1;
+}
+
+int wcscasecmp(const wchar_t *s1, const wchar_t *s2)
+{
+__ESBMC_HIDE:;
+  return wcsncasecmp(s1, s2, (size_t)-1);
+}
+
+/* As wcscpy and wcsncpy, but these return the end of the copy. */
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src)
+{
+__ESBMC_HIDE:;
+  return wcscpy(dst, src) + wcslen(src);
+}
+
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t n)
+{
+__ESBMC_HIDE:;
+  return wcsncpy(dst, src, n) + wcsnlen(src, n);
+}
+
+/* The narrow form of SRC. No wide character beyond ASCII is part of a number.
+ */
+static void __esbmc_narrow(char *dst, const wchar_t *src)
+{
+__ESBMC_HIDE:;
+  size_t i = 0;
+  do
+    dst[i] = src[i] >= 0 && src[i] <= 127 ? (char)src[i] : '?';
+  while (src[i++] != 0);
+}
+
+/* C11 7.29.4.1: as strtod and strtol, but for a wide string. */
+#define WCSTO_DEF(type, signature, conversion)                                 \
+  type signature                                                               \
+  {                                                                            \
+  __ESBMC_HIDE:;                                                               \
+    char copy[wcslen(s) + 1];                                                  \
+    __esbmc_narrow(copy, s);                                                   \
+    char *stop = copy;                                                         \
+    type value = conversion;                                                   \
+    if (end)                                                                   \
+      *end = (wchar_t *)s + (stop - copy);                                     \
+    return value;                                                              \
+  }
+
+WCSTO_DEF(
+  long,
+  wcstol(const wchar_t *s, wchar_t **end, int base),
+  strtol(copy, &stop, base))
+WCSTO_DEF(
+  long long,
+  wcstoll(const wchar_t *s, wchar_t **end, int base),
+  strtoll(copy, &stop, base))
+WCSTO_DEF(
+  unsigned long,
+  wcstoul(const wchar_t *s, wchar_t **end, int base),
+  strtoul(copy, &stop, base))
+WCSTO_DEF(
+  unsigned long long,
+  wcstoull(const wchar_t *s, wchar_t **end, int base),
+  strtoull(copy, &stop, base))
+WCSTO_DEF(float, wcstof(const wchar_t *s, wchar_t **end), strtof(copy, &stop))
+WCSTO_DEF(double, wcstod(const wchar_t *s, wchar_t **end), strtod(copy, &stop))
+WCSTO_DEF(
+  long double,
+  wcstold(const wchar_t *s, wchar_t **end),
+  strtold(copy, &stop))
+
+#undef WCSTO_DEF
+
 int mbsinit(const mbstate_t *ps)
 {
 __ESBMC_HIDE:;
@@ -177,6 +354,102 @@ __ESBMC_HIDE:;
     if (state[i] != 0)
       return 0;
   return 1;
+}
+
+/* C17 7.29.6: as mbtowc and wctomb in stdlib.c, so a character is one byte and
+ * the state is always the initial one. */
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  if (!s)
+    return 0;
+  if (!n)
+    return (size_t)-2;
+  return (size_t)mbtowc(pwc, s, n);
+}
+
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  return mbrtowc(NULL, s, n, ps);
+}
+
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  return s ? (size_t)wctomb(s, wc) : 1;
+}
+
+/* With a DST, *SRC is set to the first character that is not converted, or to
+ * a null pointer after the end of the string. */
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  const char *s = *src;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    wchar_t c;
+    if (mbtowc(&c, s + i, 1) < 0)
+    {
+      if (dst)
+        *src = s + i;
+      return (size_t)-1;
+    }
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  if (dst)
+    *src = i < n ? NULL : s + i;
+  return i;
+}
+
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps)
+{
+__ESBMC_HIDE:;
+  const wchar_t *s = *src;
+  size_t i = 0;
+  for (; !dst || i < n; i++)
+  {
+    char c;
+    if (wctomb(&c, s[i]) < 0)
+    {
+      if (dst)
+        *src = s + i;
+      return (size_t)-1;
+    }
+    if (dst)
+      dst[i] = c;
+    if (!c)
+      break;
+  }
+  if (dst)
+    *src = i < n ? NULL : s + i;
+  return i;
+}
+
+wint_t btowc(int c)
+{
+__ESBMC_HIDE:;
+  if (c == EOF)
+    return WEOF;
+  if ((unsigned char)c < 128)
+    return (unsigned char)c;
+  wint_t wide = (wint_t)nondet_int();
+  __ESBMC_assume(wide == WEOF || wide >= 128);
+  return wide;
+}
+
+int wctob(wint_t c)
+{
+__ESBMC_HIDE:;
+  if (c < 128)
+    return (int)c;
+  int byte = nondet_int();
+  __ESBMC_assume(byte == EOF || (c != WEOF && byte >= 128 && byte <= 255));
+  return byte;
 }
 
 /* swprintf/vswprintf over-approximate: every wide character the destination can

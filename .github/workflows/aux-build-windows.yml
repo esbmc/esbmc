@@ -45,6 +45,14 @@ jobs:
         git config --system core.autocrlf false
         git config --system core.eol lf
     - uses: actions/checkout@v6
+    # Without it every run builds about 86 Boost ports from source; vcpkg keys
+    # each archive on its port's ABI, so a stale one is never used.
+    - name: Cache vcpkg binary packages
+      uses: actions/cache@v6
+      with:
+        path: C:\Users\runneradmin\AppData\Local\vcpkg\archives
+        key: vcpkg-archives-2026.07.29-${{ hashFiles('scripts/build.ps1') }}
+        restore-keys: vcpkg-archives-2026.07.29-
     - name: Configure ESBMC
       run: ./scripts/build.ps1
     # Default: upload the raw build folder under the fixed name release.yml downloads.
@@ -77,10 +85,11 @@ jobs:
         # regression/floats, the floating-point semantics suite. Linux already
         # exercises the full regression suite on every PR; running it again on
         # Windows mostly costs runner time. Tests genuinely Windows-specific
-        # (path handling, line endings, Clang frontend) live inside esbmc/.
+        # (path handling, line endings, Clang frontend) live inside esbmc/ or
+        # carry the platform-sensitive label (regression/CMakeLists.txt).
         # On push events, run everything.
         if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-          ctest -j4 --output-on-failure --progress -L 'esbmc/|floats/' . -C RelWithDebInfo
+          ctest -j4 --output-on-failure --progress -L 'esbmc/|floats/|^platform-sensitive$' . -C RelWithDebInfo
         else
           ctest -j4 --output-on-failure --progress . -C RelWithDebInfo
         fi

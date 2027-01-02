@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "Outer \{ x: Two \{ a: 7, b: true \} y: Empty \}"
+^VERIFICATION FAILED$

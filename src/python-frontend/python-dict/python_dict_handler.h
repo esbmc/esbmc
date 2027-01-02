@@ -74,6 +74,7 @@
 #ifndef PYTHON_DICT_HANDLER_H
 #define PYTHON_DICT_HANDLER_H
 
+#include <irep2/irep2_type.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/type/element_type_registry.h>
 
@@ -82,7 +83,9 @@
 #include <util/irep/expr.h>
 #include <nlohmann/json.hpp>
 
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 
@@ -241,6 +244,47 @@ public:
     const typet &type,
     const locationt &location);
 
+  /// Stop a lookup with a key of unknown type, which would never match.
+  void refuse_untyped_key(const typet &key_type, const locationt &location);
+
+  /// Whether the dict whose keys member is @p keys may hold @p key's number
+  /// under another type: 1, 1.0 and True are one key. With no key type
+  /// recorded, as for a returned or nondet dict, only a float or bool key may.
+  bool may_hold_other_number_key(const exprt &key, const exprt &keys) const;
+
+  /// @p find_call, or a search of the same keys for @p key by value.
+  codet key_lookup(
+    const code_function_callt &find_call,
+    const exprt &key,
+    const nlohmann::json &node);
+
+  /// Whether @p key is one of @p keys.
+  exprt contains_key(const exprt &key, const exprt &keys);
+
+  /// Stop a read of unknown type that can see a value other than a scalar.
+  void refuse_untyped_aggregate_read(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
+
+  /// Report @p message as unsupported where the read runs and end the path.
+  void refuse(const std::string &message, const locationt &location);
+
+  /// The classes, by name, of the instances stored in the dict @p dict_id
+  /// under @p key, or under any key when @p key is empty.
+  std::map<std::string, typet>
+  stored_instance_classes(const std::string &dict_id, const std::string &key);
+
+  /// The class of the instances a read of @p dict_expr at @p slice_node can
+  /// see, or @p read_type when it sees none. Refuses a read that can see two
+  /// classes.
+  typet stored_instance_type(
+    const exprt &dict_expr,
+    const nlohmann::json &slice_node,
+    const typet &read_type,
+    const locationt &location);
+
   /**
    * @brief Handles dictionary subscript assignment (e.g., `dict['key'] =
    * value`).
@@ -319,7 +363,8 @@ public:
    * @param type The type to check.
    * @return true if the type is the dictionary struct type, false otherwise.
    */
-  bool is_dict_type(const typet &type) const;
+  static bool is_dict_type(const type2tc &type);
+  static bool is_dict_type(const typet &type);
 
   /// True when a dict value of \p type holds a dict's list pointers, which a
   /// byte copy into the values list does not preserve: a dict or an
@@ -355,12 +400,15 @@ public:
    * @param right Right JSON AST node
    * @param lhs Left operand expression (modified in place)
    * @param rhs Right operand expression (modified in place)
+   * @param membership Whether RHS is the container of an `in` or `not in`,
+   *   which keeps its own type
    */
   void resolve_dict_subscript_types(
     const nlohmann::json &left,
     const nlohmann::json &right,
     exprt &lhs,
-    exprt &rhs);
+    exprt &rhs,
+    bool membership);
 
   bool is_retypable_subscript(const nlohmann::json &node);
 
@@ -372,8 +420,7 @@ public:
    * @param annotation_node The annotation AST node (Subscript with slice)
    * @return The value type, or empty_typet if cannot be determined
    */
-  typet
-  get_dict_value_type_from_annotation(const nlohmann::json &annotation_node);
+  typet get_dict_value_type_from_annotation(const nlohmann::json &annotation);
 
   /**
    * @brief Returns the tuple type (key_type, value_type) for dict.popitem().
@@ -386,6 +433,7 @@ public:
   /// into the empty dict, else str.
   typet key_type_or_default(const typet &key_type, const exprt &dict_expr);
   typet resolve_stored_key_type(const exprt &dict_expr);
+  typet recorded_number_key_type(const exprt &dict_expr) const;
 
   /**
    * @brief Handles dict.popitem() method calls.
@@ -410,13 +458,38 @@ public:
    */
   typet resolve_expected_type_for_dict_subscript(const exprt &dict_expr);
 
+  typet nested_literal_value_type(const nlohmann::json &subscript);
+
+  typet operand_value_type(const nlohmann::json &operand);
+  typet boolop_value_type(const nlohmann::json &value);
+  /// The dicts operand_value_type() is looking at.
+  std::set<std::string> operand_names_;
+
+  /// Set @p type to what @p subscript reads from @p dict_expr,
+  /// if that is a dict no name holds, as in `{1: x}[1]` or `(d | e)[k]`: the
+  /// one type of the values built at its key, or else the tagged object, which
+  /// carries its own type. Return whether it was set.
+  bool type_unnamed_dict_read(
+    const exprt &dict_expr,
+    const nlohmann::json &subscript,
+    typet &type);
+
   /**
    * @brief Read a struct value of type @p type from a dict item's value
    * pointer @p obj_value. A class instance is stored by reference, as a list
-   * stores it (#7685); any other struct is stored by value.
+   * stores it (#7685); any other struct is stored by value. With
+   * @p as_reference, an instance is read as that reference, as a list read
+   * gives it, so a name bound to it shares the instance.
    * @return The value, or nil when @p type is not a struct
    */
-  exprt read_struct_value(const exprt &obj_value, const typet &type);
+  exprt read_struct_value(
+    const exprt &obj_value,
+    const typet &type,
+    bool as_reference = false);
+
+  /// The number the PyObject @p obj holds, as a float. A `dict[K, float]` may
+  /// hold an int or a bool, which keeps its own type_id and bytes.
+  exprt read_as_float(const exprt &obj) const;
 
   /// The value type a dict literal not bound to an annotated name takes, such
   /// as one passed straight to an annotated parameter (#8016).
@@ -435,7 +508,8 @@ public:
   bool reads_value_as_tagged(
     const exprt &dict_expr,
     const nlohmann::json &slice_node,
-    const element_type_registry::entries &entries);
+    const element_type_registry::entries &entries,
+    const typet &read_type);
 
   char annotated_value_kind(const exprt &dict_expr);
 
@@ -487,6 +561,10 @@ public:
     const nlohmann::json &ast_node,
     const nlohmann::json &target,
     const symbol_id &sid);
+
+  /// An argument of a dict method, evaluated here and once: the default may
+  /// go unused, and Python still evaluates it (#13732).
+  exprt get_method_argument(const nlohmann::json &node);
 
   /**
    * @brief Handles dict.get() method calls
@@ -564,6 +642,13 @@ public:
     auto it = m.find(dict_sym_id);
     return it != m.end() ? it->second : empty;
   }
+
+  /// Records the key type that the annotation `dict[K, V]` of a parameter
+  /// states. The dict itself is built by the caller, so nothing else tells how
+  /// to read a key taken from `list(d)` or `sorted(d)`.
+  void seed_param_key_type(
+    const std::string &param_id,
+    const nlohmann::json &annotation);
 
   /**
    * @brief Handles dict.update() method calls.
@@ -650,6 +735,11 @@ public:
    * @return Expression for the resulting dict symbol, or nil_exprt.
    */
   exprt handle_dict_constructor(const nlohmann::json &call_node);
+  exprt build_dict_from_keywords(const nlohmann::json &call_node);
+  exprt build_dict_with_keywords(const nlohmann::json &call_node);
+  void apply_keyword_arguments(
+    const exprt &dict_expr,
+    const nlohmann::json &call_node);
 
   /**
    * @brief Compares two dictionaries for equality or inequality
@@ -729,6 +819,7 @@ private:
    * @return The expression representing the key.
    */
   exprt get_key_expr(const nlohmann::json &slice_node);
+  exprt intern_tuple_key(const exprt &key, const locationt &location);
 
   /**
    * @brief Generate a unique type hash for nested dictionary types
@@ -740,20 +831,16 @@ private:
    */
   static size_t generate_nested_dict_type_hash(const typet &dict_type);
 
-  /**
-   * @brief Safely cast void* through pointer_type to dict pointer type
-   * Performs the multi-step casting required to convert stored pointer
-   * values back to typed dict pointers.
-   * @param node AST node for context
-   * @param obj_value The void* value from storage
-   * @param target_ptr_type The target pointer type
-   * @param location Source location
-   * @return Expression of target_ptr_type
-   */
-  exprt safe_cast_to_dict_pointer(
-    const nlohmann::json &node,
-    const exprt &obj_value,
-    const typet &target_ptr_type,
+  /// Emit the pushes of one dict literal pair onto its keys and values lists
+  /// and record their types.
+  void push_literal_pair(
+    const nlohmann::json &element,
+    const symbolt &keys_list,
+    const symbolt &values_list,
+    exprt key_expr,
+    const exprt &value_expr,
+    const std::string &key_id,
+    bool all_values_float,
     const locationt &location);
 
   /**

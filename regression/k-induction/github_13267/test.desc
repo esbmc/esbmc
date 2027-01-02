@@ -1,0 +1,5 @@
+CORE
+main.c
+--forward-condition --unwind 40 --no-bounds-check --no-pointer-check --witness-output-yaml w.yml
+^Generated 1 VCC\(s\), 1 remaining after simplification \(322 assignments\)$
+^The forward condition is unable to prove the property$

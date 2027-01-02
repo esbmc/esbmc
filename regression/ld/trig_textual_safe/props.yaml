@@ -1,0 +1,11 @@
+properties:
+  # R_TRIG fires exactly when a rising contact on the same variable does, and
+  # F_TRIG never fires while its CLK is true (#7483).
+  - id: P1
+    kind: invariant
+    expression: "(Rise && Edge) || (!Rise && !Edge)"
+    description: "The R_TRIG fires exactly when the rising contact does"
+  - id: P2
+    kind: invariant
+    expression: "!(Fall && Btn)"
+    description: "The F_TRIG never fires while Btn is true"

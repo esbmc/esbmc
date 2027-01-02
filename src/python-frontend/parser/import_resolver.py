@@ -7,6 +7,7 @@ import importlib
 import importlib.util
 import os
 import sys
+import sysconfig
 from collections import Counter
 from dataclasses import dataclass
 from types import ModuleType, new_class
@@ -55,6 +56,7 @@ _reported_cycles: set[tuple[str, ...]] = set()
 _reported_resolution_failures: set[tuple[str, str, str]] = set()
 _reported_unmodelled: set[str] = set()
 _unmodelled_modules: dict[str, ModuleType] = {}
+_raising_modules: set[str] = set()
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,7 @@ def reset_state() -> None:
     _reported_resolution_failures.clear()
     _reported_unmodelled.clear()
     _unmodelled_modules.clear()
+    _raising_modules.clear()
     imported_signature_sources.clear()
     default_helper_exports.clear()
 
@@ -162,9 +165,14 @@ def _is_imported_model(module_name: str) -> bool:
         "threading",
         "queue",
         "torch",
+        "sklearn",
         "unittest",
         "sys",
         "subprocess",
+        "array",
+        "esbmc_bytearray",
+        "esbmc_bytes",
+        "operator",
     }
     return module_name in models
 
@@ -186,7 +194,19 @@ def _base_module_name(module_name: str) -> str:
     return module_name.split(".")[0]
 
 
+def _interpreter_stdlib_dirs() -> tuple[str, ...]:
+    """The stdlib directories of the interpreter running the parser, which is
+    the one ESBMC verifies against, wherever it is installed (#11174)."""
+    paths = sysconfig.get_paths()
+    return tuple(
+        os.path.join(os.path.abspath(paths[key]), "") for key in ("stdlib", "platstdlib")
+        if paths.get(key))
+
+
 def _is_standard_library_file(filename: str) -> bool:
+    if filename.startswith(_interpreter_stdlib_dirs()):
+        return True
+
     stdlib_paths = [
         '/usr/lib/python',
         '/usr/local/lib/python',
@@ -296,7 +316,23 @@ def import_module_by_name(
         # the same way. The module parsed; it failed executing, so the reason
         # must not claim otherwise.
         _resolver_warning(f"{module_name} module-import-failed: {exc}")
+        return _raising_module_file(module_name)
+
+
+def _raising_module_file(module_name: str) -> str | None:
+    """The source of a module whose body raised on import, located without running it.
+
+    What the body raises is the program's behaviour, so the body must still
+    be converted (#10223).
+    """
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except Exception:  # pylint: disable=broad-except
         return None
+    if spec is None:
+        return None
+    _raising_modules.add(module_name)
+    return spec.origin
 
 
 def _collect_import_targets(
@@ -320,8 +356,24 @@ def _collect_import_targets(
     return module_names, imported_elements
 
 
-def process_imports(node: ast.Import | ast.ImportFrom, output_dir: str) -> None:
-    """Collect import targets and attach best-effort resolution metadata."""
+def _refuse_sklearn_module_import(node: ast.Import | ast.ImportFrom, module_name: str) -> None:
+    """The scikit-learn model binds estimators imported by name from their
+    module, not the modules themselves."""
+    if _base_module_name(module_name) == "sklearn" and (isinstance(node, ast.Import)
+                                                        or module_name == "sklearn"):
+        _resolver_error("scikit-learn is supported only as \"from sklearn.<module> import "
+                        "<estimator>\", e.g. \"from sklearn.linear_model import "
+                        "LinearRegression\"")
+        sys.exit(3)
+
+
+def process_imports(node: ast.Import | ast.ImportFrom,
+                    output_dir: str,
+                    module_level: bool = False) -> None:
+    """Collect import targets and attach best-effort resolution metadata.
+
+    `module_level` says `node` is a statement of its module's body.
+    """
     module_names, imported_elements = _collect_import_targets(node)
     if not module_names:
         return
@@ -332,6 +384,7 @@ def process_imports(node: ast.Import | ast.ImportFrom, output_dir: str) -> None:
     converter_target = module_names[0]
 
     for module_name in module_names:
+        _refuse_sklearn_module_import(node, module_name)
         if module_name not in module_imports:
             module_imports[module_name] = {'import_all': False, 'specific_names': set()}
 
@@ -342,6 +395,11 @@ def process_imports(node: ast.Import | ast.ImportFrom, output_dir: str) -> None:
                 module_imports[module_name]['specific_names'].add(elem.name)
 
         module = import_module_by_name(module_name, output_dir)
+        # The converter runs a module's body in place of a module-level import
+        # only, and a `from` import of named elements emits only those, so
+        # anywhere else its exception would be lost.
+        if module_name in _raising_modules and not (module_level and imported_elements is None):
+            module = None
         if module is None:
             _warn_resolution_failure(module_name, node, "module-not-found")
             _mark_import_resolution(node, ok=False, reason="module-not-found")
@@ -533,7 +591,7 @@ def _reexport_origin(module_name: str, name: str) -> tuple[str, str] | None:
         filename = _module_filename(module)
         if filename is None:
             return None
-        with open(filename, "r", encoding="utf-8") as f:
+        with open(filename, "rb") as f:
             body = ast.parse(f.read()).body
         node, alias = next((stmt, a) for stmt in reversed(body) if isinstance(stmt, ast.ImportFrom)
                            for a in stmt.names if (a.asname or a.name) == name)
@@ -728,7 +786,8 @@ def ensure_default_helper_imports(tree: ast.AST) -> None:
 
 def process_collected_imports(output_dir: str,
                               callbacks: ResolverCallbacks,
-                              entry_tree: ast.Module | None = None) -> None:
+                              entry_tree: ast.Module | None = None,
+                              entry_preprocessor: object = None) -> None:
     """Emit collected imports after transitive discovery converges.
 
     Callback parameters wire parser-owned routines (parse, rewrite propagation,
@@ -761,11 +820,14 @@ def process_collected_imports(output_dir: str,
                     callbacks.rewrite_relative_import(subnode, module_name)
                     for imported_name in _extract_module_names(subnode):
                         import_graph[module_name].add(imported_name)
-                    process_imports(subnode, output_dir)
+                    process_imports(subnode, output_dir, subnode in tree.body)
             _warn_if_cycle(import_graph, module_name)
 
     callbacks.propagate_range_aliases(parsed_trees)
 
+    if entry_tree is not None and entry_preprocessor is not None:
+        _rename_builtin_defs(parsed_trees, entry_tree, entry_preprocessor)
+        _hold_rebound_values(parsed_trees, entry_tree, entry_preprocessor)
     _finalize_parsed_trees(parsed_trees, entry_tree)
 
     # Each module was preprocessed in isolation, so it only knows its own call
@@ -906,7 +968,107 @@ def _adopt_type_specializations(entry_tree: ast.Module, parsed_trees: ParsedTree
                 ]
 
 
+def _follow_builtin_renames(pending: list, importers: dict, changed: set) -> None:
+    """Have each importer follow each rename of `pending`, a module, a name it
+    binds and the new name. A module that imports the name renames it in turn."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import follow_renamed_def
+    for module_name, name, renamed in pending:
+        if name in module_imports[module_name]['specific_names']:
+            module_imports[module_name]['specific_names'] ^= {name, renamed}
+        for importer, (tree, preprocessor) in importers.items():
+            if importer != module_name and follow_renamed_def(tree, preprocessor.module_name,
+                                                              module_name, name, renamed):
+                changed.add(importer)
+                if importer:
+                    pending.append((importer, name, renamed))
+
+
+def _bind_builtin_imports(importers: dict, modules: dict, changed: set) -> list:
+    """Import under a name of its own each function that an importer imports
+    from one of `modules` under the name of a builtin. Return the renames that
+    the importers of a module follow."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import bind_builtin_imports
+    pending = []
+    for importer, (tree, preprocessor) in importers.items():
+        suffix = "__esbmc_import_" + importer.replace(".", "_") if importer else "__esbmc_import"
+        for scope, name, renamed in bind_builtin_imports(tree, preprocessor.module_name, modules,
+                                                         suffix):
+            changed.add(importer)
+            if importer and scope is tree:
+                pending.append((importer, name, renamed))
+    return pending
+
+
+def _rename_builtin_defs(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Rename each imported def named like a builtin, with what reads it, and
+    each function imported under the name of a builtin."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.builtin_named_defs import rename_builtin_defs
+    modules = {
+        name: (tree, preprocessor)
+        for name, (tree, _filename, preprocessor) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    pending = [
+        (module_name, name, renamed) for module_name, (tree, pp) in modules.items()
+        for name, renamed in rename_builtin_defs(tree, pp.module_name, "__esbmc_user_" +
+                                                 module_name.replace(".", "_")).items()
+    ]
+    changed = {module_name for module_name, _name, _renamed in pending}
+    # The last importer is the program, which no module imports.
+    importers = {**modules, "": (entry_tree, entry_preprocessor)}
+    _follow_builtin_renames(pending, importers, changed)
+    _follow_builtin_renames(_bind_builtin_imports(importers, modules, changed), importers, changed)
+    for importer in changed:
+        importers[importer][1].rescan_renamed(importers[importer][0])
+
+
+def _hold_rebound_values(parsed_trees: ParsedTreeState, entry_tree: ast.Module,
+                         entry_preprocessor: object) -> None:
+    """Keep each value a `from` import binds apart from a later rebinding in its module."""
+    # pylint: disable-next=import-outside-toplevel
+    from preprocessor.rebound_imports import hold_rebound_values
+    modules = {
+        name: tree
+        for name, (tree, _filename, _pp) in parsed_trees.items()
+        if not is_imported_model(_base_module_name(name))
+    }
+    preprocessors = [parsed_trees[name][2] for name in modules] + [entry_preprocessor]
+    trees = [*modules.values(), entry_tree]
+    held = hold_rebound_values(modules, trees)
+    for tree, preprocessor, holds in zip(trees, preprocessors, held):
+        if holds:
+            preprocessor.rescan_renamed(tree)
+
+
+def _unalias_imported_classes(entry_tree: ast.Module, parsed_trees: ParsedTreeState) -> None:
+    """Read `from m import Cls as A` as `from m import Cls`, with each `A` read
+    as `Cls`, when `m` defines the class `Cls` and `A` and `Cls` name nothing
+    else: the converter finds an imported class by its own name only."""
+    bound = Counter(name for node in ast.walk(entry_tree) for name in _bound_names(node))
+    names = [node for node in ast.walk(entry_tree) if isinstance(node, ast.Name)]
+    taken = set(bound) | {node.id for node in names}
+    renamed = {}
+    for stmt in entry_tree.body:
+        if isinstance(stmt, ast.ImportFrom) and stmt.module in parsed_trees:
+            classes = {
+                node.name
+                for node in parsed_trees[stmt.module][0].body if isinstance(node, ast.ClassDef)
+            }
+            for alias in stmt.names:
+                if bound[alias.asname] == 1 and alias.name in classes - taken:
+                    renamed[alias.asname] = alias.name
+                    alias.asname = None
+    for node in names:
+        node.id = renamed.get(node.id, node.id)
+
+
 def _finalize_parsed_trees(parsed_trees: ParsedTreeState, entry_tree: ast.Module | None) -> None:
+    if entry_tree is not None:
+        _unalias_imported_classes(entry_tree, parsed_trees)
     _qualify_imported_nested_classes(parsed_trees, entry_tree)
     if entry_tree is not None:
         _request_vararg_specializations(entry_tree, parsed_trees)
@@ -1043,7 +1205,7 @@ def _emit_submodule_asts(
                 continue
             full_path = os.path.join(root, file)
             try:
-                with open(full_path, "r", encoding="utf-8") as f:
+                with open(full_path, "rb") as f:
                     tree = ast.parse(f.read())
             except (OSError, UnicodeDecodeError, SyntaxError) as exc:
                 _resolver_warning(

@@ -1,0 +1,4 @@
+regression/esbmc/int_to_ptr_older_address_read
+regression/esbmc/int_to_ptr_older_address_read_fail
+regression/esbmc/int_to_ptr_names_no_object
+regression/esbmc/int_to_ptr_names_no_object_fail

@@ -3,6 +3,19 @@ import ast
 
 class HelperFunctionsMixin:
 
+    def _create_range_getitem_helper(self):
+        """`ESBMC_range_getitem_(start, stop, step, i)`: `range(start, stop,
+        step)[i]`, computed rather than read from a range's elements, which a
+        range with a bound that is not a constant does not store (#9421)."""
+        return ast.parse(
+            "def ESBMC_range_getitem_(start: int, stop: int, step: int, i: int) -> int:\n"
+            "    n: int = len(range(start, stop, step))\n"
+            "    if i < 0:\n"
+            "        i = i + n\n"
+            "    if i < 0 or i >= n:\n"
+            "        raise IndexError('range object index out of range')\n"
+            "    return start + i * step\n").body[0]
+
     def _create_helper_functions(self):
         """Create the ESBMC helper function definitions."""
         range_next_func = ast.FunctionDef(

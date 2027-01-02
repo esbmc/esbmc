@@ -1,0 +1,6 @@
+CORE
+main.c
+--z3 --ts-pdr --ts-fallback bidirectional --max-k-step 3
+^Not a transition system; falling back to bidirectional k-induction$
+\A(?![\s\S]*VERIFICATION SUCCESSFUL)[\s\S]*\Z
+^VERIFICATION UNKNOWN$

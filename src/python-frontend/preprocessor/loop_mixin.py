@@ -12,6 +12,8 @@ import copy
 import sys
 from typing import Dict, Optional, Set
 
+from preprocessor.binding_sites import mentions
+
 __all__ = ["LoopMixin"]
 
 
@@ -217,21 +219,186 @@ class LoopMixin:
         their `while ... orelse=[]` shape uniformly without each having to
         remember to preserve the original `orelse`.
         """
+        node.body = self._take_targets(node, self._has_attribute_or_item) + node.body
+        self._inline_generator_iterable(node)
+        node.iter = self._with_dict_item_pairs(node.iter) or node.iter
+        prefix = self._lower_nested_comprehensions(node)
+        result = self._visit_for(node)
+        if not prefix:
+            return result
+        return prefix + (result if isinstance(result, list) else [result])
+
+    @staticmethod
+    def _has_attribute_or_item(target):
+        if isinstance(target, (ast.Tuple, ast.List)):
+            return any(LoopMixin._has_attribute_or_item(elt) for elt in target.elts)
+        return isinstance(target, (ast.Attribute, ast.Subscript))
+
+    def _take_targets(self, node, is_taken, whole=False):
+        """Replace the targets of a loop for which @p is_taken holds by names, and
+        return the assignments that start its body: `o.x = t` for `for o.x in s`,
+        which becomes `for t in s`. With @p whole, take a tuple as one target."""
+        one = whole or not isinstance(node.target, (ast.Tuple, ast.List))
+        targets = [node.target] if one else node.target.elts
+        assigns = []
+        for i, target in enumerate(targets):
+            if is_taken(target):
+                name = f"ESBMC_target_{self._next_unpack_tmp_id()}"
+                targets[i] = self.create_name_node(name, ast.Store(), target)
+                value = self.create_name_node(name, ast.Load(), target)
+                assigns.append(ast.copy_location(ast.Assign(targets=[target], value=value), node))
+        if one:
+            node.target = targets[0]
+        return assigns
+
+    def _leave_only_names(self, node, arity=None):
+        """Take the targets that a loop which binds a name, or a tuple of names, of
+        @p arity if given, would skip. Its body is visited already."""
+        targets = getattr(node.target, "elts", [])
+        whole = bool(targets) and arity not in (None, len(targets))
+        whole = whole or any(isinstance(target, ast.Starred) for target in targets)
+        body = []
+        for assign in self._take_targets(node, lambda target: not isinstance(target, ast.Name),
+                                         whole):
+            visited = self.visit(assign)
+            body.extend(visited if isinstance(visited, list) else [visited])
+        node.body = body + node.body
+
+    def _inline_generator_iterable(self, node):
+        """Rewrite `for x in (E for v in I if C)` to `for v in I: if C: x = E`,
+        with v renamed. A generator evaluates one item per iteration, so C and
+        E run as often there, and in the same order (#13718)."""
+        while isinstance(node.iter, ast.GeneratorExp) and len(node.iter.generators) == 1:
+            element, clause = node.iter.elt, node.iter.generators[0]
+            for old in sorted(self._bound_target_names(clause.target)):
+                new = f"ESBMC_gen_{self.listcomp_counter}_{old}"
+                self.listcomp_counter += 1
+                for scope in [clause.target, element] + clause.ifs:
+                    self._rename_free_name(scope, old, new)
+            node.body.insert(0, ast.Assign(targets=[node.target], value=element))
+            for condition in reversed(clause.ifs):
+                node.body = [ast.If(test=condition, body=node.body, orelse=[])]
+            node.target, node.iter = clause.target, clause.iter
+            node.esbmc_unread_target = False
+            ast.fix_missing_locations(node)
+
+    def _lower_nested_comprehensions(self, node):
+        """Lower a list comprehension nested in the loop's iterable, such as an
+        argument of zip(), into statements that run once before the loop, as
+        the iterable does (#13414). A set, dict or generator comprehension
+        iterable is left to the loop's own lowering."""
+        if isinstance(node.iter, (ast.SetComp, ast.DictComp, ast.GeneratorExp)) or not any(
+                isinstance(n, ast.ListComp) for n in ast.walk(node.iter)):
+            return []
+        prefix, node.iter, _ = self._lower_listcomp_in_expr(node.iter)
+        return prefix
+
+    def _visit_for(self, node):
+        """Lower a for loop once comprehensions nested in its iterable are."""
+        node.iter = self._enum_members(node.iter)
         self._update_assignment_call_origins([node.target], None)
-        self._forget_literals_changed_in_loop(node)
-        node.iter = self._unwrap_nditer_iter(node.iter)
+        # A statement late in the body runs before the early ones on the next
+        # iteration, so a literal it changes is not known anywhere in it (#8506).
+        self._forget_literals_changed_in(node)
+        node.iter = self._unwrap_list_of_str(self._unwrap_nditer_iter(node.iter))
         lowered = self._lower_iterator_protocol_for(node)
         if lowered is not None:
             return lowered
         if self._nditer_source(node.iter) is not None:
             for_else_pre, for_else_post = self._lower_for_else(node)
             return for_else_pre + self._lower_nditer_for(node) + for_else_post
+        if self._is_sorted_over_str(node.iter):
+            # The comprehension sorted(s) is rewritten to is not a loop
+            # iterable the converter supports; bound to a name first, it is.
+            name = f"__esbmc_sorted_iter_{node.lineno}_{node.col_offset}"
+            bound = ast.Assign(targets=[self._load_name(name, ast.Store())], value=node.iter)
+            ast.copy_location(bound, node)
+            node.iter = self._load_name(name)
+            ast.fix_missing_locations(node)
+            visited = self.visit(bound)
+            looped = self.visit_For(node)
+            return ([visited] if not isinstance(visited, list) else
+                    visited) + (looped if isinstance(looped, list) else [looped])
         node.iter = self._inline_stored_range(node.iter)
         for_else_pre, for_else_post = self._lower_for_else(node)
         result = self._visit_for_inner(node)
         if not isinstance(result, list):
             result = [result]
         return for_else_pre + result + for_else_post
+
+    def _enum_members(self, iterable):
+        """The members of the Enum class that `iterable` names, as a tuple, so a
+        loop, len(), list() or tuple() reads each member (#13044, #13737); the
+        class reads as its name, a str of one character.
+
+        A member bound to the same constant as an earlier one is an alias of
+        it, and CPython leaves it out of the iteration. So is one bound to the
+        same name, as `A = B = f()` binds both through one temporary.
+        """
+        cls = self._module_enum_class(iterable)
+        if cls is None:
+            return iterable
+        members, seen, names = [], [], set()
+        for name, value in self._enum_member_bindings(cls):
+            if isinstance(value, ast.Constant):
+                if value.value in seen:
+                    continue
+                seen.append(value.value)
+            elif isinstance(value, ast.Name):
+                if value.id in names:
+                    continue
+                names.add(value.id)
+            members.append(
+                ast.Attribute(value=ast.Name(id=cls.name, ctx=ast.Load()),
+                              attr=name,
+                              ctx=ast.Load()))
+        return ast.copy_location(ast.Tuple(elts=members, ctx=ast.Load()), iterable)
+
+    def _module_enum_class(self, iterable):
+        """The class `iterable` names when the module defines it, binds the
+        name only there and in no def being visited, and it derives from the
+        Enum of a `from enum import Enum`, as the converter's enums do."""
+        if not isinstance(iterable, ast.Name):
+            return None
+        module, counts = self.scope_binding_counts.get(None, (None, {}))
+        if module is None or counts.get(iterable.id) != 1 or any(
+                self.scope_binding_counts.get(id(scope), (None, {}))[1].get(iterable.id)
+                for scope in self._vararg_scope_stack):
+            return None
+        enum_names = self._enum_import_names(module)
+        return next((stmt for stmt in module.body
+                     if isinstance(stmt, ast.ClassDef) and stmt.name == iterable.id and any(
+                         isinstance(base, ast.Name) and base.id in enum_names
+                         for base in stmt.bases)), None)
+
+    @staticmethod
+    def _enum_import_names(module):
+        """The names that `module` binds Enum to by a `from enum import Enum`."""
+        return {
+            alias.asname or alias.name
+            for stmt in module.body if isinstance(stmt, ast.ImportFrom) and stmt.module == "enum"
+            for alias in stmt.names if alias.name == "Enum"
+        }
+
+    @staticmethod
+    def _enum_member_bindings(cls):
+        """The name and value of each member `cls` binds: a name assigned on
+        its own, unless it is a _sunder_, __dunder__ or private name, or the
+        temporary a chained assignment binds (#13052)."""
+        for stmt in cls.body:
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+                target, value = stmt.targets[0], stmt.value
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                target, value = stmt.target, stmt.value
+            else:
+                continue
+            name = getattr(target, "id", "")
+            # A private name is mangled by now, as `_Color__x` (#13729).
+            private = (name.startswith(("__", f"_{cls.name.lstrip('_')}__"))
+                       or (name.startswith("_") and name.endswith("_"))
+                       or name.startswith("ESBMC_chain_"))
+            if isinstance(target, ast.Name) and not private:
+                yield name, value
 
     def _inline_stored_range(self, iterable):
         """The `range(...)` call that `iterable` names when it is a name bound
@@ -241,40 +408,49 @@ class LoopMixin:
         A range kept in a variable is otherwise a list that has a size but no
         items when a bound is not a constant.
         """
-        origin = self._assignment_call_origins.get(iterable.id) if isinstance(iterable,
-                                                                              ast.Name) else None
-        if not (isinstance(origin, ast.Call) and isinstance(origin.func, ast.Name)
-                and origin.func.id == "range" and not origin.keywords):
+        if not isinstance(iterable, ast.Name):
             return iterable
         scope = id(self._vararg_scope_stack[-1]) if self._vararg_scope_stack else None
         _, counts = self.scope_binding_counts.get(scope, (None, {}))
-        fixed = all(
-            isinstance(arg, ast.Constant) or (isinstance(arg, ast.Name) and counts.get(arg.id) == 1)
-            for arg in origin.args)
-        return copy.deepcopy(origin) if counts.get(iterable.id) == 1 and fixed else iterable
+        local = counts.get(iterable.id) == 1
+        origin = (self._assignment_call_origins.get(iterable.id)
+                  if local else self._module_value_before_def(iterable.id))
+        if not (isinstance(origin, ast.Call) and isinstance(origin.func, ast.Name)
+                and origin.func.id == "range" and not origin.keywords):
+            return iterable
 
-    def _forget_literals_changed_in_loop(self, loop):
-        """Drop the tracked literals that @p loop rebinds or mutates anywhere.
+        def fixed(arg):
+            if isinstance(arg, ast.Constant):
+                return True
+            if not isinstance(arg, ast.Name):
+                return False
+            if local:
+                return counts.get(arg.id) == 1
+            return self._module_value_before_def(arg.id) is not None
 
-        A statement late in the body runs before the early ones on the next
-        iteration, so a literal it changes is not known anywhere in the loop
-        (#8506).
-        """
-        for n in ast.walk(loop):
-            if isinstance(n, ast.Call):
-                self._invalidate_list_literals_for_call(n)
-                continue
-            if isinstance(n, (ast.Assign, ast.AnnAssign)) and isinstance(n.value, ast.Name):
-                base = n.value
-            elif isinstance(n, (ast.Name, ast.Subscript)) and not isinstance(n.ctx, ast.Load):
-                base = n
-                while isinstance(base, ast.Subscript):
-                    base = base.value
-            else:
-                continue
-            if isinstance(base, ast.Name):
-                self.list_literal_values.pop(base.id, None)
-                self.dict_literal_values.pop(base.id, None)
+        return copy.deepcopy(origin) if all(map(fixed, origin.args)) else iterable
+
+    def _module_value_before_def(self, name):
+        """The value of `name` in every def being visited, when the module binds
+        it once, in a statement of its own before the outermost def, and
+        neither these defs nor a `global` rebind it (#11145)."""
+        module, counts = self.scope_binding_counts.get(None, (None, {}))
+        if module is None or not self._vararg_scope_stack or counts.get(name) != 1:
+            return None
+        if any(
+                self.scope_binding_counts.get(id(scope), (None, {}))[1].get(name)
+                for scope in self._vararg_scope_stack):
+            return None
+        if any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(module)):
+            return None
+        outer_line = self._vararg_scope_stack[0].lineno
+        for stmt in module.body:
+            if getattr(stmt, "lineno", outer_line) >= outer_line:
+                break
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name) and stmt.targets[0].id == name):
+                return stmt.value
+        return None
 
     def _lower_iterator_protocol_for(self, node):
         """Lower `for x in Obj(...)` over a class with `__iter__`.
@@ -583,8 +759,9 @@ class LoopMixin:
         if self._is_filter_call(node.iter):
             self.is_range_loop = False
             return self._transform_filter_for(node)
+        # The body's own binding of the name would be tracked as its literal by now.
         list_literal = self.list_literal_values.get(node.iter.id) if isinstance(
-            node.iter, ast.Name) else None
+            node.iter, ast.Name) and not self._loop_rebinds(node, node.iter.id) else None
         if (list_literal is not None
                 and self._can_safely_unroll_list_literal_for(node, list_literal)):
             # For direct iteration over a known list literal variable, unroll the loop
@@ -605,7 +782,7 @@ class LoopMixin:
         # stay a literal for the converter, so element sub-expressions are not
         # snapshotted -- a tuple element naming a body-mutated variable would read
         # the mutated value (evaluate-once divergence). Constant tuples are exact.
-        if (isinstance(node.iter, ast.List) and isinstance(node.target, (ast.Tuple, ast.List))
+        if (isinstance(node.iter, ast.List) and self._unrolls_inline_list_literal(node)
                 and self._can_safely_unroll_list_literal_for(node, node.iter)):
             self.is_range_loop = False
             return self._unroll_list_literal_for(node, node.iter)
@@ -643,6 +820,16 @@ class LoopMixin:
         self.is_range_loop = False
         return self._transform_iterable_for(node)
 
+    @staticmethod
+    def _unrolls_inline_list_literal(node):
+        """Whether a `for` over a list literal is unrolled as a name-bound one is:
+        an unpacking target needs each element's shape, and so does a name bound
+        to tuples of more than one size, whose len() no one tuple type gives."""
+        if isinstance(node.target, (ast.Tuple, ast.List)):
+            return True
+        elts = node.iter.elts
+        return all(isinstance(e, ast.Tuple) for e in elts) and len({len(e.elts) for e in elts}) > 1
+
     def _can_safely_unroll_list_literal_for(self, node, list_literal):
         """Decide whether a `for` over a tracked list literal is safe to unroll.
 
@@ -673,10 +860,62 @@ class LoopMixin:
             return False
         return True
 
+    # An element with one of these is an object of its own each time it is evaluated.
+    _EVALUATED_ONCE = (ast.Call, ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp,
+                       ast.SetComp)
+
     @staticmethod
     def _is_constant_element(elt):
         return isinstance(elt, ast.Constant) or (isinstance(elt, ast.UnaryOp) and isinstance(
             elt.op, (ast.UAdd, ast.USub)) and isinstance(elt.operand, ast.Constant))
+
+    _SCALAR_LITERAL_TYPES = ("int", "float", "bool", "str")
+
+    def _scalar_constant_type(self, elt):
+        """The type name of @p elt when it is an int, float, bool or str
+        constant, else None."""
+        if not self._is_constant_element(elt):
+            return None
+        value = elt.value if isinstance(elt, ast.Constant) else elt.operand.value
+        name = type(value).__name__
+        return name if name in self._SCALAR_LITERAL_TYPES else None
+
+    def _literal_member_annotation(self, member):
+        """The annotation of @p member of a tuple literal: a scalar constant, a
+        list of constants of one scalar type, or such a tuple; else None."""
+        if isinstance(member, ast.Tuple):
+            return self._tuple_literal_annotation(member)
+        if isinstance(member, ast.List):
+            names = {self._scalar_constant_type(e) for e in member.elts}
+            if len(names) != 1 or None in names:
+                return None
+            return ast.Subscript(value=ast.Name(id="list", ctx=ast.Load()),
+                                 slice=ast.Name(id=names.pop(), ctx=ast.Load()),
+                                 ctx=ast.Load())
+        name = self._scalar_constant_type(member)
+        return ast.Name(id=name, ctx=ast.Load()) if name else None
+
+    def _tuple_literal_annotation(self, elt):
+        """``tuple[A, B, ...]`` for a tuple literal every member of which
+        _literal_member_annotation types, else None. A list in the tuple then
+        keeps its element type through the unpacking of a loop variable bound
+        to it (#10234)."""
+        if not isinstance(elt, ast.Tuple) or not elt.elts:
+            return None
+        members = [self._literal_member_annotation(m) for m in elt.elts]
+        if None in members:
+            return None
+        return ast.Subscript(value=ast.Name(id="tuple", ctx=ast.Load()),
+                             slice=ast.Tuple(elts=members, ctx=ast.Load()),
+                             ctx=ast.Load())
+
+    @staticmethod
+    def _bind(name, value, annotation):
+        """`name: annotation = value`, or `name = value` without an annotation."""
+        target = ast.Name(id=name, ctx=ast.Store())
+        if annotation is None:
+            return ast.Assign(targets=[target], value=value)
+        return ast.AnnAssign(target=target, annotation=annotation, value=value, simple=1)
 
     def _unroll_list_literal_for(self, node, list_literal):
         """Unroll `for` over a tracked list literal variable into straight-line code.
@@ -707,30 +946,24 @@ class LoopMixin:
             for idx, elt in enumerate(list_literal.elts):
                 temp_name = f"__esbmc_unrolled_item_{counter}_{idx}"
                 temp_names.append(temp_name)
-                if not any(isinstance(n, ast.Call) for n in ast.walk(elt)):
-                    snap_assign = ast.Assign(
-                        targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                        value=copy.deepcopy(elt),
-                    )
+                if not any(isinstance(n, self._EVALUATED_ONCE) for n in ast.walk(elt)):
+                    snap_assign = self._bind(temp_name, copy.deepcopy(elt),
+                                             self._tuple_literal_annotation(elt))
                 else:
                     # Read the bound list: re-evaluating the element would
-                    # repeat its calls (#8416). Inference types `xs[i]` as it
-                    # would a user-written read, but refuses a literal mixing
+                    # repeat its calls (#8416) and give a new object in place
+                    # of one that may have changed. Inference types `xs[i]` as
+                    # it would a user-written read, but refuses a literal mixing
                     # constants with other elements, so annotate that one Any,
                     # as the generic iteration path does.
-                    snap_assign = ast.Assign(
-                        targets=[ast.Name(id=temp_name, ctx=ast.Store())],
-                        value=ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
-                                            slice=ast.Constant(value=idx),
-                                            ctx=ast.Load()),
-                    )
-                    if any(map(self._is_constant_element, list_literal.elts)):
-                        snap_assign = ast.AnnAssign(
-                            target=snap_assign.targets[0],
-                            annotation=ast.Name(id="Any", ctx=ast.Load()),
-                            value=snap_assign.value,
-                            simple=1,
-                        )
+                    mixed = any(map(self._is_constant_element, list_literal.elts))
+                    snap_assign = self._bind(
+                        temp_name,
+                        ast.Subscript(value=ast.Name(id=node.iter.id, ctx=ast.Load()),
+                                      slice=ast.Constant(value=idx),
+                                      ctx=ast.Load()),
+                        ast.Name(id="Any", ctx=ast.Load())
+                        if mixed else self._tuple_literal_annotation(elt))
                 self.ensure_all_locations(snap_assign, node)
                 unrolled.append(snap_assign)
 
@@ -748,18 +981,9 @@ class LoopMixin:
                 # zero type-id, so a later attribute access on a read-back
                 # element dereferences an invalid pointer (#4805).
                 elem_class = self._element_instance_class(elt)
-                if elem_class:
-                    target_assign = ast.AnnAssign(
-                        target=ast.Name(id=node.target.id, ctx=ast.Store()),
-                        annotation=ast.Name(id=elem_class, ctx=ast.Load()),
-                        value=rhs,
-                        simple=1,
-                    )
-                else:
-                    target_assign = ast.Assign(
-                        targets=[ast.Name(id=node.target.id, ctx=ast.Store())],
-                        value=rhs,
-                    )
+                elem_ann = (ast.Name(id=elem_class, ctx=ast.Load())
+                            if elem_class else self._tuple_literal_annotation(elt))
+                target_assign = self._bind(node.target.id, rhs, elem_ann)
             else:
                 # Tuple/list unpacking: keep the RHS as the original literal so
                 # the converter's tuple-unpacking path can still extract elts.
@@ -805,22 +1029,30 @@ class LoopMixin:
                 factories[stmt.name] = ret.value
         return factories
 
-    def visit_With(self, node):  # pylint: disable=too-many-locals
-        """Desugar 'with EXPR as VAR: BODY' into __enter__/__exit__ calls.
+    def visit_With(self, node):
+        """Desugar 'with EXPR as VAR: BODY' as CPython defines it (#13714).
 
         Transforms each context manager item into:
             __esbmc_mgr_N = EXPR              # annotated if class type is known
             VAR = __esbmc_mgr_N.__enter__()   # omitted when there is no 'as' clause
-            BODY
-            __esbmc_mgr_N.__exit__(0, 0, 0)   # non-exceptional path; zeros for int args
+            try:
+                BODY                          # __exit__ also runs before each
+                                              # return/break/continue leaving it
+            except BaseException:
+                __esbmc_mgr_N.__exit__(0, 0, 0)
+                raise
+            else:
+                __esbmc_mgr_N.__exit__(0, 0, 0)   # zeros for int args
 
-        Multiple items are expanded left-to-right; __exit__ is called in reverse order.
+        When the manager's class may return a true value from __exit__, the
+        handler is `if not __esbmc_mgr_N.__exit__(0, 0, 0): raise`, so that
+        value suppresses the exception. Multiple items nest left-to-right, as
+        `with A: with B:` does, so __exit__ is called in reverse order.
         AsyncWith is handled identically via the class-level alias below.
         """
         self._record_nditer_with_targets(node)
         node = self.generic_visit(node)
-        result = []
-        exit_start = self._with_counter
+        entered = []
 
         for item in node.items:
             mgr_name = f"__esbmc_mgr_{self._with_counter}"
@@ -843,7 +1075,7 @@ class LoopMixin:
                     targets=[ast.Name(id=mgr_name, ctx=ast.Store())],
                     value=ctx_expr,
                 )
-            result.append(self.ensure_all_locations(mgr_assign, node))
+            result = [self.ensure_all_locations(mgr_assign, node)]
 
             enter_call = ast.Call(
                 func=ast.Attribute(
@@ -860,74 +1092,104 @@ class LoopMixin:
                         ast.Assign(targets=[item.optional_vars], value=enter_call), node))
             else:
                 result.append(self.ensure_all_locations(ast.Expr(value=enter_call), node))
+            entered.append((mgr_name, class_name, result))
 
-        # Build __exit__ calls in reverse order.  The helper is factored out so
-        # the same call shape can be re-instantiated for both the success path
-        # (statement) and the exception handler (operand of `not`); AST nodes
-        # must not be shared across locations because each carries its own
-        # location/parent metadata.
-        def make_exit_call(i):
-            mgr_name = f"__esbmc_mgr_{exit_start + i}"
-            return ast.Call(
-                func=ast.Attribute(
-                    value=ast.Name(id=mgr_name, ctx=ast.Load()),
-                    attr="__exit__",
-                    ctx=ast.Load(),
-                ),
-                args=[ast.Constant(value=0)] * 3,
-                keywords=[],
-            )
-
-        exit_calls = [
-            self.ensure_all_locations(ast.Expr(value=make_exit_call(i)), node)
-            for i in range(len(node.items) - 1, -1, -1)
-        ]
-
-        # When every manager's class defines (or inherits) __exit__, lower to
-        # CPython's dynamic-suppression form:
-        #   try:
-        #       BODY
-        #       <success-path exit calls>
-        #   except BaseException:
-        #       if not mgr.__exit__(0, 0, 0): raise
-        #       ...                          # one guard per manager, reverse order
-        # __exit__'s return value is consulted at runtime: truthy suppresses,
-        # falsy re-raises via bare `raise`.  Managers without a tracked class
-        # (e.g. `open(...)`) fall back to today's unwrapped lowering.
-        wrap = (hasattr(self, "_classes_with_exit") and len(node.items) > 0 and all(
-            self._with_manager_class(item.context_expr) in self._classes_with_exit
-            for item in node.items))
-
-        if wrap:
-            handler_body = [
-                ast.If(
-                    test=ast.UnaryOp(op=ast.Not(), operand=make_exit_call(i)),
-                    body=[ast.Raise(exc=None, cause=None)],
-                    orelse=[],
-                ) for i in range(len(node.items) - 1, -1, -1)
-            ]
-            try_node = ast.Try(
-                body=list(node.body) + exit_calls,
-                handlers=[
-                    ast.ExceptHandler(
-                        type=ast.Name(id="BaseException", ctx=ast.Load()),
-                        name=None,
-                        body=handler_body,
-                    )
-                ],
-                orelse=[],
-                finalbody=[],
-            )
-            self.ensure_all_locations(try_node, node)
-            ast.fix_missing_locations(try_node)
-            result.append(try_node)
-        else:
-            result.extend(node.body)
-            result.extend(exit_calls)
-
-        return result
+        body = node.body
+        for mgr_name, class_name, result in reversed(entered):
+            body = result + [self._with_try(body, mgr_name, class_name, node)]
+        return body
 
     visit_AsyncWith = visit_With  # noqa: N815
+
+    def _with_exit_stmt(self, mgr_name, node):
+        """A fresh `mgr.__exit__(0, 0, 0)` statement. AST nodes must not be
+        shared across locations because each carries its own location/parent
+        metadata."""
+        call = ast.Call(
+            func=ast.Attribute(
+                value=ast.Name(id=mgr_name, ctx=ast.Load()),
+                attr="__exit__",
+                ctx=ast.Load(),
+            ),
+            args=[ast.Constant(value=0) for _ in range(3)],
+            keywords=[],
+        )
+        return self.ensure_all_locations(ast.Expr(value=call), node)
+
+    def _with_try(self, body, mgr_name, class_name, node):
+        """Wrap a with body so __exit__ runs on every way out of it. The
+        normal exit sits in `else`, so an exception from that __exit__ call is
+        not handled by a second one."""
+        exit_stmt = self._with_exit_stmt(mgr_name, node)
+        reraise = ast.Raise(exc=None, cause=None)
+        # __exit__'s return value is consulted at runtime (truthy suppresses)
+        # only when it may be true: `not` on a None-returning call would not
+        # convert.
+        if class_name in getattr(self, "_classes_with_exit", ()):
+            handler_body = [
+                ast.If(test=ast.UnaryOp(op=ast.Not(), operand=exit_stmt.value),
+                       body=[reraise],
+                       orelse=[])
+            ]
+        else:
+            handler_body = [exit_stmt, reraise]
+        try_node = ast.Try(
+            body=self._exit_before_escapes(body, mgr_name, node, False),
+            handlers=[
+                ast.ExceptHandler(
+                    type=ast.Name(id="BaseException", ctx=ast.Load()),
+                    name=None,
+                    body=handler_body,
+                )
+            ],
+            orelse=[self._with_exit_stmt(mgr_name, node)],
+            finalbody=[],
+        )
+        self.ensure_all_locations(try_node, node)
+        ast.fix_missing_locations(try_node)
+        return try_node
+
+    def _exit_before_escapes(self, body, mgr_name, node, in_loop):
+        """`body` with __exit__ called before each return, and each break or
+        continue outside a nested loop, that leaves the with."""
+        out = []
+        for stmt in body:
+            if isinstance(stmt, ast.Return) or (not in_loop
+                                                and isinstance(stmt, (ast.Break, ast.Continue))):
+                out.extend(self._spill_return_value(stmt))
+                out.append(self._with_exit_stmt(mgr_name, node))
+            elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                self._exit_before_nested_escapes(stmt, mgr_name, node, in_loop)
+            out.append(stmt)
+        return out
+
+    def _exit_before_nested_escapes(self, stmt, mgr_name, node, in_loop):
+        """_exit_before_escapes on each statement list nested in `stmt`. A
+        loop keeps its own break/continue, except in its else clause."""
+        is_loop = isinstance(stmt, (ast.For, ast.AsyncFor, ast.While))
+        blocks = [(stmt, "body", in_loop or is_loop), (stmt, "orelse", in_loop),
+                  (stmt, "finalbody", in_loop)]
+        blocks += [(h, "body", in_loop) for h in getattr(stmt, "handlers", [])]
+        blocks += [(c, "body", in_loop) for c in getattr(stmt, "cases", [])]
+        for owner, field, block_in_loop in blocks:
+            stmts = getattr(owner, field, None)
+            if isinstance(stmts, list):
+                setattr(owner, field, self._exit_before_escapes(stmts, mgr_name, node,
+                                                                block_in_loop))
+
+    def _spill_return_value(self, stmt):
+        """CPython evaluates a returned value before __exit__ runs, so bind
+        one that could see __exit__'s effects (a call, attribute or
+        subscript, e.g. `f.read()` on a file it closes) to a temporary."""
+        value = stmt.value if isinstance(stmt, ast.Return) else None
+        if value is None or not any(
+                isinstance(n, (ast.Call, ast.Attribute, ast.Subscript)) for n in ast.walk(value)):
+            return []
+        name = f"__esbmc_with_ret_{self._with_counter}"
+        self._with_counter += 1
+        spill = ast.Assign(targets=[ast.Name(id=name, ctx=ast.Store())], value=value)
+        stmt.value = ast.copy_location(ast.Name(id=name, ctx=ast.Load()), value)
+        return [self.ensure_all_locations(ast.copy_location(spill, stmt), stmt)]
 
     def _transform_enumerate_for(self, node):
         """
@@ -970,9 +1232,10 @@ class LoopMixin:
             if literal is not None:
                 return self._unroll_enumerate_over_tuples(node, target_info, literal, start)
 
-        # Generate unique variable names for this enumerate loop level
-        loop_id = self.enumerate_loop_counter
-        self.enumerate_loop_counter += 1
+        # Shares the plain-loop counter: both lowerings name ESBMC_iter_<id>, and a
+        # reused name keeps the type of its first binding.
+        loop_id = self.iterable_loop_counter
+        self.iterable_loop_counter += 1
 
         # Step 3: Extract and validate arguments
         iterable, start_value = self._parse_enumerate_arguments(enumerate_call, node)
@@ -982,7 +1245,9 @@ class LoopMixin:
                                                                    loop_id)
 
         # Step 5: Create the while loop
-        while_stmt = self._create_enumerate_while_loop(node, target_info, loop_id)
+        holds_list = (isinstance(iterable, ast.Name)
+                      and self.known_variable_types.get(iterable.id) in ("list", "List"))
+        while_stmt = self._create_enumerate_while_loop(node, target_info, loop_id, holds_list)
 
         # Step 6: Combine everything and ensure proper AST locations
         result = setup_statements + [while_stmt]
@@ -1289,16 +1554,23 @@ class LoopMixin:
 
         return [iter_assign, index_assign, array_index_assign, length_assign]
 
-    def _create_enumerate_while_loop(self, node, target_info, loop_id):
-        """Create the while loop for enumerate transformation."""
-        array_index_var = f"ESBMC_array_index_{loop_id}"
-        length_var = f"ESBMC_length_{loop_id}"
+    def _create_enumerate_while_loop(self, node, target_info, loop_id, holds_list):
+        """Create the while loop for enumerate transformation.
 
-        # Create while condition: ESBMC_array_index < ESBMC_length
+        Over a list, CPython's iterator re-reads the length on every step, so it
+        sees the body resize the list; the element read that follows the
+        comparison then needs no bounds check (#10259).
+        """
+        array_index_var = f"ESBMC_array_index_{loop_id}"
+        if holds_list:
+            bound = self._create_len_call(node, f"ESBMC_iter_{loop_id}")
+        else:
+            bound = self.create_name_node(f"ESBMC_length_{loop_id}", ast.Load(), node)
+
         while_cond = ast.Compare(
             left=self.create_name_node(array_index_var, ast.Load(), node),
             ops=[ast.Lt()],
-            comparators=[self.create_name_node(length_var, ast.Load(), node)],
+            comparators=[bound],
         )
         self.ensure_all_locations(while_cond, node)
 
@@ -1307,6 +1579,10 @@ class LoopMixin:
             loop_body = self._create_unpacking_loop_body(node, target_info, loop_id)
         else:  # single variable
             loop_body = self._create_single_var_loop_body(node, target_info, loop_id)
+        if holds_list:
+            for read in (n for stmt in loop_body for n in ast.walk(stmt)):
+                if isinstance(read, ast.Subscript):
+                    read.esbmc_in_bounds = True
 
         # Add increment statements
         loop_body.extend(self._create_increment_statements(node, loop_id))
@@ -1445,6 +1721,44 @@ class LoopMixin:
                 transformed_body.append(transformed_statement)
         return transformed_body
 
+    def _range_zero_step_check(self, step, node):
+        """`if step == 0: raise ValueError(...)`, or nothing for a literal step.
+
+        A literal zero step is rejected before this is reached.
+        """
+        if isinstance(step, ast.Constant):
+            return []
+        check = ast.If(
+            test=ast.Compare(left=step, ops=[ast.Eq()], comparators=[ast.Constant(value=0)]),
+            body=[
+                ast.Raise(
+                    exc=ast.Call(
+                        func=ast.Name(id="ValueError", ctx=ast.Load()),
+                        args=[ast.Constant(value="range() arg 3 must not be zero")],
+                        keywords=[],
+                    ),
+                    cause=None,
+                )
+            ],
+            orelse=[],
+        )
+        self.ensure_all_locations(check, node)
+        return [check]
+
+    def _bind_range_arg(self, arg, name, node, binds):
+        """`arg`, or a load of `name` bound to it in `binds` if it may call."""
+        if not any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(arg)):
+            return arg
+        bind = ast.AnnAssign(
+            target=ast.Name(id=name, ctx=ast.Store()),
+            annotation=ast.Name(id="int", ctx=ast.Load()),
+            value=arg,
+            simple=1,
+        )
+        self.ensure_all_locations(bind, node)
+        binds.append(bind)
+        return ast.copy_location(ast.Name(id=name, ctx=ast.Load()), arg)
+
     def _transform_range_for(self, node):  # pylint: disable=too-many-locals
         """Transform range-based for loops to while loops"""
         # Add validation for range arguments
@@ -1463,6 +1777,21 @@ class LoopMixin:
             step = node.iter.args[2]
             if isinstance(step, ast.Constant) and step.value == 0:
                 raise ValueError("range() arg 3 must not be zero")
+        # A float would otherwise reach the int parameters of the range helpers.
+        # Only a literal: a name's type here ignores control flow and annotations.
+        if any(
+                isinstance(arg, ast.Constant) and isinstance(arg.value, float)
+                for arg in node.iter.args):
+            raise_stmt = ast.Raise(
+                exc=ast.Call(
+                    func=ast.Name(id="TypeError", ctx=ast.Load()),
+                    args=[ast.Constant(value="'float' object cannot be interpreted as an integer")],
+                    keywords=[],
+                ),
+                cause=None,
+            )
+            self.ensure_all_locations(raise_stmt, node)
+            return [raise_stmt]
         # Generate unique variable names for this loop level
         loop_id = self.range_loop_counter
         self.range_loop_counter += 1
@@ -1480,11 +1809,14 @@ class LoopMixin:
         else:
             step = ast.Constant(value=1)
 
-        # Step validation - Python raises ValueError if step == 0
-        step_validation = ast.Assert(
-            test=ast.Compare(left=step, ops=[ast.NotEq()], comparators=[ast.Constant(value=0)]),
-            msg=ast.Constant(value="range() arg 3 must not be zero"),
-        )
+        # CPython evaluates range()'s arguments once, before the loop, but the
+        # loop below reads each of them at every test (#13313).
+        arg_binds = []
+        start = self._bind_range_arg(start, f"range_start_{loop_id}", node, arg_binds)
+        end = self._bind_range_arg(end, f"range_end_{loop_id}", node, arg_binds)
+        step = self._bind_range_arg(step, f"range_step_{loop_id}", node, arg_binds)
+
+        step_validation = self._range_zero_step_check(step, node)
 
         # Create assignment for the start variable
         start_assign = ast.AnnAssign(
@@ -1574,10 +1906,10 @@ class LoopMixin:
         ] + transformed_body)
 
         # Create the while statement
-        while_stmt = ast.While(test=while_cond, body=while_body, orelse=[])
+        while_stmt = ast.copy_location(ast.While(test=while_cond, body=while_body, orelse=[]), node)
 
         # Return the transformed statements
-        return [step_validation, start_assign, has_next_assign, while_stmt]
+        return arg_binds + step_validation + [start_assign, has_next_assign, while_stmt]
 
     @staticmethod
     def _body_destructures_name(body, name):
@@ -1761,23 +2093,16 @@ class LoopMixin:
             self.ensure_all_locations(tuple_assign, node)
             body.append(tuple_assign)
 
+        self._mark_reads_in_bounds(body, (keys_var, vals_var), index_var)
         body.append(self._create_index_increment(node, index_var))
         body.extend(node.body)
-        # Detect modification of the dict during iteration (Python raises RuntimeError).
-        # Since ESBMC_keys_N is a pointer alias to d.keys, list_size(ESBMC_keys_N)
-        # reflects any list_push/list_pop done by dict assignment in the loop body.
-        body.append(self._create_dict_size_assertion(node, keys_var, length_var))
-
-        while_stmt = ast.While(test=while_cond, body=body, orelse=[])
-        self.ensure_all_locations(while_stmt, node)
-
+        # ESBMC_keys_N aliases d.keys, so its size reflects the body's changes to d.
         result = setup_stmts + [
             keys_assign,
             vals_assign,
             index_assign,
             length_assign,
-            while_stmt,
-        ]
+        ] + self._iteration_while(node, while_cond, body, (keys_var, length_var))
         for stmt in result:
             self.ensure_all_locations(stmt, node)
             ast.fix_missing_locations(stmt)
@@ -1835,18 +2160,15 @@ class LoopMixin:
                 return self.known_variable_types.get(operand.id) == "float"
             return False
 
-        def mentions_var(operand):
-            return any(isinstance(n, ast.Name) and n.id == var_name for n in ast.walk(operand))
-
         module = ast.Module(body=list(body), type_ignores=[])
         for node in ast.walk(module):
             if (isinstance(node, ast.AugAssign) and isinstance(node.op, arith_ops)
-                    and is_float_operand(node.target) and mentions_var(node.value)):
+                    and is_float_operand(node.target) and mentions(node.value, var_name)):
                 return True
             if isinstance(node, ast.BinOp) and isinstance(node.op, arith_ops):
                 left, right = node.left, node.right
-                if ((mentions_var(left) and is_float_operand(right))
-                        or (mentions_var(right) and is_float_operand(left))):
+                if ((mentions(left, var_name) and is_float_operand(right))
+                        or (mentions(right, var_name) and is_float_operand(left))):
                     return True
         return False
 
@@ -1953,11 +2275,28 @@ class LoopMixin:
 
     def _get_kv_types_from_call(self, call_node):
         """Return (key_ann, val_ann) annotation nodes from a function call's return annotation."""
+        func_name = None
         if isinstance(call_node, ast.Call) and isinstance(call_node.func, ast.Name):
             func_name = call_node.func.id
-            if func_name in self.function_return_annotations:
-                return self._kv_types_from_annotation(self.function_return_annotations[func_name])
+        elif isinstance(call_node, ast.Call) and isinstance(call_node.func, ast.Attribute):
+            owner = self._attribute_owner_class(call_node.func)
+            if owner is not None:
+                func_name = f"{owner}.{call_node.func.attr}"
+        if func_name in self.function_return_annotations:
+            return self._kv_types_from_annotation(self.function_return_annotations[func_name])
         return self._any_ann(), self._any_ann()
+
+    def _attribute_owner_class(self, attr_node):
+        """The class named by the receiver of C.m, C().m or c.m, where c = C(), else None."""
+        if isinstance(attr_node.value, ast.Call) and isinstance(attr_node.value.func, ast.Name):
+            return attr_node.value.func.id
+        if not isinstance(attr_node.value, ast.Name):
+            return None
+        name = attr_node.value.id
+        ann = self.variable_annotations.get(name)
+        if isinstance(ann, ast.Name):
+            return ann.id
+        return self.instance_class_map.get(name, name)
 
     def _get_kv_types_from_attribute(self, attr_node):
         """Return (key_ann, val_ann) annotation nodes from c.d via class attribute lookup."""
@@ -2100,6 +2439,30 @@ class LoopMixin:
         self.ensure_all_locations(unpack, node)
         body.append(unpack)
 
+    def _iteration_while(self, node, while_cond, body, dict_size=None):
+        """Return the while loop over @p body, preceded and followed by what a
+        lowered else arm needs. With @p dict_size, (keys_var, length_var), it
+        raises RuntimeError as CPython's dict iterator does on every next(),
+        the one that ends the loop included, once the dict's size has changed."""
+        orelse = []
+        if dict_size:
+            body.insert(0, self._create_dict_size_assertion(node, *dict_size))
+            orelse.append(self._create_dict_size_assertion(node, *dict_size))
+        while_stmt = ast.While(test=while_cond, body=body, orelse=orelse)
+        self.ensure_all_locations(while_stmt, node)
+        exit_pre, exit_post = self._lower_for_else(while_stmt)
+        return exit_pre + [while_stmt] + exit_post
+
+    @staticmethod
+    def _mark_reads_in_bounds(stmts, list_names, index_var):
+        """Mark each `name[index_var]` read in @p stmts, for a name in
+        @p list_names, as needing no bounds check (#10259)."""
+        for read in (n for stmt in stmts for n in ast.walk(stmt)):
+            if (isinstance(read, ast.Subscript) and isinstance(read.value, ast.Name)
+                    and read.value.id in list_names and isinstance(read.slice, ast.Name)
+                    and read.slice.id == index_var):
+                read.esbmc_in_bounds = True
+
     def _create_dict_size_assertion(self, node, keys_var, length_var):
         """Create dict-size check to detect mutation during iteration."""
         size_call = ast.Call(
@@ -2136,12 +2499,13 @@ class LoopMixin:
         return (isinstance(it, ast.Call) and isinstance(it.func, ast.Name)
                 and it.func.id == "reversed" and len(it.args) == 1 and not it.keywords)
 
-    def _materialize_for_iter(self, node, seq, loop_id, suffix=""):
+    def _materialize_for_iter(self, node, seq, loop_id, suffix="", alias_name=False):
         """Bind `seq` to an iterable variable usable by index-based iteration.
 
-        A bare Name is used directly (preserving its type annotation); any other
-        expression is copied into a fresh annotated ESBMC_iter variable. Returns
-        (iter_var_name, setup_statements, element_type).
+        A bare Name is used directly (preserving its type annotation) unless
+        @p alias_name; any other expression is copied into a fresh annotated
+        ESBMC_iter variable. Returns (iter_var_name, setup_statements,
+        element_type).
         """
         # A key'd sorted() has to be lowered here: this assignment is built
         # after the pass that lowers one, so the call would otherwise reach the
@@ -2153,7 +2517,7 @@ class LoopMixin:
 
         annotation_id = self._get_iterable_type_annotation(seq)
         element_type = self._get_element_type_from_container(annotation_id, seq)
-        if isinstance(seq, ast.Name):
+        if isinstance(seq, ast.Name) and not alias_name:
             return seq.id, setup, element_type
         iter_var_name = f"ESBMC_iter_{loop_id}{suffix}"
         saved = node.iter
@@ -2163,15 +2527,17 @@ class LoopMixin:
         return iter_var_name, setup + [iter_assign], element_type
 
     def _make_target_assign(  # pylint: disable=too-many-arguments,too-many-positional-arguments
-            self, node, target, iter_var_name, index_var, element_type):
+            self, node, iter_var_name, index_var, element_type):
         """Build `target = iter_var[index]` plus any tuple/list unpacking assigns."""
+        self._leave_only_names(node)
+        target = node.target
         current = ast.Subscript(
             value=ast.Name(id=iter_var_name, ctx=ast.Load()),
             slice=ast.Name(id=index_var, ctx=ast.Load()),
             ctx=ast.Load(),
         )
         self.ensure_all_locations(current, node)
-        name = self._name_id_or_none(target) or "ESBMC_loop_var"
+        name = self._name_id_or_none(target) or index_var.replace("index", "loop_var")
         ann = ast.Name(id=(element_type if element_type and element_type != "Any" else "Any"),
                        ctx=ast.Load())
         assign = ast.AnnAssign(target=ast.Name(id=name, ctx=ast.Store()),
@@ -2183,8 +2549,6 @@ class LoopMixin:
         out = [assign]
         if isinstance(target, (ast.Tuple, ast.List)):
             for i, elt in enumerate(target.elts):
-                if not isinstance(elt, ast.Name):
-                    continue
                 unpack = ast.Assign(
                     targets=[ast.Name(id=elt.id, ctx=ast.Store())],
                     value=ast.Subscript(value=ast.Name(id=name, ctx=ast.Load()),
@@ -2238,7 +2602,7 @@ class LoopMixin:
                                  comparators=[self.create_constant_node(0, node)])
         self.ensure_all_locations(while_cond, node)
 
-        body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
+        body = self._make_target_assign(node, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, -1))
         body.extend(node.body)
 
@@ -2266,10 +2630,10 @@ class LoopMixin:
         setup.append(self._create_length_assignment(node, iter_var_name, length_var))
         while_cond = self._create_while_condition(node, index_var, length_var)
 
-        body = self._make_target_assign(node, node.target, iter_var_name, index_var, element_type)
+        body = self._make_target_assign(node, iter_var_name, index_var, element_type)
         body.append(self._make_index_step(node, index_var, 1))
 
-        name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        name = body[0].target.id
         if isinstance(func, ast.Constant) and func.value is None:
             pred = ast.Name(id=name, ctx=ast.Load())
         else:
@@ -2288,6 +2652,37 @@ class LoopMixin:
             ast.fix_missing_locations(stmt)
         return result
 
+    def _zip_while_condition(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+            self, node, iter_names, index_var, loop_id, holds_lists, setup):
+        """Return the condition bounding a zip loop's index by its shortest
+        sequence: each list's current length, else a length cached in @p setup."""
+        if holds_lists:
+            bounds = [
+                ast.Compare(left=self.create_name_node(index_var, ast.Load(), node),
+                            ops=[ast.Lt()],
+                            comparators=[self._create_len_call(node, nm)]) for nm in iter_names
+            ]
+            while_cond = ast.BoolOp(op=ast.And(), values=bounds)
+            self.ensure_all_locations(while_cond, node)
+            return while_cond
+
+        length_var = f"ESBMC_length_{loop_id}"
+        length_expr = self._create_len_call(node, iter_names[0])
+        for nm in iter_names[1:]:
+            length_expr = ast.Call(func=self.create_name_node("min", ast.Load(), node),
+                                   args=[length_expr, self._create_len_call(node, nm)],
+                                   keywords=[])
+            self.ensure_all_locations(length_expr, node)
+        length_assign = ast.AnnAssign(
+            target=self.create_name_node(length_var, ast.Store(), node),
+            annotation=self.create_name_node("int", ast.Load(), node),
+            value=length_expr,
+            simple=1,
+        )
+        self.ensure_all_locations(length_assign, node)
+        setup.append(length_assign)
+        return self._create_while_condition(node, index_var, length_var)
+
     def _transform_zip_for(self, node):  # pylint: disable=too-many-locals
         """for a, b, ... in zip(s0, s1, ...): -> parallel index-based while loop.
 
@@ -2296,52 +2691,37 @@ class LoopMixin:
         loop_id = self.iterable_loop_counter
         self.iterable_loop_counter += 1
         seqs = node.iter.args
+        self._leave_only_names(node, len(seqs))
         index_var = f"ESBMC_index_{loop_id}"
-        length_var = f"ESBMC_length_{loop_id}"
 
+        # Over lists, each of zip's list iterators re-reads the length of the
+        # list it holds on every step, so the element reads that follow need no
+        # bounds check (#10259).
+        holds_lists = all(
+            isinstance(seq, ast.Name) and self.known_variable_types.get(seq.id) in ("list", "List")
+            for seq in seqs)
         iter_names = []
         elem_types = []
         setup = []
         for i, seq in enumerate(seqs):
-            nm, st, et = self._materialize_for_iter(node, seq, loop_id, suffix=f"_{i}")
+            nm, st, et = self._materialize_for_iter(node,
+                                                    seq,
+                                                    loop_id,
+                                                    suffix=f"_{i}",
+                                                    alias_name=holds_lists)
             iter_names.append(nm)
             elem_types.append(et)
             setup.extend(st)
 
-        # ESBMC_length = min(len(iter0), len(iter1), ...)
-        def len_call(nm):
-            call = ast.Call(func=self.create_name_node("len", ast.Load(), node),
-                            args=[self.create_name_node(nm, ast.Load(), node)],
-                            keywords=[])
-            self.ensure_all_locations(call, node)
-            return call
-
-        length_expr = len_call(iter_names[0])
-        for nm in iter_names[1:]:
-            length_expr = ast.Call(func=self.create_name_node("min", ast.Load(), node),
-                                   args=[length_expr, len_call(nm)],
-                                   keywords=[])
-            self.ensure_all_locations(length_expr, node)
-
-        length_assign = ast.AnnAssign(
-            target=self.create_name_node(length_var, ast.Store(), node),
-            annotation=self.create_name_node("int", ast.Load(), node),
-            value=length_expr,
-            simple=1,
-        )
-        self.ensure_all_locations(length_assign, node)
         setup.append(self._create_index_assignment(node, index_var))
-        setup.append(length_assign)
-
-        while_cond = self._create_while_condition(node, index_var, length_var)
+        while_cond = self._zip_while_condition(node, iter_names, index_var, loop_id, holds_lists,
+                                               setup)
 
         body = []
         target = node.target
         targets = target.elts if isinstance(target, (ast.Tuple, ast.List)) else None
-        if targets is not None and len(targets) == len(iter_names):
+        if targets is not None:
             for tgt, nm, et in zip(targets, iter_names, elem_types):
-                if not isinstance(tgt, ast.Name):
-                    continue
                 cur = ast.Subscript(value=ast.Name(id=nm, ctx=ast.Load()),
                                     slice=ast.Name(id=index_var, ctx=ast.Load()),
                                     ctx=ast.Load())
@@ -2354,20 +2734,23 @@ class LoopMixin:
                 body.append(assign)
         else:
             # Single target variable receives a tuple of the parallel elements.
-            name = self._name_id_or_none(target) or "ESBMC_loop_var"
             elts = [
                 ast.Subscript(value=ast.Name(id=nm, ctx=ast.Load()),
                               slice=ast.Name(id=index_var, ctx=ast.Load()),
                               ctx=ast.Load()) for nm in iter_names
             ]
             tup = ast.Tuple(elts=elts, ctx=ast.Load())
-            assign = ast.AnnAssign(target=ast.Name(id=name, ctx=ast.Store()),
+            assign = ast.AnnAssign(target=ast.Name(id=target.id, ctx=ast.Store()),
                                    annotation=ast.Name(id="tuple", ctx=ast.Load()),
                                    value=tup,
                                    simple=1)
             self.ensure_all_locations(assign, node)
             body.append(assign)
 
+        if holds_lists:
+            for read in (n for stmt in body for n in ast.walk(stmt)):
+                if isinstance(read, ast.Subscript) and isinstance(read.slice, ast.Name):
+                    read.esbmc_in_bounds = True
         body.append(self._make_index_step(node, index_var, 1))
         body.extend(node.body)
 
@@ -2391,7 +2774,7 @@ class LoopMixin:
         iter_var_base = "ESBMC_iter"
 
         # Handle the target variable name
-        target_var_name = self._name_id_or_none(node.target) or "ESBMC_loop_var"
+        target_var_name = self._name_id_or_none(node.target) or f"ESBMC_loop_var_{loop_id}"
 
         # A key'd sorted() has to be lowered here: this loop's iterable
         # assignment is built after the pass that lowers one, so the call would
@@ -2461,6 +2844,8 @@ class LoopMixin:
                     inner = [inner]
                 return [keys_assign] + inner
 
+        iterates_dict = self._iterates_dict_view(node.iter, annotation_id)
+
         # Handle dict iteration
         if annotation_id in ["dict", "Dict"]:
             # Transform: for k in d: into for k in d.keys():
@@ -2476,7 +2861,9 @@ class LoopMixin:
                 annotation_id = "list"  # d.keys() returns list
 
         # Determine iterator variable name and whether to create ESBMC_iter
-        if isinstance(node.iter, ast.Name):
+        # A loop that rebinds the name still iterates the object bound when it
+        # started, so it reads a copy of the name (#11691).
+        if isinstance(node.iter, ast.Name) and not self._loop_rebinds(node, node.iter.id):
             # For any Name reference (parameter or variable), use it directly
             # This preserves type information for the converter
             iter_var_name = node.iter.id
@@ -2488,23 +2875,25 @@ class LoopMixin:
                                                        element_type, full_element_ann)
             setup_statements = scan_setup + [iter_assign]
 
-        # Create common setup statements (index and length) with unique names
         index_assign = self._create_index_assignment(node, index_var)
-        length_assign = self._create_length_assignment(node, iter_var_name, length_var)
-        setup_statements.extend([index_assign, length_assign])
-
-        # Create while loop condition with unique variable names
-        while_cond = self._create_while_condition(node, index_var, length_var)
+        setup_statements.append(index_assign)
+        # A list copied into a fresh ESBMC_iter is never rebound, so its
+        # current length bounds the index as well as a held list's does.
+        fresh_list = (not iterates_dict and iter_var_name != getattr(node.iter, "id", None)
+                      and annotation_id in ("list", "List"))
+        bound_setup, while_cond = self._create_iteration_bound(node, loop_id, iter_var_name,
+                                                               index_var, length_var, element_type,
+                                                               full_element_ann, fresh_list)
+        setup_statements.extend(bound_setup)
 
         # Create loop body with unique variable names
         transformed_body = self._create_loop_body(node, target_var_name, iter_var_name, index_var,
                                                   element_type, full_element_ann)
-
-        # Create the while statement
-        while_stmt = ast.While(test=while_cond, body=transformed_body, orelse=[])
-        self.ensure_all_locations(while_stmt, node)
-
-        result = setup_statements + [while_stmt]
+        self._mark_element_read_in_bounds(node, iter_var_name, transformed_body[0].value, fresh_list
+                                          or iterates_dict)
+        result = setup_statements + self._iteration_while(
+            node, while_cond, transformed_body,
+            (iter_var_name, length_var) if iterates_dict else None)
 
         # Ensure all nodes have proper location info
         for stmt in result:
@@ -2512,6 +2901,101 @@ class LoopMixin:
             ast.fix_missing_locations(stmt)
 
         return result
+
+    def _iterates_dict_view(self, iterable, annotation_id):
+        """Whether @p iterable is a dict variable, or its keys() or values(),
+        which iterate the dict's own storage."""
+        if isinstance(iterable, ast.Name):
+            return annotation_id in ("dict", "Dict")
+        return (isinstance(iterable, ast.Call) and isinstance(iterable.func, ast.Attribute)
+                and iterable.func.attr in ("keys", "values") and not iterable.args
+                and isinstance(iterable.func.value, ast.Name)
+                and self._get_iterable_type_annotation(iterable.func.value) in ("dict", "Dict"))
+
+    def _holds_iterated_list(self, node, iter_var_name):
+        """Whether the loop over @p node holds the list it iterates and re-reads
+        its length on every step."""
+        return (isinstance(node.iter, ast.Name)
+                and self.known_variable_types.get(iter_var_name) in ("list", "List"))
+
+    def _mark_element_read_in_bounds(self, node, iter_var_name, read, bounded):
+        """Mark @p read as needing no bounds check when the loop condition has
+        just re-read the length of the list the name still holds, or read the
+        code-point length, at most its byte length, of the str it holds
+        (#10259). @p read is the first statement's value, a read only when the
+        loop assigns its target."""
+        holds_str = (isinstance(node.iter, ast.Name)
+                     and self.known_variable_types.get(iter_var_name) == "str")
+        if isinstance(read, ast.Subscript) and (bounded or (
+            (self._holds_iterated_list(node, iter_var_name) or holds_str)
+                and self._loop_keeps_name(node, iter_var_name))):
+            read.esbmc_in_bounds = True
+
+    @staticmethod
+    def _loop_rebinds(node, name):
+        """Whether the target or body of the loop @p node binds @p name."""
+        return any(
+            isinstance(n, ast.Name) and n.id == name and not isinstance(n.ctx, ast.Load)
+            for part in [node.target] + node.body for n in ast.walk(part))
+
+    def _loop_keeps_name(self, node, name):
+        """Whether the loop @p node cannot rebind @p name: its target and body
+        never mention it, and no scope declares it global or nonlocal."""
+        if self.rebindable_names is None or name in self.rebindable_names:
+            return False
+        parts = [node.target] + node.body
+        return not any(
+            isinstance(n, ast.Name) and n.id == name for part in parts for n in ast.walk(part))
+
+    @staticmethod
+    def _rebindable_names(module):
+        """Names a global or nonlocal declaration lets another scope rebind; None
+        when the module can rebind names dynamically."""
+        names = set()
+        for n in ast.walk(module):
+            if isinstance(n, (ast.Global, ast.Nonlocal)):
+                names.update(n.names)
+            elif isinstance(n, ast.Name) and n.id in ("exec", "eval", "globals", "locals", "vars"):
+                return None
+        return names
+
+    @staticmethod
+    def _rebindable_attributes(module):
+        """The attributes @p module stores outside a constructor."""
+        in_init = {
+            id(n)
+            for f in ast.walk(module) if isinstance(f, ast.FunctionDef) and f.name == "__init__"
+            for n in ast.walk(f)
+        }
+        return {
+            n.attr
+            for n in ast.walk(module) if isinstance(n, ast.Attribute)
+            and not isinstance(n.ctx, ast.Load) and id(n) not in in_init
+        }
+
+    def _create_iteration_bound(  # pylint: disable=too-many-arguments,too-many-positional-arguments
+            self, node, loop_id, iter_var_name, index_var, length_var, element_type,
+            full_element_ann, fresh_list):
+        """Return the setup statements and while condition bounding the index."""
+        if fresh_list:
+            while_cond = ast.Compare(left=self.create_name_node(index_var, ast.Load(), node),
+                                     ops=[ast.Lt()],
+                                     comparators=[self._create_len_call(node, iter_var_name)])
+            self.ensure_all_locations(while_cond, node)
+            return [], while_cond
+        # CPython's list iterator re-reads the length of the list object on every
+        # step, so it sees the body resize the list but not rebind the name.
+        if self._holds_iterated_list(node, iter_var_name):
+            list_ref = f"ESBMC_iter_{loop_id}"
+            list_assign = self._create_iter_assignment(node, "list", list_ref, element_type,
+                                                       full_element_ann)
+            while_cond = ast.Compare(left=self.create_name_node(index_var, ast.Load(), node),
+                                     ops=[ast.Lt()],
+                                     comparators=[self._create_len_call(node, list_ref)])
+            self.ensure_all_locations(while_cond, node)
+            return [list_assign], while_cond
+        return ([self._create_length_assignment(node, iter_var_name, length_var)],
+                self._create_while_condition(node, index_var, length_var))
 
     def _create_iter_assignment(  # pylint: disable=too-many-arguments,too-many-positional-arguments
             self,
@@ -2595,22 +3079,23 @@ class LoopMixin:
         """Create ESBMC_length assignment with custom name."""
         length_target = self.create_name_node(length_var, ast.Store(), node)
         int_annotation = self.create_name_node("int", ast.Load(), node)
+        length_assign = ast.AnnAssign(target=length_target,
+                                      annotation=int_annotation,
+                                      value=self._create_len_call(node, iter_var_name),
+                                      simple=1)
+        self.ensure_all_locations(length_assign, node)
+        return length_assign
 
+    def _create_len_call(self, node, iter_var_name):
+        """Create len(<iter_var_name>)."""
         # The function_call_builder will map len() to either:
         # - strlen(): string types
         # - __ESBMC_get_object_size(): list/dict/set/sequence types
         len_func = self.create_name_node("len", ast.Load(), node)
-
         iter_arg = self.create_name_node(iter_var_name, ast.Load(), node)
         len_call = ast.Call(func=len_func, args=[iter_arg], keywords=[])
         self.ensure_all_locations(len_call, node)
-
-        length_assign = ast.AnnAssign(target=length_target,
-                                      annotation=int_annotation,
-                                      value=len_call,
-                                      simple=1)
-        self.ensure_all_locations(length_assign, node)
-        return length_assign
+        return len_call
 
     def _create_while_condition(self, node, index_var="ESBMC_index", length_var="ESBMC_length"):
         """Create while loop condition with custom variable names."""
@@ -2716,10 +3201,9 @@ class LoopMixin:
         )
         self.ensure_all_locations(index_increment, node)
 
-        # Combine with original body (include unpack assignments when needed)
-        if unpack_assigns:
-            return [target_assign] + unpack_assigns + [index_increment] + node.body
-        return [target_assign, index_increment] + node.body
+        # A target no code reads is not assigned, so no element is read (#8919).
+        head = [] if getattr(node, "esbmc_unread_target", False) else [target_assign]
+        return head + unpack_assigns + [index_increment] + node.body
 
     def _create_index_increment(self, node, index_var="ESBMC_index"):
         """Create index increment statement with custom index variable name."""
@@ -2773,6 +3257,8 @@ class LoopMixin:
 
         # Handle subscript operations (e.g., d["key"], lst[0])
         if isinstance(value, ast.Subscript):
+            if self._is_str_slice(value):
+                return "str"
             return self._infer_type_from_subscript(value)
 
         # Handle constant values
@@ -2942,14 +3428,23 @@ class LoopMixin:
         return assignments
 
     def _scan_subscript_stored_values(self, module):
-        """Record the values each `name[key] = value` in `module` stores."""
+        """Record the values each `name[key] = value` in `module` stores, and
+        the names `update()`, `setdefault()` or `|=` may store other values in."""
         self.subscript_stored_values = {}
+        self.dict_merge_targets = set()
         for node in ast.walk(module):
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
                         self.subscript_stored_values.setdefault(target.value.id,
                                                                 []).append(node.value)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr in ("update", "setdefault")
+                  and isinstance(node.func.value, ast.Name)):
+                self.dict_merge_targets.add(node.func.value.id)
+            elif (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.BitOr)
+                  and isinstance(node.target, ast.Name)):
+                self.dict_merge_targets.add(node.target.id)
 
     def _create_name_annotation(self, name, value):
         """Annotation for `name` bound to `value`.
@@ -2961,11 +3456,9 @@ class LoopMixin:
         annotation = self._create_annotation_node_from_value(value)
         if not (isinstance(value, ast.Dict) and isinstance(annotation, ast.Subscript)):
             return annotation
-        value_type = ast.dump(annotation.slice.elts[1])
-        for stored in self.subscript_stored_values.get(name, []):
-            stored_type = self._infer_dict_value_annotation(stored)
-            if stored_type is not None and ast.dump(stored_type) != value_type:
-                return ast.Name(id="dict", ctx=ast.Load())
+        if self._has_other_value_type(self.subscript_stored_values.get(name, []),
+                                      annotation.slice.elts[1]):
+            return ast.Name(id="dict", ctx=ast.Load())
         return annotation
 
     def _create_annotation_node_from_value(self, value):
@@ -2977,7 +3470,29 @@ class LoopMixin:
         if isinstance(value, ast.Subscript):
             return self._create_subscript_annotation(value)
         if isinstance(value, ast.Call):
-            return self._create_annotation_from_call(value) or self._dict_copy_annotation(value)
+            return (self._create_annotation_from_call(value) or self._dict_copy_annotation(value)
+                    or self._returned_dict_annotation(value))
+        return None
+
+    def _returned_dict_annotation(self, call_node):
+        """The ``dict[K, V]`` return annotation of the function `call_node` calls,
+        else None. Without it the dict's keys are iterated untyped, and a str key
+        read from them is stored into another dict by its pointer."""
+        if not isinstance(call_node.func, ast.Name):
+            return None
+        ann = self.function_return_annotations.get(call_node.func.id)
+        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
+                and ann.value.id == "dict"):
+            return copy.deepcopy(ann)
+        return None
+
+    def _aliased_dict_annotation(self, name_node):
+        """The ``dict[K, V]`` annotation of the dict `name_node` names, else None.
+        Without it `f = t` reads the values of `t` through `f` untyped (#13047)."""
+        ann = self.variable_annotations.get(name_node.id)
+        if (isinstance(ann, ast.Subscript) and isinstance(ann.value, ast.Name)
+                and ann.value.id == "dict"):
+            return copy.deepcopy(ann)
         return None
 
     def _copied_dict_name(self, call_node):
@@ -3013,8 +3528,13 @@ class LoopMixin:
     _NONDET_SCALAR_SUFFIXES = ("int", "float", "bool", "str", "char", "complex")
 
     # Mirrors `_DEFAULT_NONDET_SIZE` in models/nondet.py; applied here because
-    # the rewrite always passes the bound explicitly.
-    _DEFAULT_NONDET_COLLECTION_SIZE = 8
+    # the rewrite always passes the bound explicitly. --nondet-collection-size
+    # overrides it (parser_cli.py).
+    nondet_collection_size = 8
+
+    # Mirrors `_MAX_NONDET_STR_KEYS` in models/nondet.py.
+    _MAX_NONDET_STR_KEYS = 8
+    _str_key_cap_warned: Set[tuple] = set()
 
     def _nondet_callee_name(self, node):
         """Name of the function `node` refers to, else None.
@@ -3067,10 +3587,39 @@ class LoopMixin:
             return elem_node.id
         return f"_nondet_list_{resolve(elem_node, self._NONDET_LIST_ELEM_TYPES, 'elem_type')}"
 
-    @staticmethod
-    def _nondet_builder_call(builder, max_size_node):
+    @classmethod
+    def _nondet_dict_comprehension(cls, key_type, generator, max_size_node):
+        """``{key(i): generator() for i in range(_nondet_dict_size(bound))}``, which calls a
+        user value generator once per entry (#8965). The keys and the bound are those of
+        the ``_nondet_dict_<key>_<value>`` builders."""
+
+        def call(func, *args):
+            return ast.Call(func=ast.Name(id=func, ctx=ast.Load()), args=list(args), keywords=[])
+
+        index = ast.Name(id="_nondet_dict_index", ctx=ast.Load())
+        key, bound = index, max_size_node
+        if key_type == "str":
+            # The builders' str keys "0" to "7", one character of this table each.
+            table = "".join(str(i) for i in range(cls._MAX_NONDET_STR_KEYS))
+            key = ast.Subscript(value=ast.Constant(value=table), slice=index, ctx=ast.Load())
+            bound = call("_nondet_str_key_bound", max_size_node)
+        elif key_type == "bool":
+            key = ast.Compare(left=ast.BinOp(left=index, op=ast.Mod(), right=ast.Constant(value=2)),
+                              ops=[ast.Eq()],
+                              comparators=[ast.Constant(value=0)])
+            bound = call("_nondet_bool_key_bound", max_size_node)
+        loop = ast.comprehension(target=ast.Name(id="_nondet_dict_index", ctx=ast.Store()),
+                                 iter=call("range", call("_nondet_dict_size", bound)),
+                                 ifs=[],
+                                 is_async=0)
+        return ast.DictComp(key=key, value=call(generator), generators=[loop])
+
+    @classmethod
+    def _nondet_builder_call(cls, builder, max_size_node):
         """``builder(max_size)``, or ``[builder() for _ in range(_nondet_size(max_size))]``
-        for a user function."""
+        for a user function, or a dict comprehension for a ``(key_type, user function)``."""
+        if isinstance(builder, tuple):
+            return cls._nondet_dict_comprehension(*builder, max_size_node)
         if builder.startswith(("_nondet_list_", "_nondet_dict_")):
             return ast.Call(func=ast.Name(id=builder, ctx=ast.Load()),
                             args=[max_size_node],
@@ -3128,7 +3677,8 @@ class LoopMixin:
 
         Returns ``(builder_name, max_size_node)`` naming the monomorphic builder
         in models/nondet.py that produces the requested element types, or None
-        when `call` is not one of these generators.
+        when `call` is not one of these generators. A user generator stands in
+        for the builder: its name for a list, ``(key_type, name)`` for a dict.
         """
         if not isinstance(call, ast.Call):
             return None
@@ -3150,8 +3700,9 @@ class LoopMixin:
 
         keywords = self._nondet_collection_keywords(call, func_name)
         max_size_node = keywords.get("max_size", max_size_node)
-        if max_size_node is None:
-            max_size_node = ast.Constant(value=self._DEFAULT_NONDET_COLLECTION_SIZE)
+        default_bound = max_size_node is None
+        if default_bound:
+            max_size_node = ast.Constant(value=self.nondet_collection_size)
 
         def slot(index, kw_name):
             fallback = positional[index] if len(positional) > index else None
@@ -3174,8 +3725,68 @@ class LoopMixin:
             return self._nondet_list_builder(slot(0, "elem_type"), resolve), max_size_node
 
         key = resolve(slot(0, "key_type"), self._NONDET_DICT_KEY_TYPES, "key_type")
-        val = resolve(slot(1, "value_type"), self._NONDET_DICT_VALUE_TYPES, "value_type")
+        val_node = slot(1, "value_type")
+        if key == "str" and default_bound:
+            self._warn_str_key_cap(call)
+        # A user function is called once per entry, as nondet_list does (#8965).
+        if self._is_user_nondet_generator(val_node):
+            return (key, val_node.id), max_size_node
+        val = resolve(val_node, self._NONDET_DICT_VALUE_TYPES, "value_type")
         return f"_nondet_dict_{key}_{val}", max_size_node
+
+    def _warn_str_key_cap(self, call):
+        """Warn that the default bound exceeds the str key table, once per call site:
+        the annotation pre-pass and the rewrite both resolve each call."""
+        site = (self.module_name, call.lineno)
+        if self.nondet_collection_size <= self._MAX_NONDET_STR_KEYS or \
+                site in self._str_key_cap_warned:
+            return
+        self._str_key_cap_warned.add(site)
+        print(
+            f"warning: {self.module_name}:{call.lineno}: a str-keyed nondet_dict holds at most "
+            f"{self._MAX_NONDET_STR_KEYS} entries, not --nondet-collection-size "
+            f"{self.nondet_collection_size}",
+            file=sys.stderr)
+
+    def _nondet_collection_slots(self, func_name, annotation):
+        """The ``(keyword, type)`` pairs a ``list[T]``/``dict[K, V]`` annotation
+        gives a ``nondet_list``/``nondet_dict`` call, or () if it gives none."""
+        if not (isinstance(annotation, ast.Subscript) and isinstance(annotation.value, ast.Name)):
+            return ()
+        args = annotation.slice
+        args = args.elts if isinstance(args, ast.Tuple) else [args]
+        names = [a.id if isinstance(a, ast.Name) else None for a in args]
+        slots = {
+            ("nondet_list", "list"): (("elem_type", self._NONDET_LIST_ELEM_TYPES), ),
+            ("nondet_dict", "dict"): (("key_type", self._NONDET_DICT_KEY_TYPES),
+                                      ("value_type", self._NONDET_DICT_VALUE_TYPES)),
+        }.get((func_name, annotation.value.id.lower()), ())
+        if len(names) != len(slots) or any(n not in allowed
+                                           for n, (_, allowed) in zip(names, slots)):
+            return ()
+        return tuple((keyword, name) for name, (keyword, _) in zip(names, slots))
+
+    def _type_nondet_collection_from_annotation(self, call, annotation):
+        """Give an untyped ``nondet_list()``/``nondet_dict()`` the element types
+        of the ``list[T]``/``dict[K, V]`` it is assigned to.
+
+        Without them the call builds ints, so ``x: list[str] = nondet_list()``
+        held ints read as strings (#11484). Types the call names itself win.
+        """
+        if not isinstance(call, ast.Call):
+            return
+        func_name = self._nondet_callee_name(call.func)
+        if (func_name not in ("nondet_list", "nondet_dict") or
+            (isinstance(call.func, ast.Name) and func_name in self.shadowed_nondet_collections)
+                or any(self._is_nondet_generator(arg) for arg in call.args)
+                or any(kw.arg in ("elem_type", "key_type", "value_type") for kw in call.keywords)):
+            return
+        for keyword, name in self._nondet_collection_slots(func_name, annotation):
+            generator = ast.Call(func=ast.Name(id=f"nondet_{name}", ctx=ast.Load()),
+                                 args=[],
+                                 keywords=[])
+            call.keywords.append(ast.keyword(arg=keyword, value=generator))
+        ast.fix_missing_locations(call)
 
     def _rewrite_nondet_collection_call(self, call):
         """Rewrite a nondet collection call to its monomorphic builder.
@@ -3228,7 +3839,7 @@ class LoopMixin:
             if annotation is not None:
                 return annotation
         parsed = self._parse_nondet_collection_call(call_node)
-        if parsed is None:
+        if parsed is None or not isinstance(parsed[0], str):
             return None
         return self._nondet_builder_annotation(parsed[0])
 
@@ -3252,7 +3863,8 @@ class LoopMixin:
         key_type = self._infer_dict_key_type(dict_node.keys[0])
         value_annotation = self._infer_dict_value_annotation(dict_node.values[0])
 
-        if key_type != "Any" and value_annotation:
+        if key_type != "Any" and value_annotation and not self._has_other_value_type(
+                dict_node.values, value_annotation):
             return ast.Subscript(
                 value=ast.Name(id="dict", ctx=ast.Load()),
                 slice=ast.Tuple(
@@ -3263,6 +3875,14 @@ class LoopMixin:
             )
 
         return ast.Name(id="dict", ctx=ast.Load())
+
+    def _has_other_value_type(self, values, annotation):
+        """True if one of `values` has a known type other than `annotation`."""
+        for value in values:
+            value_type = self._infer_dict_value_annotation(value)
+            if value_type is not None and ast.dump(value_type) != ast.dump(annotation):
+                return True
+        return False
 
     def _has_heterogeneous_keys(self, dict_node):
         """Return True if a dict literal needs per-key loop unrolling at iteration.
@@ -3417,15 +4037,15 @@ class LoopMixin:
                 return "float" if "float" in operands else "int"
         return None
 
+    def _once_bound_value(self, name):
+        """The value of the one binding of `name`, when it is an assignment,
+        else None."""
+        return self.once_bound_values.get(name)
+
     def _once_bound_literal_type(self, name):
         """Type of the number or str that the module binds `name` to, else None."""
-        for stmt in self.module_statements.values():
-            target = (stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
-                      else stmt.target if isinstance(stmt, ast.AnnAssign) else None)
-            if isinstance(target, ast.Name) and target.id == name and isinstance(
-                    stmt.value, ast.Constant):
-                return self._fixed_literal_type(stmt.value)
-        return None
+        value = self._once_bound_value(name)
+        return self._fixed_literal_type(value) if isinstance(value, ast.Constant) else None
 
     def _infer_dict_key_type(self, key_node):
         """Infer key type from dict literal's first key"""

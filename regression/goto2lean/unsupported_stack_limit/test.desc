@@ -1,0 +1,4 @@
+CORE
+main.c
+--goto2lean --stack-limit 8
+^ERROR: goto2lean: unsupported --stack-limit$

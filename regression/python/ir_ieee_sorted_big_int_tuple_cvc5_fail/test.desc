@@ -1,0 +1,6 @@
+CORE
+main.py
+--ir-ieee --cvc5 --result-only --unwind 80
+REQUIRES cvc5
+^  FAILED .*assertion .*high == .*0$
+^VERIFICATION FAILED$

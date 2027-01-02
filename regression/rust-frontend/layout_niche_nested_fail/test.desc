@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: e == Some\(Some\(None\)\) \|\| n != 1
+^VERIFICATION FAILED$

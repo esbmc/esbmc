@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 11 function rust::main
+  assertion failed: m\[&11\] != 9
+^VERIFICATION FAILED$

@@ -22,7 +22,7 @@ public:
   expr2ct(const namespacet &_ns, unsigned _flags) : c_expr2stringt(_ns, _flags)
   {
   }
-  virtual ~expr2ct() = default;
+  ~expr2ct() override = default;
 
   std::string convert(const typet &src) override;
   std::string convert(const exprt &src) override;
@@ -31,7 +31,6 @@ public:
   // Some static methods that we should probably redesign in the future
   static std::string get_name_shorthand(std::string fullname);
   static bool is_padding(std::string tag);
-  static bool is_anonymous_member(std::string tag);
   static bool is_typedef_struct_union(std::string tag);
 
 protected:

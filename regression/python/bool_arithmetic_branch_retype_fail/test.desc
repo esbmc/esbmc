@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: rebinding the bool .a. to an int inside a branch or loop is not supported$

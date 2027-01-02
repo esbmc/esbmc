@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+^  assertion failed: \(unsafe \{ \*p \} < b\) == \(a\[0\] < b\[0\]\)$

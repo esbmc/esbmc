@@ -1,0 +1,5 @@
+CORE
+main.rs
+--goto-functions-only
+^        IF 1 == 0 THEN GOTO 1$
+ASSERT 0 // unsafe precondition\(s\) violated: u8::unchecked_add cannot overflow$

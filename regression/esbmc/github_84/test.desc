@@ -1,0 +1,6 @@
+CORE
+main.c
+--verbosity c2goto:9 --unwind 6
+REQUIRES bundled_libc
+^operational-model library \(clib\): [0-9]+ symbols present, (1[0-9][0-9]|[0-9]{1,2}) kept;
+^VERIFICATION SUCCESSFUL$

@@ -1,0 +1,7 @@
+CORE
+main.c
+--witness-output-yaml - --witness-output-graphml - --overflow-check
+^VERIFICATION FAILED$
+array bounds violated
+^\s*specification: "G valid-free\|valid-deref\|valid-memtrack"$
+CHECK\( init\(main\(\)\), LTL\(G valid-free\|valid-deref\|valid-memtrack\) \)

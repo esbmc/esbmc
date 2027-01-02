@@ -1,6 +1,7 @@
 #ifndef _GOTO_SYMEX_RENAMING_H_
 #define _GOTO_SYMEX_RENAMING_H_
 
+#include <functional>
 #include <set>
 #include <util/persistent_map.h>
 #include <goto-symex/symex_invariant.h>
@@ -27,7 +28,12 @@ public:
   //  protected:
   //  XXX: should leave protected enabled, but g++ 5.4 on ubuntu 16.04 does not
   //  appear to honor the following friend directive?
-  static void get_original_name(expr2tc &expr, symbol2t::renaming_level lev);
+  /// Symbols @p keep accepts stay at their current level.
+  using keep_symbolt = std::function<bool(const symbol2t &)>;
+  static void get_original_name(
+    expr2tc &expr,
+    symbol2t::renaming_level lev,
+    const keep_symbolt &keep = {});
   friend void build_goto_symex_classes();
 };
 
@@ -239,7 +245,6 @@ public:
     }
   };
 
-public:
   struct valuet
   {
     unsigned count;
@@ -268,6 +273,15 @@ public:
   void rename(expr2tc &expr) override;
   virtual void rename(expr2tc &expr, unsigned count) = 0;
 
+  /// Whether @p entry carries a constant reads may fold to. A carried
+  /// `(integer)p#k` must still denote the current generation of `p`: a value
+  /// set is per object, so a read after `p` was reassigned would resolve
+  /// against the new set.
+  bool has_usable_constant(const valuet &entry) const;
+  /// Each arm of an `if` checked as the value itself.
+  bool is_usable_value(const expr2tc &value) const;
+  bool all_l2_symbols_current(const expr2tc &expr) const;
+
   void get_ident_name(expr2tc &symbol) const override;
 
   void remove(const expr2tc &symbol) override
@@ -292,7 +306,7 @@ public:
   /// SSA name twice (I10). Advancing past the last live index instead leaves
   /// the current name undefined, which keeps a read of the expired storage
   /// unconstrained exactly as erasure did.
-  void retire(const name_record &rec)
+  virtual void retire(const name_record &rec)
   {
     current_names.update(rec, [](valuet entry) {
       ++entry.count;

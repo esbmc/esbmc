@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 41 function rust::main$
+^\s+assertion failed: up\.get\(\) == k$
+^VERIFICATION FAILED$

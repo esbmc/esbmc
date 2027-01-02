@@ -1,0 +1,4 @@
+CORE
+cbmc_posix_memalign_fail.goto
+--binary
+^ *FAILED +\[main\.assertion\.1\] +line +13 +64-aligned$

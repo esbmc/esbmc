@@ -7,7 +7,7 @@
 /// dispatching to contract, declaration, and utility conversion methods.
 
 #include <solidity-frontend/solidity_convert.h>
-#include <solidity-frontend/typecast.h>
+#include <util/lang/c_typecast.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/bitvector.h>
 #include <util/lang/c_types.h>
@@ -134,11 +134,89 @@ solidity_convertert::solidity_convertert(
   set_sol_type(byte_static_t, SolidityGrammar::SolType::BYTES_STATIC);
 }
 
+bool solidity_convertert::contains_node(
+  const nlohmann::json &node,
+  const std::function<bool(const nlohmann::json &)> &matches)
+{
+  if (node.is_object() && matches(node))
+    return true;
+  return node.is_structured() &&
+         std::any_of(node.begin(), node.end(), [&](const auto &child) {
+           return contains_node(child, matches);
+         });
+}
+
+bool solidity_convertert::passes_mapping(
+  const nlohmann::json &node,
+  bool in_array)
+{
+  const auto is_mapping_param = [in_array](const nlohmann::json &param) {
+    return param.contains("typeName") &&
+           (param["typeName"].value("nodeType", "") == "Mapping" ||
+            (in_array && is_array_of_mappings(param["typeName"])));
+  };
+  return contains_node(node, [&](const nlohmann::json &n) {
+    return n.value("nodeType", "") == "ParameterList" &&
+           std::any_of(
+             n["parameters"].begin(), n["parameters"].end(), is_mapping_param);
+  });
+}
+
+bool solidity_convertert::is_array_of_mappings(const nlohmann::json &node)
+{
+  if (!node.is_object() || !node.contains("typeDescriptions"))
+    return false;
+  const nlohmann::json &type = node["typeDescriptions"];
+  if (!type.contains("typeIdentifier") || !type["typeIdentifier"].is_string())
+    return false;
+  const std::string id = type["typeIdentifier"].get<std::string>();
+  const std::string array_prefix = "t_array$_";
+  size_t element = 0;
+  while (id.compare(element, array_prefix.size(), array_prefix) == 0)
+    element += array_prefix.size();
+  return element != 0 && id.compare(element, 10, "t_mapping$") == 0;
+}
+
+bool solidity_convertert::passes_mapping_array(const nlohmann::json &node)
+{
+  if (
+    node.contains("arguments") && node["arguments"].is_array() &&
+    std::any_of(
+      node["arguments"].begin(), node["arguments"].end(), is_array_of_mappings))
+    return true;
+
+  const std::string kind = node.value("nodeType", "");
+  if (kind == "Assignment")
+    return is_array_of_mappings(node);
+  if (!node.contains("expression"))
+    return false;
+  // a.f(), with f from a library; push and pop have no declaration
+  return (kind == "Return" ||
+          (kind == "MemberAccess" && node.contains("referencedDeclaration") &&
+           node["referencedDeclaration"].is_number())) &&
+         is_array_of_mappings(node["expression"]);
+}
+
 // Convert smart contracts into symbol tables
 bool solidity_convertert::convert()
 {
   // merge the input files
   merge_multi_files();
+  passes_mapping_arrays = contains_node(src_ast_json, passes_mapping_array);
+  // A reference to an element, or an array inside a mapping, needs the plain
+  // mappings to be handles too.
+  passes_mappings =
+    passes_mapping(src_ast_json) ||
+    (passes_mapping_arrays &&
+     contains_node(src_ast_json, [](const nlohmann::json &node) {
+       const std::string kind = node.value("nodeType", "");
+       if (kind == "Mapping")
+         return is_array_of_mappings(node["valueType"]);
+       return kind == "VariableDeclaration" && node.contains("typeName") &&
+              node["typeName"].value("nodeType", "") == "Mapping" &&
+              !node.value("stateVariable", false) &&
+              node.value("storageLocation", "") == "storage";
+     }));
 
   // By now the context should have the symbols of all ESBMC's intrinsics and
   // the dummy main We need to convert Solidity AST nodes to thstructe
@@ -172,7 +250,7 @@ bool solidity_convertert::convert()
 
     std::set<std::string> verifiable;
     for (const auto &cn : contractNamesList)
-      if (nonContractNamesList.find(cn) == nonContractNamesList.end())
+      if (!nonContractNamesList.contains(cn))
         verifiable.insert(cn);
 
     if (tgt_cnt_set.empty())
@@ -242,6 +320,18 @@ bool solidity_convertert::convert()
   };
   add_unique(absolute_path);
 
+  // An enum may be used before the contract or library that declares it is
+  // converted.
+  for (auto &node : nodes)
+  {
+    if (node["nodeType"] == "EnumDefinition")
+      add_enum_member_val(node);
+    else if (node["nodeType"] == "ContractDefinition")
+      for (auto &member : node["nodes"])
+        if (member["nodeType"] == "EnumDefinition")
+          add_enum_member_val(member);
+  }
+
   std::string old_path = absolute_path;
   // first round: handle definitions that can be outside of the contract
   // including struct, enum, interface, event, error, library, constant...
@@ -290,6 +380,9 @@ bool solidity_convertert::convert()
     // reset
     reset_auxiliary_vars();
   }
+
+  if (convert_super_functions())
+    return true;
 
   // add static instance
   // note that we populate the static instance in the end
@@ -391,7 +484,8 @@ void solidity_convertert::merge_multi_files()
   // =>
   //  contract A{}; contract B is A{};
   std::reverse(src_ast_json_array.begin(), src_ast_json_array.end());
-  std::vector<nlohmann::json> nodes, paths;
+  std::vector<nlohmann::json> nodes;
+  std::vector<nlohmann::json> paths;
   for (auto &ast_json : src_ast_json_array)
   {
     // store path node (SourceUnit)
@@ -439,7 +533,7 @@ void solidity_convertert::topological_sort(
   // relationships Calculate the in-degree for each node
   for (const auto &pair : graph)
   {
-    if (in_degree.find(pair.first) == in_degree.end())
+    if (!in_degree.contains(pair.first))
     {
       in_degree[pair.first] = 0;
     }
@@ -572,6 +666,7 @@ bool solidity_convertert::check_sol_ver()
   };
 
   bool found_pragma = false;
+  bool has_alternatives = false;
   std::optional<versiont> lower_bound;
   std::optional<versiont> upper_bound;
 
@@ -613,6 +708,10 @@ bool solidity_convertert::check_sol_ver()
           }
         }
 
+        // `^0.7.0 || ^0.8.0` admits a compiler below the highest bound.
+        if (std::find(literals.begin(), literals.end(), "||") != literals.end())
+          has_alternatives = true;
+
         std::string current_op;
 
         for (size_t i = 0; i < literals.size(); ++i)
@@ -648,12 +747,12 @@ bool solidity_convertert::check_sol_ver()
                   lower_bound = ver;
                 }
               }
-              else if (current_op == "<=" || current_op == "<")
+              else if (
+                (current_op == "<=" || current_op == "<") &&
+                (!upper_bound.has_value() || ver < upper_bound.value()))
+
               {
-                if (!upper_bound.has_value() || ver < upper_bound.value())
-                {
-                  upper_bound = ver;
-                }
+                upper_bound = ver;
               }
 
               i += len - 1;
@@ -680,6 +779,8 @@ bool solidity_convertert::check_sol_ver()
   versiont min_version = lower_bound.value();
   versiont v050 = {0, 5, 0};
   versiont v070 = {0, 7, 0};
+  has_checked_arithmetic =
+    !has_alternatives && min_version >= versiont{0, 8, 0};
 
   if (min_version < v050)
   {
@@ -760,12 +861,12 @@ bool solidity_convertert::populate_auxiliary_vars()
   // contract unknown; contract test is unknown
   // inheritanceMap[unknown] = {unknown, test}
   // inheritanceMap[test] = {test}
-  for (auto i : contractNamesMap)
+  for (const auto &i : contractNamesMap)
   {
     std::string cname = i.second;
     // add itself
     inheritanceMap[cname].insert(cname);
-    for (auto j : linearizedBaseList)
+    for (const auto &j : linearizedBaseList)
     {
       for (auto inherit_id : j.second)
       {
@@ -820,7 +921,7 @@ bool solidity_convertert::populate_auxiliary_vars()
   {
     for (const auto &base : contractNamesList)
     {
-      if (structureTypingMap[derived].count(base) > 0)
+      if (structureTypingMap[derived].contains(base))
         continue;
 
       // if derived implements all base functions by name+type
@@ -834,10 +935,11 @@ bool solidity_convertert::populate_auxiliary_vars()
 
   // add contract name string
   // const char * Base = &"Base"[0];
-  for (auto contract_name : contractNamesList)
+  for (const auto &contract_name : contractNamesList)
   {
     exprt _cname_expr;
-    std::string aux_cname, aux_cid;
+    std::string aux_cname;
+    std::string aux_cid;
     aux_cname = contract_name;
     aux_cid = "sol:@" + aux_cname;
 
@@ -852,7 +954,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     s.lvalue = true;
     s.static_lifetime = true; // static
     symbolt &_sym = *move_symbol_to_context(s);
-    solidity_gen_typecast(ns, string, ct);
+    c_implicit_typecast(string, ct, ns);
     _sym.set_value(string);
   }
 
@@ -864,7 +966,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     Bank_bind_cname_list[0] = Base;
   }
   */
-  for (auto _cname : contractNamesList)
+  for (const auto &_cname : contractNamesList)
   {
     std::unordered_set<std::string> cname_set;
     unsigned int length = 0;
@@ -875,12 +977,12 @@ bool solidity_convertert::populate_auxiliary_vars()
     if (length > 1)
     {
       // remove non-contract
-      for (auto non_cname : nonContractNamesList)
+      for (const auto &non_cname : nonContractNamesList)
       {
         if (non_cname == _cname)
           // we don't remove itself
           continue;
-        if (cname_set.count(non_cname) != 0)
+        if (cname_set.contains(non_cname))
           cname_set.erase(non_cname);
       }
       // update length
@@ -899,7 +1001,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     set_sol_type(arr_t, SolidityGrammar::SolType::ARRAY);
     set_sol_array_size(arr_t, std::to_string(length));
 
-    std::string aux_name, aux_id;
+    std::string aux_name;
+    std::string aux_id;
     aux_name = "$" + _cname + "_bind_cname_list";
     aux_id = "sol:@C@" + _cname + "@" + aux_name;
     symbolt s;
@@ -918,7 +1021,8 @@ bool solidity_convertert::populate_auxiliary_vars()
     }
 
     // f: initialize_bind_list
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(_cname, fname, fid);
     symbolt fs;
     code_typet ft;
@@ -941,7 +1045,7 @@ bool solidity_convertert::populate_auxiliary_vars()
     label.code() = code_skipt();
     fbody.operands().push_back(label);
 
-    for (auto str : cname_set)
+    for (const auto &str : cname_set)
     {
       // lhs
       exprt pos = constant_exprt(
@@ -952,7 +1056,7 @@ bool solidity_convertert::populate_auxiliary_vars()
       // rhs
       exprt cname_str;
       get_cname_expr(str, cname_str);
-      solidity_gen_typecast(ns, cname_str, ct);
+      c_implicit_typecast(cname_str, ct, ns);
       // assign
       exprt ass_expr = side_effect_exprt("assign", ct);
       ass_expr.copy_to_operands(idx, cname_str);
@@ -1049,7 +1153,8 @@ bool solidity_convertert::populate_auxiliary_vars()
   // initialize_$A_cname_bind_list(); ...
   for (const auto &contract_name : contractNamesList)
   {
-    std::string fname, fid;
+    std::string fname;
+    std::string fid;
     get_bind_cname_func_name(contract_name, fname, fid);
     side_effect_expr_function_callt bind_call;
     get_library_function_call_no_args(
@@ -1153,9 +1258,12 @@ bool solidity_convertert::populate_function_signature(
     merge_inheritance_ast(cname, json, dump);
   }
 
-  std::string func_name, func_id, visibility;
+  std::string func_name;
+  std::string func_id;
+  std::string visibility;
   code_typet type;
-  bool is_inherit, is_payable;
+  bool is_inherit;
+  bool is_payable;
   // check if the contract is library
 
   for (const auto &func_node : json["nodes"])
@@ -1184,15 +1292,14 @@ bool solidity_convertert::populate_function_signature(
       is_payable = func_node["stateMutability"] == "payable";
       is_inherit = func_node.contains("is_inherited");
 
-      funcSignatures[cname].push_back(
-        solidity_convertert::func_sig(
-          func_name,
-          func_id,
-          visibility,
-          type,
-          is_payable,
-          is_inherit,
-          is_library));
+      funcSignatures[cname].emplace_back(
+        func_name,
+        func_id,
+        visibility,
+        type,
+        is_payable,
+        is_inherit,
+        is_library);
     }
   }
 
@@ -1212,15 +1319,8 @@ bool solidity_convertert::populate_function_signature(
     type.return_type() = empty_typet();
     type.return_type().set("cpp_type", "void");
     is_inherit = false;
-    funcSignatures[cname].push_back(
-      solidity_convertert::func_sig(
-        func_name,
-        func_id,
-        visibility,
-        type,
-        is_payable,
-        is_inherit,
-        is_library));
+    funcSignatures[cname].emplace_back(
+      func_name, func_id, visibility, type, is_payable, is_inherit, is_library);
   }
 
   return false;

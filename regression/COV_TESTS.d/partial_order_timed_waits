@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_c11_timedlock
+regression/esbmc-unix/partial_order_c11_timedlock_fail
+regression/esbmc-unix/partial_order_c11_timedwait
+regression/esbmc-unix/partial_order_c11_timedwait_fail
+regression/esbmc-unix/partial_order_sem_timedwait
+regression/esbmc-unix/partial_order_sem_timedwait_fail

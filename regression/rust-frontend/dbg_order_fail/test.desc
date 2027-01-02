@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+assertion failed: seen.get\(\) == 21
+^VERIFICATION FAILED$

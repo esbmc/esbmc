@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -34,7 +35,7 @@ constexpr unsigned int UTF8_2_BYTE_MAX = 0x7FF;
 constexpr unsigned int UTF8_3_BYTE_MAX = 0xFFFF;
 constexpr unsigned int UTF8_4_BYTE_MAX = 0x10FFFF;
 
-static std::string utf8_encode(unsigned int int_value)
+std::string utf8_encode(unsigned int int_value)
 {
   /**
    * Convert an integer value into its UTF-8 character equivalent
@@ -99,7 +100,7 @@ std::string py_str_from_double(double d)
   // it when the strip above removed the fractional part entirely. Guard on a
   // trailing digit so non-numeric spellings (inf/nan) are left untouched.
   if (
-    str_val.find('.') == std::string::npos && !str_val.empty() &&
+    !str_val.contains('.') && !str_val.empty() &&
     std::isdigit(static_cast<unsigned char>(str_val.back())))
     str_val += ".0";
 
@@ -160,21 +161,13 @@ exprt function_call_expr::handle_chr(nlohmann::json &arg) const
   bool is_constant = false;
 
   // Check for unary minus: e.g., chr(-1)
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
-
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = -operand["value"].get<int>();
-      is_constant = true;
-    }
-    else
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in chr()");
+    int_value = -arg["operand"]["value"].get<int>();
+    is_constant = true;
   }
 
   // Handle integer input
@@ -331,7 +324,7 @@ function_call_expr::folded_char_array_codepoint(const exprt &e) const
   // ord(b"\xc3") into an error rather than 195.
   if (
     !e.is_constant() || !e.type().is_array() ||
-    e.type().subtype() != char_type() || !e.has_operands())
+    !type_utils::is_char_integer(e.type().subtype()) || !e.has_operands())
     return std::nullopt;
 
   symbolt folded;
@@ -386,8 +379,8 @@ exprt function_call_expr::handle_ord(nlohmann::json &arg) const
   {
     expr2tc expr2;
     migrate_expr(expr, expr2);
-    return migrate_expr_back(typecast2tc(
-      migrate_type(int_type()), typecast2tc(get_uint8_type(), expr2)));
+    return migrate_expr_back(
+      typecast2tc(long_long_int_type2(), typecast2tc(get_uint8_type(), expr2)));
   }
 
   // chr() folds a code point into a constant char array of its UTF-8 bytes;
@@ -410,6 +403,21 @@ exprt function_call_expr::handle_int_to_str(nlohmann::json &arg) const
   typet t = type_handler_.get_typet("str", str_val.size() + 1);
   return converter_.make_char_array_expr(
     std::vector<uint8_t>(str_val.begin(), str_val.end()), t);
+}
+
+// Raises OverflowError where @p value does not fit in @p length bytes, unless
+// @p signed_arg, the value passed as `signed`, is not a constant.
+static exprt guard_to_bytes_range(
+  python_converter &converter,
+  const exprt &value,
+  std::size_t length,
+  const nlohmann::json *signed_arg,
+  const nlohmann::json &call)
+{
+  if (signed_arg && (*signed_arg)["_type"] != "Constant")
+    return value;
+  const bool is_signed = signed_arg && (*signed_arg)["value"] == true;
+  return converter.guard_int_fits_bytes(value, length, is_signed, call);
 }
 
 exprt function_call_expr::handle_int_to_bytes() const
@@ -484,16 +492,20 @@ exprt function_call_expr::handle_int_to_bytes() const
         "int.to_bytes() currently expects a constant byteorder");
   }
 
+  value =
+    guard_to_bytes_range(converter_, value, length, keyword("signed"), call_);
+
   const typet bytes_type = type_handler_.get_typet("bytes", length);
   exprt result = gen_zero(bytes_type);
   const typet &elem_type = bytes_type.subtype();
 
-  if (!value.type().is_unsignedbv())
+  const type2tc value_type2 = python_expr::scalar_probe_type(value.type());
+  if (!is_unsignedbv_type(value_type2))
   {
     // Convert the source value to an unsigned integer type before extracting
     // individual bytes with shifts and masks.
     const unsigned width =
-      (value.type().is_signedbv() || value.type().is_unsignedbv())
+      (is_signedbv_type(value_type2) || is_unsignedbv_type(value_type2))
         ? std::max(1u, bv_width(value.type()))
         : 64;
     value = typecast_exprt(value, unsignedbv_typet(width));
@@ -573,7 +585,8 @@ exprt function_call_expr::build_float_conversion(
   const typet &float_type) const
 {
   if (!type_handler_.is_tagged_scalar_type(operand.type()))
-    return python_expr::build_typecast(operand, float_type);
+    return python_expr::build_typecast(
+      converter_.guard_int_to_float(operand, call_), float_type);
   return converter_.dynamic_type_handler_.build_numeric_conversion(
     to_value_expr(operand, converter_.ns),
     float_type,
@@ -595,26 +608,16 @@ exprt function_call_expr::handle_base_conversion(
   bool is_negative = false;
 
   // Extract integer value from argument
-  if (arg.contains("_type") && arg["_type"] == "UnaryOp")
+  if (
+    arg.value("_type", "") == "UnaryOp" && arg["op"]["_type"] == "USub" &&
+    arg["operand"].contains("value") &&
+    arg["operand"]["value"].is_number_integer())
   {
-    const auto &op = arg["op"];
-    const auto &operand = arg["operand"];
+    int_value = arg["operand"]["value"].get<long long>();
 
-    if (
-      op["_type"] == "USub" && operand.contains("value") &&
-      operand["value"].is_number_integer())
-    {
-      int_value = operand["value"].get<long long>();
-
-      // Treat -0 as 0 (consistent with Python behavior)
-      if (int_value != 0)
-        is_negative = true;
-    }
-    else
-    {
-      return converter_.get_exception_handler().gen_exception_raise(
-        "TypeError", "Unsupported UnaryOp in " + func_name + "()");
-    }
+    // Treat -0 as 0 (consistent with Python behavior)
+    if (int_value != 0)
+      is_negative = true;
   }
   else if (arg.contains("value") && arg["value"].is_number_integer())
   {
@@ -634,7 +637,9 @@ exprt function_call_expr::handle_base_conversion(
     try
     {
       exprt operand_expr = converter_.get_expr(arg);
-      if (!type_utils::is_integer_type(operand_expr.type()))
+      const type2tc operand_probe =
+        python_expr::scalar_probe_type(operand_expr.type());
+      if (!is_bv_type(operand_probe))
         return converter_.get_exception_handler().gen_exception_raise(
           "TypeError", func_name + "() argument must be an integer");
 
@@ -642,7 +647,7 @@ exprt function_call_expr::handle_base_conversion(
       migrate_expr(operand_expr, operand2);
       simplify(operand2);
       BigInt extracted;
-      if (!to_integer(operand2, extracted))
+      if (!to_integer(operand2, extracted) && extracted.is_int64())
       {
         int_value = static_cast<long long>(extracted.to_int64());
         if (int_value < 0)
@@ -650,14 +655,17 @@ exprt function_call_expr::handle_base_conversion(
       }
       else
       {
-        // Symbolic int — dispatch to the runtime OM matching this builtin.
-        // Feed the simplified operand, migrated back to the legacy exprt the
-        // string builder expects.
+        // Symbolic or wide int — dispatch to the runtime OM matching this
+        // builtin. Feed the simplified operand, migrated back to the legacy
+        // exprt the string builder expects.
         operand_expr = migrate_expr_back(operand2);
-        const std::string fn_name = func_name == "bin" ? "__python_int_to_bin"
-                                    : func_name == "hex"
-                                      ? "__python_int_to_hex"
-                                      : "__python_int_to_oct";
+        static const std::map<std::string, int> shifts = {
+          {"bin", 1}, {"oct", 3}, {"hex", 4}};
+        const exprt wide = converter_.get_string_handler().wide_int_to_text(
+          operand_expr, shifts.at(func_name), prefix[1]);
+        if (wide.is_not_nil())
+          return wide;
+        const std::string fn_name = "__python_int_to_" + func_name;
         return converter_.get_string_builder()
           .build_runtime_str_conversion_call(
             fn_name, long_long_int_type(), operand_expr);
@@ -743,10 +751,7 @@ exprt function_call_expr::handle_ascii() const
 
     // CPython prefers single quotes, switching to double quotes only when the
     // string contains ' but not ".
-    const char quote =
-      (s.find('\'') != std::string::npos && s.find('"') == std::string::npos)
-        ? '"'
-        : '\'';
+    const char quote = (s.contains('\'') && !s.contains('"')) ? '"' : '\'';
 
     // cp is a Unicode code point (<= 0x10FFFF), so an unsigned int holds it
     // and the widest escape is \U + 8 hex digits; using %08x (not %08lx) keeps
@@ -965,7 +970,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
   int width = 0;
   while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
   {
-    width = width * 10 + (s[i++] - '0');
+    width = (width * 10) + (s[i++] - '0');
     if (width > 1000000)
       return std::nullopt;
   }
@@ -981,7 +986,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
     prec = 0;
     while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i])))
     {
-      prec = prec * 10 + (s[i++] - '0');
+      prec = (prec * 10) + (s[i++] - '0');
       if (prec > 1000000)
         return std::nullopt;
     }
@@ -1093,7 +1098,7 @@ py_format_number(bool is_int, long long ival, double dval, const std::string &s)
         if (n < 0)
           return std::nullopt;
         digits.resize(static_cast<size_t>(n));
-        std::snprintf(&digits[0], static_cast<size_t>(n) + 1, f, p, ad);
+        std::snprintf(digits.data(), static_cast<size_t>(n) + 1, f, p, ad);
       }
       if (type == 'F' || type == 'E' || type == 'G')
         for (char &ch : digits)
@@ -1212,12 +1217,10 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
 
     symbolt true_sym;
     true_sym.set_value(migrate_expr(val.operands()[1]));
-    true_sym.set_type(migrate_type(true_sym.get_value().type()));
     auto true_text = extract_string_from_symbol(&true_sym);
 
     symbolt false_sym;
     false_sym.set_value(migrate_expr(val.operands()[2]));
-    false_sym.set_type(migrate_type(false_sym.get_value().type()));
     auto false_text = extract_string_from_symbol(&false_sym);
 
     if (cond.is_true())
@@ -1282,7 +1285,9 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
       result += *decoded;
     }
   }
-  else if (val.is_constant() && val.type().is_signedbv())
+  else if (
+    val.is_constant() &&
+    is_signedbv_type(python_expr::scalar_probe_type(val.type())))
   {
     auto decoded = decode_char(val);
     if (!decoded)
@@ -1290,10 +1295,9 @@ function_call_expr::extract_string_from_symbol(const symbolt *sym) const
     result += *decoded;
   }
   else
-  {
-    log_error("Unhandled symbol format in string extraction.");
+    // Not a constant string, e.g. a loop variable: callers fall back to the
+    // run-time value.
     return std::nullopt;
-  }
 
   return result;
 }
@@ -1316,12 +1320,8 @@ function_call_expr::handle_str_symbol_to_float(const symbolt *sym) const
   if (!value_opt)
     return std::nullopt;
 
-  std::string digits;
-  const bool separators_ok =
-    type_utils::strip_pep515_underscores(*value_opt, digits);
-  char *end = nullptr;
-  double dval = separators_ok ? std::strtod(digits.c_str(), &end) : 0.0;
-  if (!separators_ok || !end || end != digits.c_str() + digits.size())
+  double dval;
+  if (!type_utils::parse_py_float(*value_opt, dval))
     return std::nullopt;
   return from_double(dval, type_handler_.get_typet("float", 0));
 }

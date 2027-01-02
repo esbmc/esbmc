@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 20
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+9\s+late$
+^VERIFICATION FAILED$

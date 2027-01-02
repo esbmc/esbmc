@@ -1,0 +1,5 @@
+CORE
+main.py
+--python-check-exceptions IndexError --show-claims
+^Claim 1:$
+\A(?![\s\S]*^  division by zero$)[\s\S]*\Z

@@ -99,10 +99,22 @@ public:
   /// ASCII value this is also ascii().
   exprt build_repr(const exprt &value, const locationt &location);
 
+  /// Copy a string array into a fresh temporary and return the temporary.
+  /// Symex bounds a string model's loops only over a named object: a
+  /// literal's address does not constant-propagate into the callee (#7559).
+  exprt bind_string_to_tmp(
+    const exprt &str,
+    const std::string &name,
+    const locationt &location);
+
   /// The rendered text of one f-string replacement field.
   exprt format_fstring_part(const nlohmann::json &value);
 
   exprt build_nondet_string_fallback(const locationt &location);
+  exprt untyped_to_string(
+    const exprt &value,
+    const locationt &location,
+    bool repr = false);
 
   /// A bounded, NUL-terminated str of nondet content, as nondet_str() gives.
   exprt build_nondet_string(const locationt &location);
@@ -115,6 +127,25 @@ public:
 
   /// The nondet str buffer size: --nondet-str-length plus the NUL.
   static int nondet_str_buffer_size();
+  void assume_length_in_buffer(
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_nul_at(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_no_nul_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
+  void assume_printable_before(
+    const exprt &array,
+    const exprt &length,
+    int buffer_size,
+    const locationt &location);
 
   /**
    * @brief Extract string content from array operands
@@ -157,6 +188,17 @@ public:
   /// A spec on a value not folded at conversion time: a fixed-point float
   /// through its model, anything else as a nondet string.
   exprt format_runtime_value(const exprt &expr, const std::string &format);
+
+  /// The text of an int in base 10, or 2^shift when shift is not 0, through
+  /// __python_wide_int_to_base when --ir types it wider than 64 bits; nil for
+  /// any other operand.
+  exprt wide_int_to_text(
+    const exprt &expr,
+    int shift,
+    char prefix = 0,
+    bool upper = false,
+    int width = 0,
+    char fill = ' ');
 
   /**
    * @brief Convert f-string JSON to expression
@@ -280,6 +322,9 @@ public:
     const exprt &separator,
     const nlohmann::json &call_json);
 
+  /// Join the converted elements of a join() literal with `separator`.
+  exprt join_items(const exprt &separator, const std::vector<exprt> &items);
+
   /// Convert a join() literal's elements into `elem_exprs`. Returns a TypeError
   /// raise for an element that is known not to be a str, nil otherwise.
   exprt convert_join_items(
@@ -306,6 +351,33 @@ public:
     const nlohmann::json &call_json);
 
   /**
+   * @brief The str a tagged argument of str method `method` holds, after
+   * raising TypeError on the paths where it holds another type. Any other
+   * argument is returned unchanged.
+   */
+  exprt read_tagged_str_argument(
+    const exprt &argument,
+    const std::string &method,
+    const locationt &location);
+
+  /// @p receiver, held in a temporary when it is not a symbol, so that it can
+  /// be read more than once; @p refusal stops the conversion where it cannot.
+  exprt held_tagged_receiver(
+    const exprt &receiver,
+    const nlohmann::json &call_json,
+    const std::string &refusal);
+
+  /// The char pointer of the str @p tagged holds, behind a guard raising
+  /// @p exception with @p message where it holds another type. @p refusal
+  /// stops the conversion where no guard can be planted.
+  exprt read_tagged_str(
+    const exprt &tagged,
+    const std::string &exception,
+    const std::string &message,
+    const std::string &refusal,
+    const locationt &location);
+
+  /**
    * @brief Try fast-path folding for len() when argument is string-like.
    *
    * Returns non-nil when a compile-time or cheap symbolic shortcut is
@@ -316,6 +388,8 @@ public:
     const nlohmann::json &call_json,
     const exprt &arg_expr);
   exprt char_array_type_length(const exprt &arg_expr) const;
+  /// The code points of the str @p str points to, counted at run time.
+  exprt codepoint_length(const exprt &str);
 
   // String method operations
 
@@ -675,6 +749,12 @@ public:
     const locationt &location,
     bool keepends = false);
 
+  exprt unfolded_format_field(
+    const nlohmann::json &value,
+    const std::string &spec,
+    const std::string &reason,
+    const locationt &location);
+
   /**
    * @brief Handle str.format() method (minimal support, constant-only)
    */
@@ -682,6 +762,11 @@ public:
     const nlohmann::json &call,
     const exprt &string_obj,
     const locationt &location);
+
+  /// Runs the arguments of str.format() for their effects: the text of the
+  /// result is folded or arbitrary, which drops an exception they raise
+  /// (#13732).
+  void evaluate_format_arguments(const nlohmann::json &call);
 
   /**
    * @brief Handle str.partition() method (constant-only support)
@@ -739,12 +824,22 @@ public:
   exprt
   handle_string_istitle(const exprt &string_obj, const locationt &location);
 
+  exprt
+  handle_string_isprintable(const exprt &string_obj, const locationt &location);
+
+  exprt call_str_predicate_model(
+    const std::string &name,
+    const exprt &string_obj,
+    const locationt &location);
+
   /**
    * @brief Handle str.isidentifier() method
    */
   exprt handle_string_isidentifier(
     const exprt &string_obj,
     [[maybe_unused]] const locationt &location);
+
+  std::string fill_character(const exprt &fill_arg, const std::string &method);
 
   /**
    * @brief Handle str.center() method (constant-only support)
@@ -917,6 +1012,12 @@ public:
   handle_ord_conversion(const exprt &string_obj, const locationt &location);
 
 private:
+  exprt compare_str_or_none(
+    const std::string &op,
+    exprt &lhs,
+    exprt &rhs,
+    const nlohmann::json &element);
+
   python_converter &converter_;
   contextt &symbol_table_;
   type_handler &type_handler_;
@@ -929,6 +1030,13 @@ private:
 
   // Helper methods for internal use
   bool try_extract_const_string_expr(const exprt &expr, std::string &out);
+  exprt format_runtime_padding(
+    const exprt &expr,
+    const std::string &format,
+    const std::string &presentation,
+    int width,
+    char align,
+    char fill);
 
   /**
    * @brief Create a character array expression
@@ -940,11 +1048,9 @@ private:
     const std::vector<unsigned char> &chars,
     const typet &type);
 
-  /// A one-character str holding the char `expr`.
-  exprt char_to_string(const exprt &expr);
-
   exprt constant_to_string(const exprt &expr);
 
+  exprt list_to_string(const exprt &expr);
   exprt pointer_to_string(const exprt &expr);
 
   exprt build_string_index_result(
@@ -970,10 +1076,16 @@ private:
   const symbolt *find_foldable_symbol(const std::string &symbol_id);
   exprt symbol_to_string(const exprt &expr);
   symbolt *find_cached_c_function_symbol(const std::string &symbol_id);
+  symbolt *find_search_model(const std::string &name);
   exprt try_len_fast_path_from_constant_arg(
     const nlohmann::json &arg_json,
     const exprt &arg_expr);
   exprt try_len_fast_path_from_name_arg(const nlohmann::json &arg_json);
+  bool is_single_binding(const std::string &var_name);
+  exprt recorded_length(const nlohmann::json &arg_json, const exprt &arg_expr);
+  exprt type_or_parameter_length(
+    const nlohmann::json &call_json,
+    const exprt &arg_expr);
 
   /**
    * @brief Convert float bits to string representation
@@ -988,6 +1100,9 @@ private:
     int precision);
 
 public:
+  /// A one-character str holding the char `expr`.
+  exprt char_to_string(const exprt &expr);
+
   /**
    * @brief Render a constant double as CPython's str()/repr() would: the
    *        shortest decimal string that reads back as the same double.

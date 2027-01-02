@@ -17,6 +17,11 @@ tracking during symbolic execution) and by `value_set_analysist` (a flow- and
 context-insensitive fixpoint computed before symex via the
 `static_analysist<value_set_domaint>` framework).
 
+The directory uses only IREP2 (`expr2tc`, `type2tc`). Attributes that no IREP2
+type holds, such as an object's explicit alignment or constness, are read
+through `symbolt` accessors. CI enforces this with
+`scripts/irep2-migration/check_legacy_free.sh`.
+
 ## Why this is non-trivial
 
 The C standard requires every data object to have a byte representation:
@@ -462,7 +467,8 @@ Steps:
 Failed symbols are fresh free variables named `symex::invalid_object<N>`
 (`invalid_counter` is `thread_local` to keep names unique under parallel
 symex). They serve as well-typed placeholder rvalues so the formula remains
-valid when the access is guaranteed to fail.
+valid when the access is guaranteed to fail. Scalar reads of one unresolvable
+location share a symbol until memory may change (`unresolved_read`).
 
 #### 3. Reference building — `build_reference_to` / `build_reference_rec`
 
@@ -575,10 +581,9 @@ builders use to prune cases (especially for array element accesses).
 When the dereferencing code cannot produce a sensible reference — unknown
 points-to, bad base type, etc. — it falls back to a fresh free symbol of the
 required type, declared in the context passed to `dereferencet`'s
-constructor. Names are `symex::invalid_object<N>`, where `N` is drawn from a
-`thread_local` counter. The pre-existing `failed_symbol` machinery on
-pointer types (queried via `dereference_callbackt::has_failed_symbol`) is
-flagged as legacy in `dereference.h` and will be removed.
+constructor, unless symex still holds the symbol an earlier read of the same
+location got. Names are `symex::invalid_object<N>`, where `N` is drawn from a
+`thread_local` counter.
 
 ## Example walkthrough
 
@@ -688,8 +693,6 @@ still runs but the bounds assertion becomes reachable and reportable.
 
 ## Known rough edges
 
-* `dereference_callbackt::has_failed_symbol` is documented as legacy in
-  `dereference.h`.
 * `dereference_callbackt::rename`'s default implementation is a no-op; the
   symex override performs SSA renaming and constant substitution. It is
   invoked on index operands in `dereference_expr_nonscalar` so indices with

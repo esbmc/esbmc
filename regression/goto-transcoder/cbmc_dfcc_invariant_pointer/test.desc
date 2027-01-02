@@ -1,0 +1,4 @@
+CORE
+cbmc_dfcc_invariant_pointer.goto
+--binary
+^VERIFICATION SUCCESSFUL$

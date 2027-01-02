@@ -1,59 +1,44 @@
 #include <python-frontend/consteval/python_consteval.h>
+#include <big-int/bigint.hh>
+#include <python-frontend/math/python_round.h>
+#include <python-frontend/string/char_utils.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <functional>
 #include <unordered_set>
 
-static double round_ties_to_even_consteval(const double value)
+// round(x) or round(x, ndigits) as CPython computes it. Answers nullopt where
+// the converter decides: a result outside long long or an OverflowError.
+static std::optional<PyConstValue>
+eval_round(const PyConstValue &x, const std::optional<long long> ndigits)
 {
-  const double lower = std::floor(value);
-  const double diff = value - lower;
-  constexpr double tie_eps = 1e-12;
-
-  if (diff < 0.5 - tie_eps)
-    return lower;
-  if (diff > 0.5 + tie_eps)
-    return lower + 1.0;
-
-  const double parity = std::fmod(std::fabs(lower), 2.0);
-  const bool lower_is_even =
-    parity < tie_eps || std::fabs(parity - 2.0) < tie_eps;
-  return lower_is_even ? lower : lower + 1.0;
-}
-
-static double
-round_to_ndigits_ties_even_consteval(const double value, const int ndigits)
-{
-  auto round_ld_ties_even = [](const long double v) -> long double {
-    const long double lower = std::floor(v);
-    const long double diff = v - lower;
-    constexpr long double tie_eps = 1e-15L;
-
-    if (diff < 0.5L - tie_eps)
-      return lower;
-    if (diff > 0.5L + tie_eps)
-      return lower + 1.0L;
-
-    const long double parity = std::fmod(std::fabs(lower), 2.0L);
-    const bool lower_is_even =
-      parity < tie_eps || std::fabs(parity - 2.0L) < tie_eps;
-    return lower_is_even ? lower : lower + 1.0L;
-  };
-
-  long double scale = 1.0L;
-  if (ndigits >= 0)
+  const int n =
+    ndigits ? static_cast<int>(std::clamp<long long>(*ndigits, -1000, 1000))
+            : 0;
+  // bool is an int subclass, and round() of either gives an int
+  if (x.kind == PyConstValue::INT || x.kind == PyConstValue::BOOL)
   {
-    for (int i = 0; i < ndigits; ++i)
-      scale *= 10.0L;
-    return static_cast<double>(
-      round_ld_ties_even(static_cast<long double>(value) * scale) / scale);
+    const std::optional<long long> rounded = round_int_to_ndigits(
+      x.kind == PyConstValue::BOOL ? x.bool_val : x.int_val, n);
+    if (!rounded)
+      return std::nullopt;
+    return PyConstValue::make_int(*rounded);
   }
-
-  for (int i = 0; i < -ndigits; ++i)
-    scale *= 10.0L;
-  return static_cast<double>(
-    round_ld_ties_even(static_cast<long double>(value) / scale) * scale);
+  if (x.kind != PyConstValue::FLOAT)
+    return std::nullopt;
+  if (ndigits)
+  {
+    const std::optional<double> rounded =
+      round_to_ndigits_ties_even(x.float_val, n);
+    if (!rounded)
+      return std::nullopt;
+    return PyConstValue::make_float(*rounded);
+  }
+  const double rounded = round_ties_to_even(x.float_val);
+  if (!(rounded >= -9223372036854775808.0 && rounded < 9223372036854775808.0))
+    return std::nullopt;
+  return PyConstValue::make_int(static_cast<long long>(rounded));
 }
 
 bool PyConstValue::is_truthy() const
@@ -75,6 +60,54 @@ bool PyConstValue::is_truthy() const
     return !tuple_val.empty();
   }
   return false;
+}
+
+// A Python int does not wrap: give up on a result outside long long range
+// rather than fold a wrapped value (#10254).
+static std::optional<PyConstValue> make_checked_int(const BigInt &v)
+{
+  if (!v.is_int64())
+    return std::nullopt;
+  return PyConstValue::make_int(v.to_int64());
+}
+
+static std::optional<PyConstValue>
+eval_int_binop(const std::string &op, long long lhs, long long rhs)
+{
+  const BigInt l(lhs);
+  const BigInt r(rhs);
+  if (op == "Add")
+    return make_checked_int(l + r);
+  if (op == "Sub")
+    return make_checked_int(l - r);
+  if (op == "Mult")
+    return make_checked_int(l * r);
+  if (op == "FloorDiv" || op == "Mod")
+  {
+    if (r.is_zero())
+      return std::nullopt;
+    // BigInt division truncates; Python floors, and % takes the divisor's sign.
+    BigInt q = l / r;
+    BigInt rem = l - q * r;
+    if (!rem.is_zero() && l.is_negative() != r.is_negative())
+    {
+      q -= 1;
+      rem += r;
+    }
+    return make_checked_int(op == "FloorDiv" ? q : rem);
+  }
+  if (op == "Pow")
+  {
+    if (rhs < 0)
+      return std::nullopt; // Would produce float
+    if (rhs > 64)
+      return std::nullopt; // Exponent too large for safe const-eval
+    BigInt result = 1;
+    for (long long i = 0; i < rhs; ++i)
+      result *= l;
+    return make_checked_int(result);
+  }
+  return std::nullopt;
 }
 
 // CPython int/float equality is exact. A double equals a long long only when
@@ -125,7 +158,7 @@ static bool pyconst_equal(const PyConstValue &lhs, const PyConstValue &rhs)
   case PyConstValue::FLOAT:
     return lhs.float_val == rhs.float_val;
   case PyConstValue::STRING:
-    return lhs.string_val == rhs.string_val;
+    return lhs.from_bytes == rhs.from_bytes && lhs.string_val == rhs.string_val;
   case PyConstValue::TUPLE:
   case PyConstValue::LIST:
     if (lhs.tuple_val.size() != rhs.tuple_val.size())
@@ -138,6 +171,85 @@ static bool pyconst_equal(const PyConstValue &lhs, const PyConstValue &rhs)
     return true;
   }
   return false;
+}
+
+// A STRING of the same type as `like`: bytes stay bytes.
+static PyConstValue same_kind_string(const PyConstValue &like, std::string s)
+{
+  PyConstValue value = PyConstValue::make_string(s);
+  value.from_bytes = like.from_bytes;
+  return value;
+}
+
+// An item of a str is a one-character str; of bytes, an int (b"ab"[0] == 97).
+static PyConstValue sequence_item(const PyConstValue &seq, char c)
+{
+  if (seq.from_bytes)
+    return PyConstValue::make_int(static_cast<unsigned char>(c));
+  return PyConstValue::make_string(std::string(1, c));
+}
+
+// bytes + str raises TypeError, so only a same-type pair folds.
+static std::optional<PyConstValue>
+concat_strings(const PyConstValue &lhs, const PyConstValue &rhs)
+{
+  if (lhs.from_bytes != rhs.from_bytes)
+    return std::nullopt;
+  return same_kind_string(lhs, lhs.string_val + rhs.string_val);
+}
+
+// A substring argument of another type raises TypeError: b"ab".find("a").
+static bool is_needle_for(const PyConstValue &recv, const PyConstValue &sub)
+{
+  return sub.kind == PyConstValue::STRING && sub.from_bytes == recv.from_bytes;
+}
+
+// str methods that bytes lacks: on bytes they raise AttributeError.
+static bool is_str_only_method(const std::string &m)
+{
+  return m == "casefold" || m == "isdecimal" || m == "isprintable";
+}
+
+// Whether the bytes of @p recv decide its method @p m. A str predicate goes by
+// code point, which a character beyond ASCII needs a Unicode table for.
+static bool folds_by_bytes(const PyConstValue &recv, const std::string &m)
+{
+  if (recv.from_bytes)
+    return !is_str_only_method(m);
+  return !m.starts_with("is") || m == "isascii" ||
+         std::all_of(
+           recv.string_val.begin(), recv.string_val.end(), [](unsigned char c) {
+             return c < 0x80;
+           });
+}
+
+// A comparison of two STRINGs. bytes never equal a str; ordering them raises
+// TypeError, which is left to the converter.
+static std::optional<bool> compare_strings(
+  const PyConstValue &lhs,
+  const PyConstValue &rhs,
+  const std::string &op)
+{
+  if (lhs.from_bytes != rhs.from_bytes)
+  {
+    if (op == "Eq" || op == "NotEq")
+      return op == "NotEq";
+    return std::nullopt;
+  }
+  const int cmp = lhs.string_val.compare(rhs.string_val);
+  if (op == "Eq")
+    return cmp == 0;
+  if (op == "NotEq")
+    return cmp != 0;
+  if (op == "Lt")
+    return cmp < 0;
+  if (op == "LtE")
+    return cmp <= 0;
+  if (op == "Gt")
+    return cmp > 0;
+  if (op == "GtE")
+    return cmp >= 0;
+  return std::nullopt;
 }
 
 python_consteval::python_consteval(
@@ -177,20 +289,22 @@ static bool body_has_stmt_kind(
     for (const char *k : kinds)
       if (t == k)
         return true;
-    if (stmt.contains("body") && stmt["body"].is_array())
-      if (body_has_stmt_kind(stmt["body"], kinds))
-        return true;
-    if (stmt.contains("orelse") && stmt["orelse"].is_array())
-      if (body_has_stmt_kind(stmt["orelse"], kinds))
-        return true;
+    if (
+      (stmt.contains("body") && stmt["body"].is_array()) &&
+      (body_has_stmt_kind(stmt["body"], kinds)))
+      return true;
+    if (
+      (stmt.contains("orelse") && stmt["orelse"].is_array()) &&
+      (body_has_stmt_kind(stmt["orelse"], kinds)))
+      return true;
   }
   return false;
 }
 
-// PyConstValue has no bytes kind: a bytes literal evaluates to the str of its
-// text, so b"ab"[0] would fold to "a" instead of 97. Expression-level folds
-// of bytes methods rely on that, but a user function returning or receiving
-// bytes must not be folded to a str.
+// PyConstValue has no bytes kind: a bytes literal evaluates to a STRING marked
+// from_bytes, and the call-site fold in converter_funcall builds every STRING
+// result as a str. A user function returning or receiving bytes must not be
+// folded to a str.
 static bool contains_bytes_literal(const nlohmann::json &node)
 {
   if (node.is_object() && node.contains("encoded_bytes"))
@@ -473,7 +587,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
 
       if (
         t == "Attribute" && node.contains("value") &&
-        !pure_methods.count(node.value("attr", "")))
+        !pure_methods.contains(node.value("attr", "")))
         poison(node["value"]);
       else if (
         t == "Subscript" && node.contains("value") && node.contains("ctx") &&
@@ -485,7 +599,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
         const bool pure_callee =
           node.contains("func") && node["func"].is_object() &&
           node["func"].value("_type", "") == "Name" &&
-          pure_builtins.count(node["func"].value("id", ""));
+          pure_builtins.contains(node["func"].value("id", ""));
         // A pure builtin neither mutates nor returns an alias of a bare Name
         // argument (min(l) yields an element, unaliasable by the immutable-
         // element seed gate), so those are exempt. A container-literal
@@ -621,7 +735,7 @@ void python_consteval::seed_globals(Env &env)
       if (!target.contains("_type") || target["_type"] != "Name")
         return;
       const std::string name = target["id"].get<std::string>();
-      if (write_count[name] != 1 || global_rebound.count(name))
+      if (write_count[name] != 1 || global_rebound.contains(name))
         return;
       auto val = eval_expr(value, env);
       if (!val)
@@ -633,7 +747,7 @@ void python_consteval::seed_globals(Env &env)
       // above are sufficient.
       if (val->kind == PyConstValue::LIST || val->kind == PyConstValue::TUPLE)
       {
-        if (container_unsafe.count(name))
+        if (container_unsafe.contains(name))
           return;
         for (const auto &e : val->tuple_val)
           if (!is_recursively_immutable(e))
@@ -730,13 +844,27 @@ bool python_consteval::bind_target(
   return false;
 }
 
+// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
+// here are byte-wise, while CPython counts code points (#7552).
+static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
+{
+  if (std::any_of(s.begin(), s.end(), [](char c) {
+        return static_cast<unsigned char>(c) >= 0x80;
+      }))
+    return std::nullopt;
+  return PyConstValue::make_string(s);
+}
+
 bool python_consteval::resolve_str_window(
   const nlohmann::json &args,
   const Env &env,
-  long long sz,
+  const PyConstValue &str,
   long long &start,
   long long &end)
 {
+  if (!str.from_bytes && !ascii_string_constant(str.string_val))
+    return false;
+  const long long sz = static_cast<long long>(str.string_val.size());
   start = 0;
   end = sz;
   if (args.size() >= 2)
@@ -757,11 +885,55 @@ bool python_consteval::resolve_str_window(
     start += sz;
   if (end < 0)
     end += sz;
-  start = std::max<long long>(0, std::min(start, sz));
+  // As in CPython, start is not clamped to the length: a window that starts
+  // past its end holds no match, not even ''.
+  start = std::max<long long>(0, start);
   end = std::max<long long>(0, std::min(end, sz));
-  if (end < start)
-    end = start;
   return true;
+}
+
+// str.count over the window resolve_str_window gives: '' matches at every
+// position, and a window that starts past its end holds nothing.
+static long long count_in_window(
+  const std::string &s,
+  const std::string &needle,
+  long long start,
+  long long end)
+{
+  if (start > end)
+    return 0;
+  if (needle.empty())
+    return end - start + 1;
+  long long c = 0;
+  size_t pos = static_cast<size_t>(start);
+  auto limit = static_cast<size_t>(end);
+  while (pos + needle.size() <= limit)
+  {
+    if (s.compare(pos, needle.size(), needle) == 0)
+    {
+      ++c;
+      pos += needle.size();
+    }
+    else
+      ++pos;
+  }
+  return c;
+}
+
+// Index in s of the first (last if reverse) needle in s[start:end], or npos.
+static size_t find_in_window(
+  const std::string &s,
+  const std::string &needle,
+  long long start,
+  long long end,
+  bool reverse)
+{
+  if (start > end)
+    return std::string::npos;
+  const std::string window =
+    s.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
+  size_t pos = reverse ? window.rfind(needle) : window.find(needle);
+  return pos == std::string::npos ? pos : static_cast<size_t>(start) + pos;
 }
 
 std::optional<python_consteval::StmtResult>
@@ -839,32 +1011,16 @@ python_consteval::exec_stmt(const nlohmann::json &stmt, Env &env)
     const std::string &op = stmt["op"]["_type"];
     PyConstValue &lhs = it->second;
 
-    if (op == "Add")
-    {
-      if (lhs.kind == PyConstValue::INT && rhs->kind == PyConstValue::INT)
-        lhs.int_val += rhs->int_val;
-      else if (
-        lhs.kind == PyConstValue::STRING && rhs->kind == PyConstValue::STRING)
-        lhs.string_val += rhs->string_val;
-      else
-        return std::nullopt;
-    }
-    else if (op == "Sub")
-    {
-      if (lhs.kind == PyConstValue::INT && rhs->kind == PyConstValue::INT)
-        lhs.int_val -= rhs->int_val;
-      else
-        return std::nullopt;
-    }
-    else if (op == "Mult")
-    {
-      if (lhs.kind == PyConstValue::INT && rhs->kind == PyConstValue::INT)
-        lhs.int_val *= rhs->int_val;
-      else
-        return std::nullopt;
-    }
-    else
+    std::optional<PyConstValue> result;
+    if (lhs.kind == PyConstValue::INT && rhs->kind == PyConstValue::INT)
+      result = eval_int_binop(op, lhs.int_val, rhs->int_val);
+    else if (
+      op == "Add" && lhs.kind == PyConstValue::STRING &&
+      rhs->kind == PyConstValue::STRING)
+      result = concat_strings(lhs, *rhs);
+    if (!result)
       return std::nullopt;
+    lhs = *result;
 
     return StmtResult{StmtResult::NORMAL, {}};
   }
@@ -942,7 +1098,7 @@ python_consteval::exec_stmt(const nlohmann::json &stmt, Env &env)
         if (--iteration_budget_ <= 0)
           return std::nullopt;
 
-        env[var_name] = PyConstValue::make_string(std::string(1, c));
+        env[var_name] = sequence_item(*iter_val, c);
         auto result = exec_block(stmt["body"], env);
         if (!result)
           return std::nullopt;
@@ -1018,15 +1174,26 @@ python_consteval::exec_stmt(const nlohmann::json &stmt, Env &env)
   return std::nullopt; // Unsupported statement type
 }
 
-// string_val holds UTF-8 bytes, and len, indexing, slicing, iteration and find
-// here are byte-wise, while CPython counts code points (#7552).
-static std::optional<PyConstValue> ascii_string_constant(const std::string &s)
+// A str reaches here as a call's argument too, not only as a literal (#7552).
+static std::optional<PyConstValue> ascii_string_len(const std::string &s)
 {
-  if (std::any_of(s.begin(), s.end(), [](char c) {
-        return static_cast<unsigned char>(c) >= 0x80;
-      }))
+  if (!ascii_string_constant(s))
     return std::nullopt;
-  return PyConstValue::make_string(s);
+  return PyConstValue::make_int(static_cast<long long>(s.size()));
+}
+
+// A case mapping of a str folds only ASCII text: std::toupper and
+// std::tolower keep each byte of a multi-byte character, where the str model
+// maps the character (#13063). bytes map only ASCII bytes, as these do.
+template <typename Map>
+static auto ascii_case_map(bool from_bytes, Map map)
+{
+  return
+    [from_bytes, map](const std::string &x) -> std::optional<PyConstValue> {
+      if (!from_bytes && !ascii_string_constant(x))
+        return std::nullopt;
+      return map(x);
+    };
 }
 
 std::optional<PyConstValue>
@@ -1058,7 +1225,12 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       return PyConstValue{
         PyConstValue::FLOAT, false, 0, val.get<double>(), "", {}};
     if (val.is_string())
-      return ascii_string_constant(val.get_ref<const std::string &>());
+    {
+      auto str = ascii_string_constant(val.get_ref<const std::string &>());
+      if (str)
+        str->from_bytes = node.contains("encoded_bytes");
+      return str;
+    }
     return std::nullopt;
   }
 
@@ -1110,7 +1282,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     if (op == "USub")
     {
       if (operand->kind == PyConstValue::INT)
-        return PyConstValue::make_int(-operand->int_val);
+        return make_checked_int(-BigInt(operand->int_val));
       if (operand->kind == PyConstValue::FLOAT)
         return PyConstValue{
           PyConstValue::FLOAT, false, 0, -operand->float_val, "", {}};
@@ -1143,7 +1315,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     if (
       op == "Add" && left->kind == PyConstValue::STRING &&
       right->kind == PyConstValue::STRING)
-      return PyConstValue::make_string(left->string_val + right->string_val);
+      return concat_strings(*left, *right);
 
     // String repetition
     if (
@@ -1151,10 +1323,10 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       right->kind == PyConstValue::INT)
     {
       if (right->int_val <= 0)
-        return PyConstValue::make_string("");
+        return same_kind_string(*left, "");
       const std::size_t unit_len = left->string_val.size();
       if (unit_len == 0)
-        return PyConstValue::make_string("");
+        return same_kind_string(*left, "");
       const long long repeat = right->int_val;
       if (repeat > static_cast<long long>(10000 / unit_len))
         return std::nullopt; // Result too large for safe constant-folding
@@ -1162,46 +1334,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       result.reserve(unit_len * static_cast<std::size_t>(repeat));
       for (long long i = 0; i < repeat; ++i)
         result += left->string_val;
-      return PyConstValue::make_string(result);
+      return same_kind_string(*left, result);
     }
 
     // Integer arithmetic
     if (left->kind == PyConstValue::INT && right->kind == PyConstValue::INT)
     {
-      long long l = left->int_val, r = right->int_val;
-      if (op == "Add")
-        return PyConstValue::make_int(l + r);
-      if (op == "Sub")
-        return PyConstValue::make_int(l - r);
-      if (op == "Mult")
-        return PyConstValue::make_int(l * r);
-      if (op == "FloorDiv")
-      {
-        if (r == 0)
-          return std::nullopt;
-        return PyConstValue::make_int(l / r);
-      }
-      if (op == "Mod")
-      {
-        if (r == 0)
-          return std::nullopt;
-        long long result = l % r;
-        // Python mod always returns non-negative for positive divisor
-        if (result != 0 && ((result < 0) != (r < 0)))
-          result += r;
-        return PyConstValue::make_int(result);
-      }
-      if (op == "Pow")
-      {
-        if (r < 0)
-          return std::nullopt; // Would produce float
-        if (r > 64)
-          return std::nullopt; // Exponent too large for safe const-eval
-        long long result = 1;
-        for (long long i = 0; i < r; ++i)
-          result *= l;
-        return PyConstValue::make_int(result);
-      }
+      return eval_int_binop(op, left->int_val, right->int_val);
     }
 
     return std::nullopt;
@@ -1273,28 +1412,19 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         left_val->kind == PyConstValue::STRING &&
         right_val->kind == PyConstValue::STRING)
       {
-        int cmp = left_val->string_val.compare(right_val->string_val);
-        if (cmp_op == "Eq")
-          result = cmp == 0;
-        else if (cmp_op == "NotEq")
-          result = cmp != 0;
-        else if (cmp_op == "Lt")
-          result = cmp < 0;
-        else if (cmp_op == "LtE")
-          result = cmp <= 0;
-        else if (cmp_op == "Gt")
-          result = cmp > 0;
-        else if (cmp_op == "GtE")
-          result = cmp >= 0;
-        else
+        const std::optional<bool> cmp =
+          compare_strings(*left_val, *right_val, cmp_op);
+        if (!cmp)
           return std::nullopt;
+        result = *cmp;
       }
       // Integer comparison
       else if (
         left_val->kind == PyConstValue::INT &&
         right_val->kind == PyConstValue::INT)
       {
-        long long l = left_val->int_val, r = right_val->int_val;
+        long long l = left_val->int_val;
+        long long r = right_val->int_val;
         if (cmp_op == "Eq")
           result = l == r;
         else if (cmp_op == "NotEq")
@@ -1362,9 +1492,14 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       return std::nullopt;
 
     const auto &slice = node["slice"];
+    const std::string slice_type = slice.value("_type", "");
+    if (
+      (slice_type == "Constant" || slice_type == "Name") &&
+      !ascii_string_constant(obj->string_val))
+      return std::nullopt;
 
     // Simple index: s[i]
-    if (slice.contains("_type") && slice["_type"] == "Constant")
+    if (slice_type == "Constant")
     {
       if (!slice["value"].is_number_integer())
         return std::nullopt;
@@ -1377,12 +1512,11 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       if (idx < 0 || idx >= len)
         return std::nullopt; // Index out of range
 
-      return PyConstValue::make_string(
-        std::string(1, obj->string_val[static_cast<size_t>(idx)]));
+      return sequence_item(*obj, obj->string_val[static_cast<size_t>(idx)]);
     }
 
     // Variable index: s[var]
-    if (slice.contains("_type") && slice["_type"] == "Name")
+    if (slice_type == "Name")
     {
       auto idx_val = eval_expr(slice, env);
       if (!idx_val || idx_val->kind != PyConstValue::INT)
@@ -1396,14 +1530,14 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       if (idx < 0 || idx >= len)
         return std::nullopt;
 
-      return PyConstValue::make_string(
-        std::string(1, obj->string_val[static_cast<size_t>(idx)]));
+      return sequence_item(*obj, obj->string_val[static_cast<size_t>(idx)]);
     }
 
     // Slice: s[start:stop:step]
-    if (slice.contains("_type") && slice["_type"] == "Slice")
+    if (slice_type == "Slice")
     {
-      std::optional<long long> start, stop;
+      std::optional<long long> start;
+      std::optional<long long> stop;
       long long step = 1;
 
       if (slice.contains("lower") && !slice["lower"].is_null())
@@ -1432,8 +1566,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return std::nullopt; // ValueError in Python
       }
 
-      return PyConstValue::make_string(
-        slice_string(obj->string_val, start, stop, step));
+      return same_kind_string(
+        *obj, slice_string(obj->string_val, start, stop, step));
     }
 
     return std::nullopt;
@@ -1546,16 +1680,25 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       {
         const std::string &s = recv->string_val;
         const std::string &m = node["func"]["attr"].get<std::string>();
+        if (!folds_by_bytes(*recv, m))
+          return std::nullopt;
         const auto &args_arr = node["args"];
+        const bool str_ws = !recv->from_bytes;
 
         auto unary = [&](auto &&op) -> std::optional<PyConstValue> {
           if (!args_arr.empty())
             return std::nullopt;
-          return op(s);
+          std::optional<PyConstValue> folded = op(s);
+          if (folded && folded->kind == PyConstValue::STRING)
+            folded->from_bytes = recv->from_bytes;
+          return folded;
+        };
+        auto case_map = [&](const auto &op) {
+          return unary(ascii_case_map(recv->from_bytes, op));
         };
 
         if (m == "swapcase")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
             {
@@ -1569,7 +1712,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "upper")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
               c =
@@ -1578,7 +1721,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "lower" || m == "casefold")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (char &c : out)
               c =
@@ -1587,7 +1730,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           });
 
         if (m == "capitalize")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             for (size_t i = 0; i < out.size(); ++i)
             {
@@ -1602,7 +1745,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         // uncased (CPython semantics — digits are uncased, so they *end* a
         // word: "3d movie".title() == "3D Movie", "a1a".title() == "A1A").
         if (m == "title")
-          return unary([](const std::string &x) {
+          return case_map([](const std::string &x) {
             std::string out(x);
             bool prev_cased = false;
             for (char &c : out)
@@ -1640,8 +1783,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           return pred_all(
             [](unsigned char c) { return std::isalnum(c) != 0; }, false);
         if (m == "isspace")
-          return pred_all(
-            [](unsigned char c) { return std::isspace(c) != 0; }, false);
+        {
+          if (!args_arr.empty())
+            return std::nullopt;
+          return PyConstValue::make_bool(
+            !s.empty() &&
+            python_char_utils::skip_spaces(s, 0, str_ws) == s.size());
+        }
         // isascii/isprintable return True on the empty string (unlike the
         // other predicates); isdecimal returns False. Over byte strings the
         // ASCII range coincides with CPython for isdecimal (the '0'..'9'
@@ -1715,15 +1863,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (args_arr.size() != 1)
             return std::nullopt;
           auto sub = eval_expr(args_arr[0], env);
-          if (!sub || sub->kind != PyConstValue::STRING)
+          if (!sub || !is_needle_for(*recv, *sub))
             return std::nullopt;
           const std::string &needle = sub->string_val;
           if (needle.size() > s.size())
             return PyConstValue::make_bool(false);
           bool ok =
-            (m == "startswith")
-              ? s.compare(0, needle.size(), needle) == 0
-              : s.compare(s.size() - needle.size(), needle.size(), needle) == 0;
+            (m == "startswith") ? s.starts_with(needle) : s.ends_with(needle);
           return PyConstValue::make_bool(ok);
         }
 
@@ -1732,30 +1878,14 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (args_arr.empty() || args_arr.size() > 3)
             return std::nullopt;
           auto sub = eval_expr(args_arr[0], env);
-          if (!sub || sub->kind != PyConstValue::STRING)
+          if (!sub || !is_needle_for(*recv, *sub))
             return std::nullopt;
           const std::string &needle = sub->string_val;
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
-          long long c = 0;
-          if (needle.empty())
-            return PyConstValue::make_int(end - start + 1);
-          size_t pos = static_cast<size_t>(start);
-          auto limit = static_cast<size_t>(end);
-          while (pos + needle.size() <= limit)
-          {
-            if (s.compare(pos, needle.size(), needle) == 0)
-            {
-              ++c;
-              pos += needle.size();
-            }
-            else
-              ++pos;
-          }
-          return PyConstValue::make_int(c);
+          return PyConstValue::make_int(count_in_window(s, needle, start, end));
         }
 
         if (m == "find" || m == "rfind" || m == "index" || m == "rindex")
@@ -1763,7 +1893,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (args_arr.empty() || args_arr.size() > 3)
             return std::nullopt;
           auto sub = eval_expr(args_arr[0], env);
-          if (!sub || sub->kind != PyConstValue::STRING)
+          if (!sub || !is_needle_for(*recv, *sub))
             return std::nullopt;
           const std::string &needle = sub->string_val;
 
@@ -1771,23 +1901,18 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           // end)).
           long long start = 0;
           long long end = 0;
-          if (!resolve_str_window(
-                args_arr, env, static_cast<long long>(s.size()), start, end))
+          if (!resolve_str_window(args_arr, env, *recv, start, end))
             return std::nullopt;
 
-          // Search within s[start:end]; matches are reported as indices into
-          // the original string (offset by `start`).
-          const std::string window = s.substr(
-            static_cast<size_t>(start), static_cast<size_t>(end - start));
-          size_t pos = (m == "rfind" || m == "rindex") ? window.rfind(needle)
-                                                       : window.find(needle);
+          size_t pos = find_in_window(
+            s, needle, start, end, m == "rfind" || m == "rindex");
           if (pos == std::string::npos)
           {
             if (m == "index" || m == "rindex")
               return std::nullopt; // would raise ValueError — leave to BMC
             return PyConstValue::make_int(-1);
           }
-          return PyConstValue::make_int(start + static_cast<long long>(pos));
+          return PyConstValue::make_int(static_cast<long long>(pos));
         }
 
         if (m == "strip" || m == "lstrip" || m == "rstrip")
@@ -1797,13 +1922,13 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           size_t lo = 0;
           size_t hi = s.size();
           if (m != "rstrip")
-            while (lo < hi && std::isspace(static_cast<unsigned char>(s[lo])))
-              ++lo;
+            lo = python_char_utils::skip_spaces(s, 0, str_ws);
           if (m != "lstrip")
-            while (hi > lo &&
-                   std::isspace(static_cast<unsigned char>(s[hi - 1])))
-              --hi;
-          return PyConstValue::make_string(s.substr(lo, hi - lo));
+            hi = std::max(
+              lo, python_char_utils::skip_spaces_back(s, s.size(), str_ws));
+          auto stripped = PyConstValue::make_string(s.substr(lo, hi - lo));
+          stripped.from_bytes = recv->from_bytes;
+          return stripped;
         }
 
         // Unsupported str method — fall through to the normal codegen path.
@@ -1817,6 +1942,10 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
 
     const std::string &func_name = node["func"]["id"].get<std::string>();
 
+    // A name bound to a value is not the builtin or the function of that name.
+    if (env.contains(func_name))
+      return std::nullopt;
+
     // Built-in: len()
     if (func_name == "len")
     {
@@ -1826,8 +1955,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       if (!arg)
         return std::nullopt;
       if (arg->kind == PyConstValue::STRING)
-        return PyConstValue::make_int(
-          static_cast<long long>(arg->string_val.size()));
+        return ascii_string_len(arg->string_val);
       return std::nullopt;
     }
 
@@ -1839,7 +1967,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       auto arg = eval_expr(node["args"][0], env);
       if (!arg)
         return std::nullopt;
-      if (arg->kind == PyConstValue::STRING)
+      // str(b"x") is "b'x'", a repr this does not build.
+      if (arg->kind == PyConstValue::STRING && !arg->from_bytes)
         return arg;
       if (arg->kind == PyConstValue::INT)
         return PyConstValue::make_string(std::to_string(arg->int_val));
@@ -1881,42 +2010,27 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
       if (!arg)
         return std::nullopt;
       if (arg->kind == PyConstValue::INT)
-        return PyConstValue::make_int(
-          arg->int_val < 0 ? -arg->int_val : arg->int_val);
+      {
+        const BigInt v(arg->int_val);
+        return make_checked_int(v.is_negative() ? -v : v);
+      }
       return std::nullopt;
     }
 
     // Built-in: round()
     if (func_name == "round")
     {
-      if (node["args"].size() < 1 || node["args"].size() > 2)
+      if (node["args"].empty() || node["args"].size() > 2)
         return std::nullopt;
       auto arg = eval_expr(node["args"][0], env);
       if (!arg)
         return std::nullopt;
-
       if (node["args"].size() == 1)
-      {
-        // round(x) -> int
-        if (arg->kind == PyConstValue::INT)
-          return PyConstValue::make_int(arg->int_val);
-        if (arg->kind == PyConstValue::FLOAT)
-          return PyConstValue::make_int(
-            static_cast<long long>(
-              round_ties_to_even_consteval(arg->float_val)));
-        return std::nullopt;
-      }
-
-      // round(x, n) -> float (or int if n <= 0, but keep float for simplicity)
+        return eval_round(*arg, std::nullopt);
       auto ndigits = eval_expr(node["args"][1], env);
       if (!ndigits || ndigits->kind != PyConstValue::INT)
         return std::nullopt;
-      int n = static_cast<int>(ndigits->int_val);
-      double val = (arg->kind == PyConstValue::INT)
-                     ? static_cast<double>(arg->int_val)
-                     : arg->float_val;
-      double rounded = round_to_ndigits_ties_even_consteval(val, n);
-      return PyConstValue::make_float(rounded);
+      return eval_round(*arg, ndigits->int_val);
     }
 
     // Built-in: min(), max()
@@ -1931,8 +2045,9 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         return std::nullopt;
 
       // Single string argument: min/max over the characters, returning the
-      // extreme character as a one-character string (min("cba") == "a"). Other
-      // single-iterable kinds (lists, tuples) are left to the runtime model.
+      // extreme character as a one-character string (min("cba") == "a"), or
+      // as an int for bytes (min(b"cba") == 97). Other single-iterable kinds
+      // (lists, tuples) are left to the runtime model.
       // Fold only over ASCII: a non-ASCII str is multi-byte UTF-8 in
       // string_val, where a per-byte comparison does not match CPython's
       // per-code-point ordering, so defer those to the runtime model. Compare
@@ -1951,8 +2066,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (want_min ? (uc < best) : (uc > best))
             best = uc;
         }
-        return PyConstValue::make_string(
-          std::string(1, static_cast<char>(best)));
+        return sequence_item(*it, static_cast<char>(best));
       }
 
       // Two int arguments: min(a, b) / max(a, b).
@@ -2014,7 +2128,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         auto val = eval_expr(part["value"], env);
         if (!val)
           return std::nullopt;
-        if (val->kind == PyConstValue::STRING)
+        // f"{b'x'}" renders the repr "b'x'".
+        if (val->kind == PyConstValue::STRING && !val->from_bytes)
           result += val->string_val;
         else if (val->kind == PyConstValue::INT)
           result += std::to_string(val->int_val);
@@ -2038,7 +2153,8 @@ std::string python_consteval::slice_string(
 {
   long long len = static_cast<long long>(s.size());
 
-  long long actual_start, actual_stop;
+  long long actual_start;
+  long long actual_stop;
 
   if (step > 0)
   {

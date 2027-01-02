@@ -7,14 +7,18 @@
 #include <cstdlib>
 #include <fstream>
 #include <goto-programs/goto_binary_reader.h>
+#include <util/expr/expr_util.h>
+#include <util/irep/std_expr.h>
 #include <util/symtab/context.h>
 #include <util/message/message.h>
 #include <util/base/time_stopping.h>
+#include <util/irep/migrate.h>
 #include <util/lang/c_link.h>
 #include <util/config/config.h>
 #include <util/lang/language.h>
 #include <goto-programs/goto_functions.h>
 #include <list>
+#include <map>
 #include <unordered_set>
 
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -71,7 +75,7 @@ extern "C"
 namespace
 {
 /* [cheri][floatbv ? 1 : 0][wordsz == 64 ? 1 : 0] */
-static const struct buffer
+const struct buffer
 {
   const uint8_t *start;
   size_t size;
@@ -128,7 +132,7 @@ static const struct buffer
 // themselves are generated into python_c_models_generated.h by
 // scripts/gen_python_c_models.py, so adding a model under library/python
 // auto-registers it -- no manual edit here is required.
-const static std::vector<std::string> python_c_extern_deps = {
+const std::vector<std::string> python_c_extern_deps = {
   // libc helpers dispatched directly by the Python frontend
   "strncmp",
   "strcmp",
@@ -198,7 +202,7 @@ const static std::vector<std::string> python_c_extern_deps = {
 
 // Picked up by the goto reader together with their dependencies. The generated
 // model entry points are appended only when the Python frontend is enabled.
-static std::vector<std::string> make_python_c_models()
+std::vector<std::string> make_python_c_models()
 {
   std::vector<std::string> models = python_c_extern_deps;
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -209,10 +213,10 @@ static std::vector<std::string> make_python_c_models()
 #endif
   return models;
 }
-const static std::vector<std::string> python_c_models = make_python_c_models();
+const std::vector<std::string> python_c_models = make_python_c_models();
 
 // Solidity operational model functions
-const static std::vector<std::string> solidity_c_models = {
+const std::vector<std::string> solidity_c_models = {
   // blockchain (solidity_blockchain.c)
   "blockhash",
   "blobhash",
@@ -255,6 +259,7 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_static_shr",
   "bytes_static_to_mapping_key",
   "bytes_static_init_zero",
+  "nondet_bytes_static",
   "bytes_static_set",
   "bytes_static_get",
   "bytes_static_equal",
@@ -270,17 +275,18 @@ const static std::vector<std::string> solidity_c_models = {
   "bytes_dynamic_from_static",
   "bytes_dynamic_from_string",
   "bytes_dynamic_from_hex",
+  "bytes_dynamic_from_abi",
   "bytes_dynamic_concat",
   "bytes_dynamic_copy",
   "bytes_dynamic_set",
   "bytes_dynamic_get",
   "bytes_dynamic_equal",
   "bytes_dynamic_to_mapping_key",
+  "bytes_dynamic_to_hash_input",
   "bytes_dynamic_push",
   "bytes_dynamic_pop",
   "bytes_dynamic_to_uint",
   "bytes_dynamic_to_string",
-  "bytes_pool_init",
   // mapping (solidity_mapping.c)
   "map_get_raw",
   "map_set_raw",
@@ -314,6 +320,7 @@ const static std::vector<std::string> solidity_c_models = {
   "_ESBMC_store_array",
   "_ESBMC_array_length",
   "_ESBMC_arrcpy",
+  "_ESBMC_nondet_array",
   "_ESBMC_array_push",
   "_ESBMC_array_pop",
   // units (solidity_units.c)
@@ -344,12 +351,14 @@ const static std::vector<std::string> solidity_c_models = {
   "_ESBMC_get_addr_array_idx",
   "_ESBMC_cmp_cname",
   "_ESBMC_get_obj",
+  "_ESBMC_is_contract_at",
   "update_addr_obj",
   "_ESBMC_get_unique_address",
   "_ESBMC_get_nondet_cont_name",
   // misc (solidity_misc.c)
   "_max",
   "_min",
+  "_ESBMC_to_enum",
   "_creationCode",
   "_runtimeCode",
   "_interfaceId",
@@ -358,16 +367,15 @@ const static std::vector<std::string> solidity_c_models = {
 } // namespace
 
 static void generate_symbol_deps(
-  irep_idt name,
-  irept irep,
+  const irep_idt &name,
+  const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
-  std::pair<irep_idt, irep_idt> type;
-
-  if (irep.id() == "symbol")
+  if (irep.id() == "argument")
+    deps.emplace(name, irep.cmt_identifier());
+  else if (irep.id() == "symbol")
   {
-    type = std::pair<irep_idt, irep_idt>(name, irep.identifier());
-    deps.insert(type);
+    deps.emplace(name, irep.identifier());
 
     /* Cannot return here just yet
      * Symbol identifier may point to variable identifier
@@ -377,20 +385,12 @@ static void generate_symbol_deps(
 
   forall_irep (irep_it, irep.get_sub())
   {
-    if (irep_it->id() == "argument")
-    {
-      type = std::pair<irep_idt, irep_idt>(name, irep_it->cmt_identifier());
-      deps.insert(type);
-    }
-    else
-    {
-      /* Even if symbol & identifier found, further traversal might be needed
-       * for type identifier Continue traversing to find symbol dependencies The
-       * subcall will add the symbol identifier before traversing named and
-       * unnamed ireps so does not need to be done explicitly here
-       */
-      generate_symbol_deps(name, *irep_it, deps);
-    }
+    /* Even if symbol & identifier found, further traversal might be needed
+     * for type identifier Continue traversing to find symbol dependencies The
+     * subcall will add the symbol identifier before traversing named and
+     * unnamed ireps so does not need to be done explicitly here
+     */
+    generate_symbol_deps(name, *irep_it, deps);
   }
 
   /* The case where symbol identifier is reached but there are more nested type
@@ -404,49 +404,36 @@ static void generate_symbol_deps(
   forall_named_irep (irep_it, irep.get_named_sub())
   {
     if (irep_it->second.id() == "symbol")
-    {
-      type = std::pair<irep_idt, irep_idt>(name, irep_it->second.identifier());
-      deps.insert(type);
-    }
-    else if (irep_it->second.id() == "argument")
-    {
-      type =
-        std::pair<irep_idt, irep_idt>(name, irep_it->second.cmt_identifier());
-      deps.insert(type);
-    }
+      deps.emplace(name, irep_it->second.identifier());
     else
-    {
       generate_symbol_deps(name, irep_it->second, deps);
-    }
   }
 }
 
-/* Linked only when the program actually mentions one of them. Every other
- * library body arrives because the program declared it and left it empty, but
- * esbmc_intrinsics.h is force-included, so these ten are "declared" in every
- * translation unit and would otherwise be linked into programs that never call
- * them -- ten function bodies to goto-convert, slice and encode, worth ~4% of
- * wall clock on a 10 s task (esbmc/esbmc#6831). No operational model calls
- * them; they exist so CBMC sources verify unchanged. */
-static bool is_cbmc_memory_primitive(const symbolt &s)
+/// Models later passes look up by name, which no expression in the user of them
+/// mentions: the byte loops symex's memory intrinsics fall back to, the
+/// function mutex_kind() reads the mutex type from, and the dispatcher
+/// remove_exceptions calls once a program has set its own unexpected handler.
+static void add_by_name_deps(
+  const contextt &library,
+  std::multimap<irep_idt, irep_idt> &deps)
 {
-  static const std::unordered_set<std::string> names = {
-    "__CPROVER_POINTER_OBJECT",
-    "__CPROVER_POINTER_OFFSET",
-    "__CPROVER_same_object",
-    "__CPROVER_OBJECT_SIZE",
-    "__CPROVER_DYNAMIC_OBJECT",
-    "__CPROVER_LIVE_OBJECT",
-    "__CPROVER_WRITEABLE_OBJECT",
-    "__CPROVER_r_ok",
-    "__CPROVER_w_ok",
-    "__CPROVER_rw_ok"};
-  return names.find(id2string(s.get_function_name())) != names.end();
+  for (const std::string name :
+       {"memcpy", "memmove", "memset", "memcmp", "memchr"})
+    deps.emplace("c:@F@__ESBMC_" + name, "c:@F@__" + name + "_impl");
+
+  library.foreach_operand([&deps](const symbolt &s) {
+    if (has_prefix(id2string(s.id), "c:@F@pthread_mutex_"))
+      deps.emplace(s.id, "c:@F@pthread_mutex_initializer");
+    else if (has_prefix(id2string(s.id), "c:@N@std@F@set_unexpected#"))
+      deps.emplace(s.id, "c:@F@__ESBMC_run_unexpected");
+  });
 }
 
 /// Names the program's own symbols refer to, including through their types.
 /// A function whose address is taken counts as referenced, since the reference
-/// appears in the value that takes it.
+/// appears in the value that takes it. The entry function is one of them:
+/// --function may name a model.
 static std::unordered_set<std::string> program_references(const contextt &ctx)
 {
   std::multimap<irep_idt, irep_idt> deps;
@@ -455,17 +442,28 @@ static std::unordered_set<std::string> program_references(const contextt &ctx)
     generate_symbol_deps(s.id, s.get_type(), deps);
   });
 
-  std::unordered_set<std::string> referenced;
+  std::unordered_set<std::string> referenced{"c:@F@" + config.main};
   for (const auto &dep : deps)
     referenced.insert(id2string(dep.second));
   return referenced;
 }
 
+namespace
+{
+/// Ids the bundled libraries put into the context, and the ones a filter or
+/// the prune left out. Both are process-wide because the libraries are loaded
+/// once.
+std::unordered_set<irep_idt, irep_id_hash> library_ids;
+std::unordered_set<irep_idt, irep_id_hash> pruned_ids;
+} // namespace
+
 /// Whether a library symbol belongs in the context handed to the rest of the
 /// run. `bundled_wholesale` frontends (Python, Solidity) filter upstream, so
-/// everything their blob carries is kept; for the rest a symbol is a library
-/// body the program declared and left empty, minus the memory primitives it
-/// never mentions.
+/// everything their blob carries is kept; for the rest a symbol is one the
+/// program declared and left empty. A header declares every function it offers,
+/// so a function must also be referenced (#84), unless it is an __ESBMC_ model,
+/// which the entry wrapper and later passes call by name. A body left out is
+/// recorded for assert_no_pruned_calls.
 static bool store_library_symbol(
   const contextt &context,
   const symbolt &s,
@@ -479,8 +477,18 @@ static bool store_library_symbol(
   if (symbol == nullptr || !symbol->get_value().is_nil())
     return false;
 
-  return !is_cbmc_memory_primitive(s) ||
-         referenced.find(id2string(s.id)) != referenced.end();
+  if (
+    s.is_type || !is_code_type(migrate_symbol_type(s)) ||
+    referenced.contains(id2string(s.id)))
+    return true;
+
+  if (s.get_value().is_nil())
+    return false;
+  if (has_prefix(s.name, "__ESBMC_"))
+    return true;
+
+  pruned_ids.insert(s.id);
+  return false;
 }
 
 static void ingest_symbol(
@@ -552,7 +560,8 @@ read_python_blob(bool is_python, contextt &new_ctx, contextt &ignored_ctx)
   const uint8_t *start = floatbv ? py64_fp_buf : py64_buf;
   unsigned int size = floatbv ? py64_fp_buf_size : py64_buf_size;
 
-  contextt py_ctx, py_ignored;
+  contextt py_ctx;
+  contextt py_ignored;
   goto_binary_reader py_reader;
   if (py_reader.read_goto_binary_array(start, size, py_ctx, py_ignored))
     abort();
@@ -597,14 +606,6 @@ static void report_library_load(const library_load_report &r)
     time2string(r.select),
     time2string(r.link));
 }
-
-namespace
-{
-/// Ids the bundled libraries put into the context, and the subset the prune
-/// removed. Both are process-wide because the libraries are loaded once.
-std::unordered_set<irep_idt, irep_id_hash> library_ids;
-std::unordered_set<irep_idt, irep_id_hash> pruned_ids;
-} // namespace
 
 void record_library_symbol(const irep_idt &id)
 {
@@ -652,7 +653,7 @@ void prune_unreferenced_library_functions(
    * live only by being reached from one of them. */
   std::list<irep_idt> worklist;
   context.foreach_operand([&worklist](const symbolt &s) {
-    if (library_ids.find(s.id) == library_ids.end())
+    if (!library_ids.contains(s.id))
       worklist.push_back(s.id);
   });
 
@@ -671,9 +672,8 @@ void prune_unreferenced_library_functions(
   std::vector<irep_idt> doomed;
   context.foreach_operand([&doomed, &live](const symbolt &s) {
     if (
-      !s.is_type && s.get_type().is_code() &&
-      library_ids.find(s.id) != library_ids.end() &&
-      live.find(s.id) == live.end())
+      !s.is_type && is_code_type(migrate_symbol_type(s)) &&
+      library_ids.contains(s.id) && !live.contains(s.id))
       doomed.push_back(s.id);
   });
 
@@ -705,7 +705,7 @@ void assert_no_pruned_calls(const goto_functionst &functions)
       if (!is_symbol2t(callee))
         continue;
       const irep_idt &id = to_symbol2t(callee).thename;
-      if (pruned_ids.find(id) == pruned_ids.end())
+      if (!pruned_ids.contains(id))
         continue;
       log_error(
         "library prune removed '{}', but {} calls it. The reference was "
@@ -716,12 +716,118 @@ void assert_no_pruned_calls(const goto_functionst &functions)
     }
 }
 
+static exprt nondet_expr(const typet &type)
+{
+  exprt value("sideeffect", type);
+  value.statement("nondet");
+  return value;
+}
+
+/// Gives @p symbol a nondeterministic initial value.
+static void set_nondet_value(symbolt &symbol, const namespacet &ns)
+{
+  symbol.set_value(nondet_expr(get_complete_type(symbol.get_type(), ns)));
+  // No harness feeds this value, so it is not a test input (#10132).
+  symbol.location.set("#decl_nondet", true);
+}
+
+/// Adds a static object with unknown contents, declared where @p stream is.
+static symbolt &add_stream_object(
+  contextt &context,
+  const symbolt &stream,
+  const std::string &name,
+  const typet &type)
+{
+  symbolt object;
+  object.name = "__ESBMC_" + name;
+  object.id = "c:@__ESBMC_" + name;
+  object.set_type(type);
+  object.location = stream.location;
+  object.static_lifetime = true;
+  object.lvalue = true;
+  set_nondet_value(object, namespacet(context));
+  symbolt *added = nullptr;
+  context.move(object, added);
+  return *added;
+}
+
+/// The unknown contents of a stream of type @p file. In glibc, the pointers of
+/// a group, such as _IO_read_ptr and _IO_read_end, point into one object or are
+/// all NULL, so here they are less than 16 MiB past a common unknown pointer
+/// (#14754).
+static exprt stream_contents(
+  contextt &context,
+  const symbolt &stream,
+  const std::string &name,
+  const typet &file)
+{
+  const typet type = namespacet(context).follow(file);
+  if (!type.is_struct())
+    return nondet_expr(type);
+
+  struct_exprt contents(file);
+  std::map<std::string, exprt> bases;
+  for (const auto &member : to_struct_type(type).components())
+  {
+    exprt value = nondet_expr(member.type());
+    const std::string field = id2string(member.get_name());
+    if (member.type().is_pointer() && field.rfind("_IO_", 0) == 0)
+    {
+      const std::string group = name + field.substr(0, field.rfind('_'));
+      if (!bases.count(group))
+        bases[group] =
+          symbol_expr(add_stream_object(context, stream, group, member.type()));
+      const exprt offset =
+        typecast_exprt(nondet_expr(unsignedbv_typet(24)), index_type());
+      value = plus_exprt(bases[group], offset);
+      value.type() = member.type();
+    }
+    contents.move_to_operands(value);
+  }
+  return bases.empty() ? nondet_expr(type) : contents;
+}
+
+/// Points each standard stream that the program declares and does not define
+/// to an object of its own (C17 7.21.1p3). --partial-order refuses a shared
+/// pointer to an object of the model, and keeps the streams unknown.
+static void define_standard_streams(contextt &context)
+{
+  if (config.options.get_bool_option("partial-order"))
+    return;
+  const namespacet ns(context);
+  // macOS names the streams __stdinp, __stdoutp and __stderrp.
+  for (const std::string name :
+       {"stdin", "stdout", "stderr", "__stdinp", "__stdoutp", "__stderrp"})
+  {
+    symbolt *const stream = context.find_symbol("c:@" + name);
+    if (!stream || !stream->is_extern || !stream->get_type().is_pointer())
+      continue;
+    const typet &file = stream->get_type().subtype();
+    const typet &followed = ns.follow(file);
+    // A program that leaves FILE incomplete cannot look inside the object.
+    const bool opaque = followed.incomplete() || followed.is_empty() ||
+                        followed.id() == "incomplete_struct";
+
+    const typet type = opaque ? char_type() : file;
+    const exprt contents = stream_contents(context, *stream, name, type);
+    symbolt &object = add_stream_object(context, *stream, name, type);
+    object.set_value(contents);
+
+    exprt address = gen_address_of(symbol_expr(object));
+    if (opaque)
+      address = typecast_exprt(address, stream->get_type());
+    stream->set_value(address);
+    stream->is_extern = false;
+  }
+}
+
 void add_cprover_library(contextt &context, const languaget *language)
 {
   if (config.ansi_c.lib == configt::ansi_ct::libt::LIB_NONE)
     return;
 
-  contextt new_ctx, store_ctx;
+  contextt new_ctx;
+  contextt store_ctx;
   std::multimap<irep_idt, irep_idt> symbol_deps;
   std::list<irep_idt> to_include;
   const buffer *clib;
@@ -755,7 +861,8 @@ void add_cprover_library(contextt &context, const languaget *language)
       // C library sources must be parsed with C frontend, not the current
       // language
       std::unique_ptr<languaget> c_lang(new_language(language_idt::C));
-      return add_bundled_library_sources(context, *c_lang);
+      add_bundled_library_sources(context, *c_lang);
+      return;
     }
     log_error("Zero-lengthed internal C library");
     abort();
@@ -797,6 +904,7 @@ void add_cprover_library(contextt &context, const languaget *language)
     generate_symbol_deps(s.id, s.get_value(), symbol_deps);
     generate_symbol_deps(s.id, s.get_type(), symbol_deps);
   });
+  add_by_name_deps(new_ctx, symbol_deps);
   fine_timet deps_stop = current_time();
 
   // The whitelist path scans again for every symbol it pulls out of
@@ -894,8 +1002,10 @@ void add_cprover_library(contextt &context, const languaget *language)
   fine_timet select_stop = current_time();
   unsigned int kept = store_ctx.size();
 
-  store_ctx.foreach_operand(
-    [](const symbolt &s) { record_library_symbol(s.id); });
+  store_ctx.foreach_operand([](const symbolt &s) {
+    record_library_symbol(s.id);
+    pruned_ids.erase(s.id); // reached through another model after all
+  });
 
   // Bring store_ctx symbols into context
   if (c_link(context, store_ctx, "<built-in-library>"))
@@ -915,6 +1025,8 @@ void add_cprover_library(contextt &context, const languaget *language)
      select_stop - deps_stop - deps_extra,
      link_stop - select_stop});
 
+  define_standard_streams(context);
+
   // We basically need a place where we know that ESBMC produces the "main"
   // executable that will be run. This is the best place that I've found and
   // mimics how a real compiler would work: First compile all source files to
@@ -924,7 +1036,7 @@ void add_cprover_library(contextt &context, const languaget *language)
   // would reject such files, but we provide some compatibility with those and
   // initialize the extern variables to nondet.
   context.Foreach_operand([&context](symbolt &s) {
-    if (s.is_extern && !s.get_type().is_code())
+    if (s.is_extern && !is_code_type(migrate_symbol_type(s)))
     {
       log_debug(
         "c2goto",
@@ -932,10 +1044,7 @@ void add_cprover_library(contextt &context, const languaget *language)
         "nondet! "
         "This code would not compile with an actual compiler.",
         s.id);
-      exprt value = exprt(
-        "sideeffect", get_complete_type(s.get_type(), namespacet{context}));
-      value.statement("nondet");
-      s.set_value(value);
+      set_nondet_value(s, namespacet{context});
     }
   });
 }

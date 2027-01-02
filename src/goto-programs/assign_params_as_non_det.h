@@ -19,10 +19,9 @@ public:
 
 protected:
   contextt &context;
-  virtual bool
-  runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
+  bool runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
   symbolt *get_default_symbol(
-    typet type,
+    const type2tc &type,
     std::string name,
     std::string id,
     locationt location);

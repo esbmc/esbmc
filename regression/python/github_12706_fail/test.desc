@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^  .*Unsupported: an int raised to a power that is not a constant, whose result is too large to represent exactly$
+^VERIFICATION FAILED$

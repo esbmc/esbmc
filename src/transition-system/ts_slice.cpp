@@ -57,7 +57,7 @@ void slice_transition_system(transition_systemt &ts)
         defs.begin(),
         defs.end(),
         [&](const expr2tc &e) {
-          return !needed.count(to_equality2t(e).side_1);
+          return !needed.contains(to_equality2t(e).side_1);
         }),
       defs.end());
   };
@@ -75,7 +75,7 @@ void slice_transition_system(transition_systemt &ts)
       ts.inputs.begin(),
       ts.inputs.end(),
       [&](const std::pair<expr2tc, std::string> &in) {
-        return !needed.count(in.first);
+        return !needed.contains(in.first);
       }),
     ts.inputs.end());
 }

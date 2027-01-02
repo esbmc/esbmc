@@ -1,0 +1,4 @@
+CORE
+main.py
+--unwind 5
+^ERROR: file .*main\.py line 6 column 4: the body of class 'B' has a statement of kind Assign, which is not supported$

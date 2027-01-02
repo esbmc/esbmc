@@ -65,19 +65,22 @@ static void require_arith_operands(
 {
   migrate_lookupt lookup(ns);
 
-  exprt legacy_a = a, legacy_b = b;
+  exprt legacy_a = a;
+  exprt legacy_b = b;
   REQUIRE_FALSE(c_implicit_typecast_arithmetic(legacy_a, legacy_b, ns));
   REQUIRE(legacy_a.type() == expected_a);
   REQUIRE(legacy_b.type() == expected_b);
 
-  expr2tc native_a, native_b;
+  expr2tc native_a;
+  expr2tc native_b;
   migrate_expr(a, native_a);
   migrate_expr(b, native_b);
   REQUIRE_FALSE(c_implicit_typecast_arithmetic(native_a, native_b, ns));
   REQUIRE(native_a->type == migrate_type(expected_a));
   REQUIRE(native_b->type == migrate_type(expected_b));
 
-  expr2tc legacy_a_migrated, legacy_b_migrated;
+  expr2tc legacy_a_migrated;
+  expr2tc legacy_b_migrated;
   migrate_expr(legacy_a, legacy_a_migrated);
   migrate_expr(legacy_b, legacy_b_migrated);
   REQUIRE(legacy_a_migrated == native_a);
@@ -284,7 +287,7 @@ TEST_CASE("admission pins from the C standard", "[c_typecast]")
 
   // No implicit conversion joins an aggregate and an arithmetic type.
   struct_typet st;
-  st.components().push_back(struct_typet::componentt("f", int_type()));
+  st.components().emplace_back("f", int_type());
 
   REQUIRE_FALSE(legacy_admits(st, int_type()));
   REQUIRE_FALSE(native_admits(st, int_type()));
@@ -510,7 +513,7 @@ TEST_CASE(
   // A genuine difference in the signature is a conversion, and the two copies
   // must still agree on it.
   code_typet two_args = unnamed;
-  two_args.arguments().push_back(code_typet::argumentt(int_type()));
+  two_args.arguments().emplace_back(int_type());
   require_overloads_agree(ns, addr, pointer_typet(two_args));
 
   code_typet other_return = unnamed;
@@ -725,6 +728,24 @@ TEST_CASE(
       from_integer(1, signed_char_type()),
       from_integer(2, signed_char_type()),
       int_type());
+  }
+  SECTION("unsigned long and long long promote to unsigned long long")
+  {
+    // C17 6.3.1.8: long long cannot represent every unsigned long value on
+    // LP64, so the result is the unsigned type of the signed operand (#7362).
+    require_arith_result(
+      ns,
+      symbol_exprt("u", long_uint_type()),
+      symbol_exprt("l", long_long_int_type()),
+      long_long_uint_type());
+  }
+  SECTION("unsigned int and long promote to long on LP64")
+  {
+    require_arith_result(
+      ns,
+      symbol_exprt("u", uint_type()),
+      symbol_exprt("l", long_int_type()),
+      long_int_type());
   }
   SECTION("long long and __int128 promote to __int128")
   {

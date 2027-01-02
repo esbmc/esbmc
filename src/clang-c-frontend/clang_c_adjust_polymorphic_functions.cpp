@@ -147,7 +147,7 @@ static exprt overflow_builtin_signature(
      code_typet::argumentt(arguments.back().type())},
     bool_type()};
   t.make_ellipsis();
-  return symbol_exprt{identifier, std::move(t)};
+  return symbol_exprt{identifier, t};
 }
 
 /* T __builtin_addc<suffix>(T a, T b, T carry_in, T *carry_out): all four share
@@ -169,7 +169,7 @@ static exprt carry_builtin_signature(
      code_typet::argumentt(carry_arg.type())},
     value_type};
   t.make_ellipsis();
-  return symbol_exprt{identifier, std::move(t)};
+  return symbol_exprt{identifier, t};
 }
 
 /* The C11 <stdatomic.h> builtins are polymorphic in the atomic object's value
@@ -193,7 +193,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(int_type()),
        code_typet::argumentt(int_type())},
       bool_type());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_load"))
@@ -204,7 +204,7 @@ static exprt c11_atomic_signature(
       {code_typet::argumentt(ptr_arg.type()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_store"))
@@ -216,7 +216,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       empty_typet());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__c11_atomic_init"))
@@ -228,7 +228,7 @@ static exprt c11_atomic_signature(
       {code_typet::argumentt(ptr_arg.type()),
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype())},
       empty_typet());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (
@@ -246,7 +246,7 @@ static exprt c11_atomic_signature(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
 
@@ -269,7 +269,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(pointer_type.subtype())},
       pointer_type.subtype()};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (is_overflow_builtin(identifier))
@@ -297,7 +297,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(base_type)},
       sync_return_type};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__sync_lock_release"))
@@ -308,7 +308,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
 
     code_typet t{{code_typet::argumentt(ptr_arg.type())}, empty_typet()};
     t.make_ellipsis();
-    symbol_exprt result{identifier, std::move(t)};
+    symbol_exprt result{identifier, t};
     return result;
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__atomic_load_n"))
@@ -413,21 +413,20 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
     const exprt &ptr_arg = arguments.front();
 
     code_typet::argumentst parameters;
-    parameters.push_back(code_typet::argumentt(ptr_arg.type()));
-    parameters.push_back(code_typet::argumentt(ptr_arg.type()));
+    parameters.emplace_back(ptr_arg.type());
+    parameters.emplace_back(ptr_arg.type());
 
     // __atomic_compare_exchange_n takes `desired` by value; the non-_n variant
     // takes a pointer. has_prefix("__atomic_compare_exchange") also matches
     // the _n suffix, so check the more specific name first.
     if (has_prefix(identifier.as_string(), "c:@F@__atomic_compare_exchange_n"))
-      parameters.push_back(
-        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()));
+      parameters.emplace_back(to_pointer_type(ptr_arg.type()).subtype());
     else
-      parameters.push_back(code_typet::argumentt(ptr_arg.type()));
+      parameters.emplace_back(ptr_arg.type());
 
-    parameters.push_back(code_typet::argumentt(bool_type()));
-    parameters.push_back(code_typet::argumentt(int_type()));
-    parameters.push_back(code_typet::argumentt(int_type()));
+    parameters.emplace_back(bool_type());
+    parameters.emplace_back(int_type());
+    parameters.emplace_back(int_type());
     code_typet t(std::move(parameters), bool_type());
     symbol_exprt result(identifier, t);
     return result;
@@ -449,7 +448,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
   else if (
@@ -469,7 +468,7 @@ exprt clang_c_adjust::is_gcc_polymorphic_builtin(
        code_typet::argumentt(to_pointer_type(ptr_arg.type()).subtype()),
        code_typet::argumentt(int_type())},
       to_pointer_type(ptr_arg.type()).subtype());
-    symbol_exprt result(identifier, std::move(t));
+    symbol_exprt result(identifier, t);
     return result;
   }
 
@@ -487,18 +486,6 @@ result_symbol(const irep_idt &identifier, const typet &type, contextt &context)
   context.add(symbol);
 
   return symbol;
-}
-
-static void convert_expression_to_code(exprt &expr)
-{
-  if (expr.is_code())
-    return;
-
-  codet code("expression");
-  code.location() = expr.location();
-  code.move_to_operands(expr);
-
-  expr.swap(code);
 }
 
 /* __sync_bool_compare_and_swap(ptr, old, new) and
@@ -536,8 +523,8 @@ static void instantiate_sync_compare_and_swap(
     ptr_deref, symbol_exprt(arg2.cmt_identifier(), arg2.type()));
   assign_ptr.location() = new_loc;
   code_ifthenelset swap;
-  swap.cond() = matches;
-  swap.then_case() = assign_ptr;
+  swap.cond() = std::move(matches);
+  swap.then_case() = std::move(assign_ptr);
   block.operands().push_back(swap);
 
   side_effect_expr_function_callt atomic_end;
@@ -645,7 +632,7 @@ static void instantiate_overflow_builtin(
   did_overflow.location() = new_loc;
 
   code_returnt ret;
-  ret.return_value() = did_overflow;
+  ret.return_value() = std::move(did_overflow);
   ret.location() = new_loc;
   block.operands().push_back(ret);
 }
@@ -697,7 +684,7 @@ static void instantiate_carry_builtin(
   block.operands().push_back(store);
 
   code_returnt ret;
-  ret.return_value() = sum;
+  ret.return_value() = std::move(sum);
   ret.location() = new_loc;
   block.operands().push_back(ret);
 }
@@ -802,6 +789,41 @@ static void instantiate_read_modify_write(
   block.operands().push_back(ret);
 }
 
+/* A weak compare-and-exchange may fail spuriously: return false even though
+ * *ptr equals *expected (C17 7.17.7.4p4). The failure branch then stores back
+ * into *expected the value it already holds. C11 names the weak form; GCC
+ * passes `weak` as the fourth argument. */
+static void add_spurious_cas_failure(
+  const irep_idt &identifier,
+  const code_typet &code_type,
+  const exprt &result,
+  const locationt &new_loc,
+  code_blockt &block)
+{
+  const bool is_c11 =
+    has_prefix(identifier.as_string(), "c:@F@__c11_atomic_compare_exchange");
+  if (
+    is_c11 &&
+    !has_prefix(
+      identifier.as_string(), "c:@F@__c11_atomic_compare_exchange_weak"))
+    return;
+
+  exprt may_fail = result;
+  if (!is_c11)
+  {
+    const code_typet::argumentt &weak = code_type.arguments()[3];
+    may_fail =
+      and_exprt(result, symbol_exprt(weak.cmt_identifier(), weak.type()));
+  }
+
+  code_assignt assign_failure(result, side_effect_expr_nondett(result.type()));
+  assign_failure.location() = new_loc;
+  code_ifthenelset spurious;
+  spurious.cond() = std::move(may_fail);
+  spurious.then_case() = std::move(assign_failure);
+  block.operands().push_back(spurious);
+}
+
 code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
   const irep_idt &identifier,
   const symbol_exprt &function_symbol,
@@ -855,7 +877,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type());
     code_assignt assign_clear(
       arg0_deref, gen_zero(to_pointer_type(arg0.type()).subtype()));
-    assign_clear.location() = new_loc;
+    assign_clear.location() = std::move(new_loc);
     block.operands().push_back(assign_clear);
 
     side_effect_expr_function_callt atomic_end;
@@ -898,13 +920,13 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
       code_returnt ret;
       ret.return_value() = result;
-      ret.location() = new_loc;
+      ret.location() = std::move(new_loc);
       block.operands().push_back(ret);
     }
     else
     {
       code_assignt assign_clear(byte, gen_zero(byte_type));
-      assign_clear.location() = new_loc;
+      assign_clear.location() = std::move(new_loc);
       block.operands().push_back(assign_clear);
 
       side_effect_expr_function_callt atomic_end;
@@ -941,7 +963,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
   else if (
@@ -957,7 +979,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       dereference_exprt(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()),
       symbol_exprt(arg1.cmt_identifier(), arg1.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1008,7 +1030,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     // Return old value
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
   else if (has_prefix(identifier.as_string(), "c:@F@__atomic_load"))
@@ -1020,7 +1042,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
         symbol_exprt(arg1.cmt_identifier(), arg1.type()), arg1.type()),
       dereference_exprt(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1038,7 +1060,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
         symbol_exprt(arg0.cmt_identifier(), arg0.type()), arg0.type()),
       dereference_exprt(
         symbol_exprt(arg1.cmt_identifier(), arg1.type()), arg1.type()));
-    assign.location() = new_loc;
+    assign.location() = std::move(new_loc);
     block.operands().push_back(assign);
 
     // atomic scope end
@@ -1075,7 +1097,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
       dereference_exprt(
         symbol_exprt(arg2.cmt_identifier(), arg2.type()), arg2.type()),
       old);
-    assign_ret.location() = new_loc;
+    assign_ret.location() = std::move(new_loc);
     block.operands().push_back(assign_ret);
 
     side_effect_expr_function_callt atomic_end;
@@ -1103,11 +1125,9 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     //   if (result) *ptr = desired_value; else *expected = *ptr;
     //   return result;
     //
-    // We treat the CAS as strong regardless of `weak` (a weak CAS that can
-    // spuriously fail is a sound under-approximation of strong, but libvsync
-    // - the motivating consumer - issues only strong CASes). C11's
-    // compare_exchange_weak gets the same treatment, and passes `desired` by
-    // value like the GCC _n variant.
+    // A weak CAS (GCC's `weak` argument, or C11's compare_exchange_weak) may
+    // also fail when the values are equal; see below. C11's compare_exchange
+    // passes `desired` by value like the GCC _n variant.
     const bool desired_by_value =
       has_prefix(identifier.as_string(), "c:@F@__atomic_compare_exchange_n") ||
       has_prefix(identifier.as_string(), "c:@F@__c11_atomic_compare_exchange");
@@ -1138,16 +1158,18 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
     assign_result.location() = new_loc;
     block.operands().push_back(assign_result);
 
+    add_spurious_cas_failure(identifier, code_type, result, new_loc, block);
+
     code_ifthenelset cond;
     cond.cond() = result;
 
     code_assignt assign_ptr(ptr_deref, desired);
     assign_ptr.location() = new_loc;
-    cond.then_case() = assign_ptr;
+    cond.then_case() = std::move(assign_ptr);
 
     code_assignt assign_exp(exp_deref, ptr_deref);
     assign_exp.location() = new_loc;
-    cond.else_case() = assign_exp;
+    cond.else_case() = std::move(assign_exp);
 
     block.operands().push_back(cond);
 
@@ -1159,7 +1181,7 @@ code_blockt clang_c_adjust::instantiate_gcc_polymorphic_builtin(
 
     code_returnt ret;
     ret.return_value() = result;
-    ret.location() = new_loc;
+    ret.location() = std::move(new_loc);
     block.operands().push_back(ret);
   }
 

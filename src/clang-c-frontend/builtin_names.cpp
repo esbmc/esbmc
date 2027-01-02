@@ -31,6 +31,12 @@ bool is_abs_builtin_name(const irep_idt &identifier)
          compare_unscore_builtin(identifier, "fabs");
 }
 
+bool is_signbit_name(const irep_idt &identifier)
+{
+  return compare_unscore_builtin(identifier, "signbit") ||
+         compare_float_suffix(identifier, "__inline_signbit");
+}
+
 ieee_float_builtin ieee_float_builtin_of(const irep_idt &identifier)
 {
   if (compare_float_suffix(identifier, "nearbyint"))
@@ -45,6 +51,7 @@ ieee_float_builtin ieee_float_builtin_of(const irep_idt &identifier)
 bool is_name_matched_builtin(const irep_idt &identifier)
 {
   return is_abs_builtin_name(identifier) ||
+         compare_float_suffix(identifier, "sqrt") ||
          ieee_float_builtin_of(identifier) != ieee_float_builtin::none ||
          compare_unscore_builtin(identifier, "isnan") ||
          compare_unscore_builtin(identifier, "isinf") ||

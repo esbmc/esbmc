@@ -18,11 +18,15 @@ struct property_rowt
   std::string function;
   std::string description;
   std::string note;
+  std::string property_class;
   unsigned line = 0;
   unsigned column = 0;
   unsigned instruction = 0;
   expr2tc condition;
+  expr2tc pointer;
   bool library = false;
+  /// An assertion --claim removed: it takes part in numbering, not in output.
+  bool unselected = false;
   property_verdictt verdict = property_verdictt::NotChecked;
 };
 
@@ -34,7 +38,7 @@ struct property_countst
   size_t failed = 0;
   size_t unknown = 0;
   size_t not_checked = 0;
-  /// Rows --report-unreached-claims added, also counted as passed.
+  /// Rows --report-unreached-claims added, also counted under their verdict.
   size_t unreached = 0;
   size_t id_width = 0;
   size_t line_width = 0;
@@ -49,7 +53,7 @@ struct property_countst
 property_countst count_properties(const std::vector<property_rowt> &rows);
 
 /// The note on a claim no path reached within the bound. It holds vacuously,
-/// so it is recorded as passed, but the run never tested it (#7503).
+/// but the run never tested it (#7503).
 extern const char *const unreached_claim_note;
 
 /// Fixed-width label for a verdict, e.g. "PASSED", "NOT CHECKED".
@@ -71,10 +75,11 @@ collect_library_assertion_files(const goto_functionst &goto_functions);
 /// not push the user's code to the bottom of the report; their absolute paths
 /// would otherwise sort ahead of a relative one.
 ///
-/// The id is a handle for reading and diffing reports. It is deliberately not
-/// the number --claim takes: that one counts GOTO assert instructions in
-/// function_map order (goto-programs/set_claims.cpp), which is a different
-/// sequence from the source order used here.
+/// The id is a handle for reading and diffing reports, and is not the number
+/// --claim takes: that one counts GOTO assert instructions in function_map
+/// order (goto-programs/set_claims.cpp), a different sequence from the source
+/// order used here. The assertions --claim removed are numbered like the rest,
+/// so a selected claim keeps the id it has in a full run.
 /// \p render_condition prints the condition of an assertion whose row would
 /// otherwise read the same as another's; without it such rows stay identical.
 std::vector<property_rowt> build_property_rows(

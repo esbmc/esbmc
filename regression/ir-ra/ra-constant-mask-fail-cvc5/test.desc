@@ -1,0 +1,6 @@
+CORE
+main.c
+--ir-ieee --cvc5
+REQUIRES cvc5
+^  FAILED .* line +5 .*$
+^VERIFICATION FAILED$

@@ -1,4 +1,5 @@
 #include <ld-frontend/ir_gen/ld_converter.h>
+#include <ld-frontend/ld_scan_loop.h>
 #include <ld-frontend/ir_gen/st_fb_translator.h>
 #include <cctype>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <util/config/config.h>
 #include <util/lang/c_types.h>
 #include <util/expr/expr_util.h>
+#include <util/irep/migrate.h>
 #include <util/message/message.h>
 #include <util/symtab/symbol.h>
 #include <map>
@@ -67,11 +69,6 @@ static typet common_int_type(const typet &a, const typet &b)
 static exprt cast_to(const exprt &e, const typet &type)
 {
   return e.type() == type ? e : static_cast<exprt>(typecast_exprt(e, type));
-}
-
-static std::string ld_name(const std::string &var)
-{
-  return "ld::" + var;
 }
 
 // plus_exprt/mult_exprt set no result type (the C frontend fills it in during
@@ -465,6 +462,26 @@ codet ld_converter::translate_counter(const LdIRNode &n)
   return blk;
 }
 
+// EdgeStep: IEC 61131-3 R_TRIG/F_TRIG, as MATIEC's lib/edge_detection.txt
+// writes them:
+//   R_TRIG: Q := CLK AND NOT M;      M := CLK;
+//   F_TRIG: Q := NOT CLK AND NOT M;  M := NOT CLK;
+// M starts false, so an F_TRIG whose CLK is false on the first scan sets Q.
+codet ld_converter::translate_edge_fb(const LdIRNode &n)
+{
+  exprt clk = bool_value_of(var_expr(n.edge_CLK));
+  if (n.edge_kind == FBKind::F_TRIG)
+    clk = not_exprt(clk);
+  symbol_exprt m = declare_bool_shadow(
+    ld_name("__trig_m_" + shadow_key(n.edge_instance, n.edge_Q)));
+
+  code_blockt blk;
+  blk.copy_to_operands(
+    code_assignt(var_expr(n.edge_Q), and_exprt(clk, not_exprt(m))));
+  blk.copy_to_operands(code_assignt(m, clk));
+  return blk;
+}
+
 codet ld_converter::translate_arith(const LdIRNode &n)
 {
   symbol_exprt in1 = var_expr(n.arith_IN1);
@@ -507,7 +524,7 @@ ld_converter::wire_source(const std::string &source, const typet &type) const
   if (source.empty())
     return std::nullopt;
   const symbolt *sym = context_.find_symbol("ld::" + source);
-  if (sym && !sym->get_type().is_code())
+  if (sym && !is_code_type(migrate_symbol_type(*sym)))
   {
     exprt e = symbol_exprt("ld::" + source, sym->get_type());
     return e.type() == type ? e : typecast_exprt(e, type);
@@ -758,6 +775,12 @@ code_blockt ld_converter::build_scan_body(const exprt &)
         rung_blk.move_to_operands(c);
         break;
       }
+      case LdIRNodeKind::EdgeStep:
+      {
+        codet c = translate_edge_fb(node);
+        rung_blk.move_to_operands(c);
+        break;
+      }
       case LdIRNodeKind::ArithStep:
       {
         codet c = translate_arith(node);
@@ -795,7 +818,7 @@ void ld_converter::emit_scan_function(const code_blockt &scan_body)
   scan_type.return_type() = empty_typet();
 
   symbolt scan_sym;
-  scan_sym.id = "ld::scan_loop";
+  scan_sym.id = ld_scan_loop_id;
   scan_sym.name = "scan_loop";
   scan_sym.module = "ld";
   scan_sym.mode = "LD";
@@ -850,7 +873,7 @@ void ld_converter::emit_main_function()
   code_typet scan_type;
   scan_type.return_type() = empty_typet();
   code_function_callt call;
-  call.function() = symbol_exprt("ld::scan_loop", scan_type);
+  call.function() = symbol_exprt(ld_scan_loop_id, scan_type);
   main_body.copy_to_operands(call);
 
   main_sym.set_value(main_body);
@@ -867,7 +890,9 @@ void ld_converter::prepend_static_init()
 
   code_blockt init_block;
   context_.foreach_operand_in_order([&init_block](const symbolt &s) {
-    if (s.static_lifetime && !s.get_value().is_nil() && !s.get_type().is_code())
+    if (
+      s.static_lifetime && !s.get_value().is_nil() &&
+      !is_code_type(migrate_symbol_type(s)))
     {
       code_assignt assign(symbol_expr(s), s.get_value());
       assign.location() = s.location;

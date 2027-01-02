@@ -2,6 +2,7 @@
 #include <util/message/message.h>
 #include <util/irep/migrate.h>
 #include <util/symtab/symbol.h>
+#include <util/base/threads.h>
 
 #include <atomic>
 #include <mutex>
@@ -11,7 +12,7 @@ namespace
 // --parallel-solving reads the shared symbol table from several threads, so
 // the first read of a lazy cache fills it under a lock and publishes it
 // (#8565). Recursive: a migration may read another symbol's cache.
-std::recursive_mutex lazy_cache_mutex;
+threads_mutex<std::recursive_mutex> lazy_cache_mutex;
 static_assert(std::atomic_ref<bool>::is_always_lock_free);
 
 template <typename Fill>
@@ -19,7 +20,7 @@ void fill_once(bool &valid, Fill fill)
 {
   if (std::atomic_ref(valid).load(std::memory_order_acquire))
     return;
-  std::lock_guard lock(lazy_cache_mutex);
+  std::scoped_lock lock(lazy_cache_mutex);
   if (std::atomic_ref(valid).load(std::memory_order_relaxed))
     return;
   fill();
@@ -277,16 +278,16 @@ void symbolt::to_irep(irept &dest) const
     auto &sub = annotations.get_sub();
     sub.reserve(python_annotation_types.size());
     for (const auto &type : python_annotation_types)
-      sub.push_back(type);
+      sub.push_back(migrate_type_back(type));
   }
 }
 
 void symbolt::from_irep(const irept &src)
 {
-  // Bridge the on-disk legacy form into the legacy caches; the IREP2
-  // representations are derived lazily on the next get_type2() /
+  // Bridge the on-disk legacy type and value into the legacy caches; their
+  // IREP2 representations are derived lazily on the next get_type2() /
   // get_value2() call (matching the setter semantics -- forward migration
-  // is never eager).
+  // of the two is never eager).
   legacy_type_cache_ = src.type();
   legacy_type_valid_ = true;
   type2_valid_ = false;
@@ -316,8 +317,29 @@ void symbolt::from_irep(const irept &src)
   if (!annotations.is_nil())
   {
     for (const auto &type : annotations.get_sub())
-      python_annotation_types.emplace_back(static_cast<const typet &>(type));
+      python_annotation_types.push_back(
+        migrate_type(static_cast<const typet &>(type)));
   }
+}
+
+bool symbolt::is_const_qualified() const
+{
+  return get_type().cmt_constant();
+}
+
+bool symbolt::is_immutable_binding() const
+{
+  return get_type().get_bool("#immutable_binding");
+}
+
+BigInt symbolt::explicit_alignment() const
+{
+  return ::explicit_alignment(get_type());
+}
+
+bool symbolt::has_exact_alignment() const
+{
+  return get_type().get_bool("#exact_alignment");
 }
 
 irep_idt symbolt::get_function_name() const

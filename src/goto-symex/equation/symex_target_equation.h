@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <goto-programs/goto_program.h>
 #include <goto-symex/equation/symex_target.h>
 #include <list>
@@ -15,6 +16,7 @@
 #include <util/base/threeval.h>
 #include <vector>
 
+class goto_functionst;
 class smt_convt;
 
 class symex_target_equationt : public symex_targett
@@ -38,8 +40,9 @@ public:
     const expr2tc &original_rhs,
     const sourcet &source,
     std::vector<stack_framet> stack_trace,
-    const bool hidden,
-    unsigned loop_number) override;
+    bool hidden,
+    unsigned loop_number,
+    const expr2tc &havoc_entry) override;
 
   // output
   void output(
@@ -52,7 +55,7 @@ public:
     const expr2tc &guard,
     const expr2tc &cond,
     const sourcet &source,
-    const bool hidden,
+    bool hidden,
     unsigned loop_number) override;
 
   // record an assumption
@@ -70,7 +73,9 @@ public:
     const std::string &msg,
     std::vector<stack_framet> stack_trace,
     const sourcet &source,
-    unsigned loop_number) override;
+    unsigned loop_number,
+    const irep_idt &instance,
+    const expr2tc &pointer) override;
 
   void renumber(
     const expr2tc &guard,
@@ -78,16 +83,27 @@ public:
     const expr2tc &size,
     const sourcet &source) override;
 
+  void event(
+    const expr2tc &guard,
+    step_typet type,
+    const expr2tc &symbol,
+    const sourcet &source,
+    const expr2tc &old = expr2tc(),
+    const expr2tc &footprint = expr2tc(),
+    const expr2tc &touches = expr2tc(),
+    bool atomic = false) override;
+
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the
   // non-incremental path.
   /// How an assertion is encoded.
   ///   Violated       -- `not(assumpt -> cond)`: can the claim be violated?
   ///   PathReachable  -- `assumpt`: is the path to it feasible at all?
-  ///   Satisfiable    -- `not(assumpt -> cond_neg)`: can the claim hold? UNSAT
-  ///                     means no feasible path satisfies it, so a violation
-  ///                     found against an over-approximation is one the
-  ///                     approximation's own constraints force (issue #7585).
+  ///   Satisfiable    -- `not(assumpt -> cond_neg)`: can the violation be
+  ///                     avoided? UNSAT means every feasible execution
+  ///                     violates the claim, so a violation found against an
+  ///                     over-approximation is one the approximation's own
+  ///                     constraints force (issues #7585, #10642).
   enum class assertion_modet
   {
     Violated,
@@ -99,15 +115,14 @@ public:
     smt_convt &smt_conv,
     assertion_modet mode = assertion_modet::Violated);
 
-  void reconstruct_symbolic_expression(expr2tc &expr, bool keep_local_variables)
-    const override;
-  void replace_rec(const SSA_stept &step, expr2tc &e, bool keep_local) const;
-
   class SSA_stept
   {
   public:
     sourcet source;
     symex_targett::step_typet type;
+    /// An assertion's goto_symex_statet::instance_key(), under --check-vacuity;
+    /// empty for a claim symex kept on a path an assumption made dead.
+    irep_idt instance;
 
     bool is_assert() const
     {
@@ -137,23 +152,36 @@ public:
     {
       return type == symex_targett::BREANCHING;
     }
+    bool is_event() const
+    {
+      return type >= symex_targett::SHARED_READ && type <= symex_targett::HALT;
+    }
+    bool adds_no_constraint() const
+    {
+      return is_skip() || is_event();
+    }
 
     expr2tc guard;
 
-    // for ASSIGNMENT; RENUMBER reuses lhs = symbol, rhs = new size
+    // for ASSIGNMENT; RENUMBER reuses lhs = symbol, rhs = new size, and a
+    // --partial-order event lhs = symbol, rhs = old value, original_lhs =
+    // footprint and original_rhs = when it touches the object
     expr2tc lhs, rhs;
     expr2tc original_lhs, original_rhs;
 
-    // cond: assume/assert condition, assignment equality, or branch guard.
+    // cond: assume/assert condition, assignment equality, branch guard, or
+    // a --partial-order event's clock.
     // comment interned: assertion messages are a small, highly repetitive
     // set ("dereference failure", "array bounds violated", ...), so
     // irep_idt both shrinks the inline footprint (4 bytes vs a 32-byte
     // std::string) and dedups the payload across the many steps that share
     // a message.
     expr2tc cond;
-    /// `cond` with the claim negated under the same guards (issue #7585).
+    /// `cond` negated under the execution guard only (issue #10642).
     expr2tc cond_neg;
     irep_idt comment;
+    /// The source-level pointer a dereference check is about, else nil.
+    expr2tc pointer;
 
     // OUTPUT-step payload. OUTPUT steps are rare (only printf-family
     // side effects produce them), so the format string and argument
@@ -183,16 +211,23 @@ public:
     // non-ignored assumes and before conversion.
     expr2tc cond_expr;
 
+    // A loop-invariant havoc's assignment: the value lhs held before it, so
+    // that a run from the loop's entry state can be encoded (#11027).
+    expr2tc havoc_entry;
+
     // for slicing
     bool ignore;
 
     // for visibility
     bool hidden;
 
+    // for a --partial-order access: made through an _Atomic lvalue
+    bool atomic;
+
     // for bidirectional search
     unsigned loop_number;
 
-    SSA_stept() : ignore(false), hidden(false)
+    SSA_stept() : ignore(false), hidden(false), atomic(false)
     {
     }
 
@@ -202,6 +237,7 @@ public:
     SSA_stept(const SSA_stept &o)
       : source(o.source),
         type(o.type),
+        instance(o.instance),
         guard(o.guard),
         lhs(o.lhs),
         rhs(o.rhs),
@@ -210,6 +246,7 @@ public:
         cond(o.cond),
         cond_neg(o.cond_neg),
         comment(o.comment),
+        pointer(o.pointer),
         output_data(
           o.output_data ? std::make_unique<output_datat>(*o.output_data)
                         : nullptr),
@@ -218,8 +255,10 @@ public:
             ? std::make_unique<std::vector<stack_framet>>(*o.stack_trace_box)
             : nullptr),
         cond_expr(o.cond_expr),
+        havoc_entry(o.havoc_entry),
         ignore(o.ignore),
         hidden(o.hidden),
+        atomic(o.atomic),
         loop_number(o.loop_number)
     {
     }
@@ -261,27 +300,80 @@ public:
     void dump() const;
   };
 
-  unsigned count_ignored_SSA_steps() const
-  {
-    unsigned i = 0;
-    for (const auto &SSA_step : SSA_steps)
-      if (SSA_step.ignore)
-        i++;
-    return i;
-  }
-
   typedef std::list<SSA_stept> SSA_stepst;
   SSA_stepst SSA_steps;
 
-  SSA_stepst::iterator get_SSA_step(unsigned s)
+  /// A step as one claim's slice sees it: the shared step, read only, and a
+  /// copy of each field the slicers write. The read-only fields keep
+  /// SSA_stept's names, so a slicer reads either alike.
+  class sliced_stept
   {
-    SSA_stepst::iterator it = SSA_steps.begin();
-    for (; s != 0; s--)
+  public:
+    explicit sliced_stept(const SSA_stept &step)
+      : step(step),
+        source(step.source),
+        type(step.type),
+        instance(step.instance),
+        guard(step.guard),
+        lhs(step.lhs),
+        rhs(step.rhs),
+        original_lhs(step.original_lhs),
+        havoc_entry(step.havoc_entry),
+        comment(step.comment),
+        pointer(step.pointer),
+        cond(step.cond),
+        original_rhs(step.original_rhs),
+        ignore(step.ignore),
+        hidden(step.hidden)
     {
-      assert(it != SSA_steps.end());
-      it++;
     }
-    return it;
+
+    const SSA_stept &step;
+    const sourcet &source;
+    const symex_targett::step_typet &type;
+    const irep_idt &instance;
+    const expr2tc &guard, &lhs, &rhs, &original_lhs, &havoc_entry;
+    const irep_idt &comment;
+    const expr2tc &pointer;
+    expr2tc cond, original_rhs;
+    bool ignore, hidden;
+
+    bool is_assert() const
+    {
+      return step.is_assert();
+    }
+    bool is_assignment() const
+    {
+      return step.is_assignment();
+    }
+    bool is_branching() const
+    {
+      return step.is_branching();
+    }
+  };
+
+  /// The steps \p slice keeps of \p whole, with the slicers' writes. The steps
+  /// it cut stay in \p whole, so both must outlive this equation.
+  symex_target_equationt(
+    const symex_target_equationt &whole,
+    const std::vector<sliced_stept> &slice);
+
+  /// Set on an equation built from a claim's slice: every step of the shared
+  /// equation, for the passes that also read the steps the slice cut.
+  const std::vector<sliced_stept> *claim_slice = nullptr;
+
+  /// Visits every step in order: \p held on each step of SSA_steps, \p cut on
+  /// each step the claim slice left in the shared equation. A cut step is
+  /// ignored whatever its own ignore says, and must not be written.
+  template <class Held, class Cut>
+  void for_each_step(Held &&held, Cut &&cut)
+  {
+    visit_steps(*this, held, cut);
+  }
+  template <class Held, class Cut>
+  void for_each_step(Held &&held, Cut &&cut) const
+  {
+    visit_steps(*this, held, cut);
   }
 
   void output(std::ostream &out) const;
@@ -299,7 +391,8 @@ public:
     output_count = 0;
   }
 
-  unsigned int clear_assertions();
+  /// Remove every assertion step.
+  virtual void clear_assertions();
 
   std::shared_ptr<symex_targett> clone() const override
   {
@@ -321,6 +414,25 @@ protected:
 
 private:
   void debug_print_step(const SSA_stept &step) const;
+
+  template <class Equation, class Held, class Cut>
+  static void visit_steps(Equation &eq, Held &held, Cut &cut)
+  {
+    auto it = eq.SSA_steps.begin();
+    if (!eq.claim_slice)
+    {
+      for (; it != eq.SSA_steps.end(); ++it)
+        held(*it);
+      return;
+    }
+    for (const sliced_stept &step : *eq.claim_slice)
+    {
+      if (step.ignore)
+        cut(step.step);
+      else
+        held(*it++);
+    }
+  }
 };
 
 class runtime_encoded_equationt : public symex_target_equationt
@@ -330,11 +442,20 @@ public:
   {
   };
 
-  runtime_encoded_equationt(const namespacet &_ns, smt_convt &conv);
+  using scratch_solver_factoryt = std::function<std::unique_ptr<smt_convt>()>;
+
+  /// With a @p scratch factory, a question whose cone of influence holds no
+  /// pointer is decided in a fresh solver holding only that cone.
+  runtime_encoded_equationt(
+    const namespacet &_ns,
+    smt_convt &conv,
+    scratch_solver_factoryt scratch = nullptr);
   ~runtime_encoded_equationt() override;
 
   void push_ctx() override;
   void pop_ctx() override;
+
+  void clear_assertions() override;
 
   std::shared_ptr<symex_targett> clone() const override;
 
@@ -342,12 +463,18 @@ public:
     smt_convt &smt_conv,
     assertion_modet mode = assertion_modet::Violated) override;
   void flush_latest_instructions();
+  void pre_register_addresses(const goto_functionst &goto_functions);
 
   tvt ask_solver_question(const expr2tc &question);
+
+  /// True and sets @p verdict when @p question was decided in a scratch solver;
+  /// false leaves the persistent solver to decide it.
+  bool ask_scratch_solver(const expr2tc &question, tvt &verdict);
 
   smt_convt &conv;
   struct solver_statet;
   std::unique_ptr<solver_statet> solver_state;
+  scratch_solver_factoryt scratch_solver;
   std::list<SSA_stepst::iterator> scoped_end_points;
   SSA_stepst::iterator cvt_progress;
 };

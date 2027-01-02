@@ -80,6 +80,16 @@ LdIRNode LdIRBuilder::lower_element(const RungElement &elem)
                                                       : SosRule::CTD_Step;
     break;
 
+  case RungElementKind::EdgeFB:
+    node.kind = LdIRNodeKind::EdgeStep;
+    node.edge_kind = elem.edge_fb.kind;
+    node.edge_instance = elem.edge_fb.instance_name;
+    node.edge_CLK = elem.edge_fb.CLK_var;
+    node.edge_Q = elem.edge_fb.Q_var;
+    node.rule = (elem.edge_fb.kind == FBKind::R_TRIG) ? SosRule::R_TRIG_Step
+                                                      : SosRule::F_TRIG_Step;
+    break;
+
   case RungElementKind::ArithFB:
     node.kind = LdIRNodeKind::ArithStep;
     node.arith_kind = elem.arith_fb.kind;

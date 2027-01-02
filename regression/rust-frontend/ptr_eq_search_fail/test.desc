@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+main\.rs line 23 function rust::
+^  assertion failed: position\(&items, &b\) == 1$

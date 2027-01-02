@@ -1,0 +1,5 @@
+regression/esbmc/github_12667
+regression/esbmc/github_12667_fail
+regression/esbmc/github_12667_vacuous
+regression/esbmc/github_12667_incr
+regression/esbmc/github_12667_synth

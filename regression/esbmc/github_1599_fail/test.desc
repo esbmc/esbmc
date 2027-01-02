@@ -1,0 +1,6 @@
+CORE
+main.c
+--unwind 1 --overflow-check --no-unwinding-assertions --multi-property
+^VERIFICATION FAILED$
+^\*\* 3 of 11 properties failed, 8 passed$
+FAILED\s+\[main.assertion.3\]\s+line 20\s+buffer overflow on scanf

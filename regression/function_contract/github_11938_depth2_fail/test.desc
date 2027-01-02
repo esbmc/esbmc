@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract rm
+^VERIFICATION FAILED$
+assigns compliance: \*\S*it->owner not in assigns clause

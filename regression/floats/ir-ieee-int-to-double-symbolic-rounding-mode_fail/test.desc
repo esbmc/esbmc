@@ -1,0 +1,5 @@
+CORE
+main.c
+--ir-ieee --z3
+^VERIFICATION FAILED$
+assertion m != 0 \|\| d == -9007199254740994\.0$

@@ -1,7 +1,10 @@
 #include <solvers/smt/smt_solver.h>
+#include <solvers/smt/fp/ir_ieee_conv.h>
 #include <sstream>
 #include <util/expr/base_type.h>
 #include <util/expr/expr_util.h>
+#include <util/expr/type_byte_size.h>
+#include <util/lang/c_types.h>
 #include <util/message/message.h>
 #include <util/message/format.h>
 
@@ -99,7 +102,8 @@ smt_astt smt_solver_baset::convert_typecast_to_fixedbv_nonint_from_fixedbv(
   unsigned to_integer_bits = fbvt.integer_bits;
   unsigned from_fraction_bits = from_fbvt.width - from_fbvt.integer_bits;
   unsigned from_integer_bits = from_fbvt.integer_bits;
-  smt_astt magnitude, fraction;
+  smt_astt magnitude;
+  smt_astt fraction;
   smt_astt a = convert_ast(cast.from);
 
   // FIXME: conversion here for to_int_bits > from_int_bits is factually
@@ -243,6 +247,21 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
     // ir mode.
     smt_astt value = convert_ast(cast.from);
     const unsigned width = cast.type->get_width();
+
+    // wrap_narrow_int() reduces it.
+    if (ir_ieee_api->has_ranged_values(cast.type))
+      return value;
+
+    // signed char to unsigned char is the value modulo 256. Without this a
+    // negative byte stays negative and the Python string models never see a
+    // byte >= 0x80. Other widths keep the mathematical value: pointer offsets
+    // (#10537) and bit-field reads (#11014) rely on it.
+    if (cast.from->type == get_int8_type() && cast.type == get_uint8_type())
+      return mk_ite(
+        mk_lt(value, mk_smt_int(BigInt(0))),
+        mk_add(value, mk_smt_int(BigInt::power2(width))),
+        value);
+
     if (
       !is_concat2t(cast.from) || !is_unsignedbv_type(cast.from) ||
       !is_signedbv_type(cast.type) || cast.from->type->get_width() != width)
@@ -264,7 +283,8 @@ smt_solver_baset::convert_typecast_to_ints_intmode(const typecast2t &cast)
   // Handle conversions from booleans
   if (is_bool_type(cast.from))
   {
-    smt_astt zero, one;
+    smt_astt zero;
+    smt_astt one;
     if (is_bv_type(cast.type))
     {
       zero = mk_smt_int(BigInt(0));
@@ -359,7 +379,8 @@ smt_solver_baset::convert_typecast_to_ints_from_bool(const typecast2t &cast)
   assert(!int_encoding);
   smt_astt a = convert_ast(cast.from);
 
-  smt_astt zero, one;
+  smt_astt zero;
+  smt_astt one;
   unsigned width = cast.type->get_width();
 
   zero = mk_smt_bv(BigInt(0), width);
@@ -429,6 +450,8 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
   if (is_pointer_type(cast.from))
     return convert_ast(cast.from);
 
+  lay_out_objects();
+
   // Unpleasentness; we don't know what pointer this integer is going to
   // correspond to, and there's no way of telling statically, so we have
   // to enumerate all pointers it could point at. IE, all of them. Which
@@ -454,7 +477,8 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     unsigned id = it->first;
     obj_ids[i] = convert_terminal(constant_int2tc(int_type, BigInt(id)));
 
-    std::stringstream ss1, ss2;
+    std::stringstream ss1;
+    std::stringstream ss2;
     ss1 << "__ESBMC_ptr_obj_start_" << id;
     smt_astt ptr_start = mk_smt_symbol(ss1.str(), int_sort);
     ss2 << "__ESBMC_ptr_obj_end_" << id;
@@ -493,13 +517,17 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     assert_ast(other_cap_ast->eq(this, output_cap));
   }
 
+  const std::vector<smt_astt> newer_holds = held_by_newer_object(is_in_range);
   ast_vec guards;
+  ast_vec reused;
+  ast_vec names_none;
   for (i = 0; i < addr_space_data.back().size(); i++)
   {
     if (i == 1)
       continue; // Skip invalid, it contains everything.
 
-    // Calculate ptr offset were it this
+    // Calculate ptr offset were it this; dereferencet's offset_within()
+    // relies on it being target - start.
     smt_astt offs = int_encoding ? mk_sub(target, obj_starts[i])
                                  : mk_bvsub(target, obj_starts[i]);
 
@@ -509,9 +537,15 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     smt_astt obj_eq = this_obj->eq(this, output_obj);
     smt_astt offs_eq = this_offs->eq(this, output_offs);
     smt_astt is_eq = mk_and(obj_eq, offs_eq);
+    names_none.push_back(mk_not(obj_eq));
 
     smt_astt in_range = is_in_range[i];
     guards.push_back(in_range);
+    if (newer_holds[i])
+    {
+      reused.push_back(mk_and(in_range, newer_holds[i]));
+      in_range = mk_and(in_range, mk_not(newer_holds[i]));
+    }
     smt_astt imp = mk_implies(in_range, is_eq);
     assert_ast(imp);
   }
@@ -527,55 +561,45 @@ smt_astt smt_solver_baset::convert_typecast_to_ptr(const typecast2t &cast)
     is_byte_update2t(cast.from) ||
     (is_extract2t(cast.from) && is_byte_update2t(to_extract2t(cast.from).from));
 
-  if (!options.get_bool_option("smt-during-symex"))
-    return name_object_by_value(
-      output_sym, cast_to_unsigned, not_matched, from_byte_update);
+  // The base version, which name_object_by_value() reads, has no range for
+  // these objects.
+  if (!from_byte_update)
+    assert_ast(mk_implies(not_matched, make_n_ary_and(names_none)));
 
-  if (from_byte_update)
-  {
-    expr2tc addrspace =
-      symbol2tc(addr_space_arr_type, get_cur_addrspace_ident());
-    assert_ast(mk_implies(
-      not_matched,
-      address_holds(output_sym, addrspace, cast_to_unsigned, false)));
-    return output;
-  }
-
-  // If none of the above, match invalid.
-  smt_astt id = convert_terminal(
-    constant_int2tc(int_type, pointer_logic.back().get_invalid_object()));
-  smt_astt one = convert_terminal(constant_int2tc(int_type, BigInt(1)));
-  smt_astt offs = int_encoding ? mk_sub(target, one) : mk_bvsub(target, one);
-  assert_ast(mk_implies(
+  return name_object_by_value(
+    output_sym,
+    cast_to_unsigned,
     not_matched,
-    mk_and(id->eq(this, output_obj), offs->eq(this, output_offs))));
-  return output;
+    reused.empty() ? nullptr : make_n_ary_or(reused),
+    from_byte_update);
 }
 
 /* An integer names one pointer wherever it is converted: its object is a
  * function of the integer (#7855). A conversion before an allocation must then
  * be free to name that object, so where no object registered so far holds the
- * integer the pointer is in any object whose range does -- INVALID's always
- * does -- read from the base address-space version, which every object's range
- * reaches; pre_solve() then closes it over the registered objects. */
+ * integer the pointer is in INVALID or a later object whose range does, read
+ * from the base address-space version, which both reach; pre_solve() then
+ * closes it over the registered objects. Under @p reused
+ * (null: never) two objects have held the integer in turn, so it need not name
+ * the same one each time. */
 smt_astt smt_solver_baset::name_object_by_value(
   const expr2tc &ptr,
   const expr2tc &target,
   smt_astt not_matched,
+  smt_astt reused,
   bool from_byte_update)
 {
-  tie_base_addrspace_to_objects();
+  tie_base_addrspace_to_invalid();
   smt_astt pointer = convert_ast(ptr);
   smt_astt obj = pointer->project(this, 0);
-  assert_ast(obj->eq(
+  smt_astt same_object = obj->eq(
     this,
     mk_smt_uninterpreted_function(
-      "__ESBMC_int_to_ptr_object", {convert_ast(target)}, obj->sort)));
+      "__ESBMC_int_to_ptr_object", {convert_ast(target)}, obj->sort));
+  assert_ast(reused ? mk_or(reused, same_object) : same_object);
   int_to_ptr_objects.push_back({obj, ctx_level, {}});
 
-  expr2tc addrspace =
-    from_byte_update ? symbol2tc(addr_space_arr_type, get_cur_addrspace_ident())
-                     : base_addrspace_array();
+  unsigned int addrspace = from_byte_update ? cur_addrspace() : base_addrspace;
   assert_ast(mk_implies(
     not_matched, address_holds(ptr, addrspace, target, !from_byte_update)));
   return pointer;
@@ -583,8 +607,9 @@ smt_astt smt_solver_baset::name_object_by_value(
 
 /* A pointer made from an integer names INVALID or a registered object: ids are
  * handed out densely, so one below the largest registered. Sound only once
- * every object is registered, hence never under --smt-during-symex, where
- * conversion goes on after a solve (name_object_by_value is not used there). */
+ * every object is registered: a caller that converts more after a solve must
+ * solve in a pushed context, whose pop reopens what was closed here, as
+ * runtime_encoded_equationt does under --smt-during-symex (#12426). */
 void smt_solver_baset::close_int_to_ptr_objects()
 {
   type2tc int_type = ptraddr_type2();
@@ -607,21 +632,19 @@ void smt_solver_baset::close_int_to_ptr_objects()
  *  @p target; with @p in_range, that object's range also holds @p target. */
 smt_astt smt_solver_baset::address_holds(
   const expr2tc &ptr,
-  const expr2tc &addrspace,
+  unsigned int addrspace,
   const expr2tc &target,
   bool in_range)
 {
-  const struct_type2t &as = to_struct_type(addr_space_type);
-  expr2tc range = index2tc(
-    addr_space_type, addrspace, pointer_object2tc(ptraddr_type2(), ptr));
-  expr2tc start = member2tc(as.members[0], range, as.member_names[0]);
+  expr2tc obj = pointer_object2tc(ptraddr_type2(), ptr);
+  expr2tc start = addrspace_read(addrspace, 0, obj);
   expr2tc offs =
     pointer_offset2tc(get_int_type(config.ansi_c.address_width), ptr);
   expr2tc holds = equality2tc(
     add2tc(ptraddr_type2(), start, typecast2tc(ptraddr_type2(), offs)), target);
   if (in_range)
   {
-    expr2tc end = member2tc(as.members[1], range, as.member_names[1]);
+    expr2tc end = addrspace_read(addrspace, 1, obj);
     holds = and2tc(
       holds,
       and2tc(lessthanequal2tc(start, target), lessthanequal2tc(target, end)));
@@ -629,8 +652,46 @@ smt_astt smt_solver_baset::address_holds(
   return convert_ast(holds);
 }
 
+std::optional<unsigned int>
+smt_solver_baset::registered_object(const expr2tc &address)
+{
+  if (!is_address_of2t(address))
+    return std::nullopt;
+
+  const expr2tc base = get_base_object(to_address_of2t(address).ptr_obj);
+  if (
+    !is_symbol2t(base) ||
+    renumber_map.back().contains(to_symbol2t(base).get_symbol_name()))
+    return std::nullopt;
+
+  // Converting the address registers the object; add_object() then names it.
+  convert_ast(address);
+  return pointer_logic.back().add_object(base);
+}
+
+/* The address @p ptr takes, when it is the address of a known object. Every
+ * address-space version holds the same start for that object, so naming it
+ * directly saves the solver relating array reads (#9785). */
+expr2tc smt_solver_baset::static_address_of(const expr2tc &ptr)
+{
+  const expr2tc *p = &ptr;
+  while (is_typecast2t(*p) && is_pointer_type(to_typecast2t(*p).from))
+    p = &to_typecast2t(*p).from;
+  const std::optional<unsigned int> id = registered_object(*p);
+  if (!id)
+    return expr2tc();
+  const expr2tc start =
+    symbol2tc(ptraddr_type2(), "__ESBMC_ptr_obj_start_" + std::to_string(*id));
+  return add2tc(
+    ptraddr_type2(),
+    start,
+    typecast2tc(
+      ptraddr_type2(), compute_pointer_offset(to_address_of2t(*p).ptr_obj)));
+}
+
 smt_astt smt_solver_baset::convert_typecast_from_ptr(const typecast2t &cast)
 {
+  lay_out_objects();
   type2tc addr_type = ptraddr_type2();
   type2tc diff_type = get_int_type(config.ansi_c.address_width);
 
@@ -639,19 +700,14 @@ smt_astt smt_solver_baset::convert_typecast_from_ptr(const typecast2t &cast)
 
   expr2tc obj_num = pointer_object2tc(addr_type, cast.from);
 
-  expr2tc from_addr_space = index2tc(
-    addr_space_type,
-    symbol2tc(addr_space_arr_type, get_cur_addrspace_ident()),
-    obj_num);
+  expr2tc address = static_address_of(cast.from);
+  if (is_nil_expr(address))
+  {
+    expr2tc from_start = addrspace_read(cur_addrspace(), 0, obj_num);
 
-  // We've now grabbed the pointer struct, now get the first element. Represent
-  // as fetching the first element of the struct representation.
-  const struct_type2t &addr_space_ty = to_struct_type(addr_space_type);
-  expr2tc from_start = member2tc(
-    addr_space_ty.members[0], from_addr_space, addr_space_ty.member_names[0]);
-
-  expr2tc ptr_offs = pointer_offset2tc(diff_type, cast.from);
-  expr2tc address = add2tc(addr_type, from_start, ptr_offs);
+    expr2tc ptr_offs = pointer_offset2tc(diff_type, cast.from);
+    address = add2tc(addr_type, from_start, ptr_offs);
+  }
   expr2tc pointer = address;
 
   /* Object 0 is NULL and occupies the single address 0; finalize_pointer_chain
@@ -786,11 +842,15 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
   // the generic bitvector-based path is incorrect when operands are
   // real-encoded.
 
-  // fp -> fp: reals are exact, no conversion needed
+  // fp -> fp: exact, except a narrowing cast under --ir-ieee
   if (
     int_encoding && is_floatbv_type(cast.from->type) &&
     is_floatbv_type(cast.type))
+  {
+    if (smt_astt narrowed = ir_ieee_api->encode_fp_narrowing(expr))
+      return narrowed;
     return convert_ast(cast.from);
+  }
 
   // fp -> int: round the real to the nearest integer
   if (
@@ -812,8 +872,8 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
   }
 
   // int -> fp: lift integer to float under integer encoding.
-  // Under --ir-ieee, plain integer (bv) sources apply IEEE 754 RNE
-  // quantization so that values above the target significand boundary are
+  // Under --ir-ieee, plain integer (bv) sources are rounded in the cast's
+  // rounding mode so that values above the target significand boundary are
   // correctly rounded.  Plain --ir and fixedbv sources retain the previous
   // exact-lift behaviour.
   if (
@@ -825,7 +885,8 @@ smt_astt smt_solver_baset::convert_typecast(const expr2tc &expr)
     if (ir_ieee && is_bv_type(cast.from->type))
     {
       const floatbv_type2t &fbv_type = to_floatbv_type(cast.type);
-      return round_int_to_fp(from_int, fbv_type, cast.from->type->get_width());
+      return round_int_to_fp(
+        from_int, fbv_type, cast.from->type->get_width(), cast.rounding_mode);
     }
     return mk_int2real(from_int);
   }

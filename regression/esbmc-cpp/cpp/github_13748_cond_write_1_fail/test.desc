@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --data-races-check-only
+^  R/W data race on c:@d$
+^VERIFICATION FAILED$

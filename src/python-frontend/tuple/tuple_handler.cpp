@@ -1,4 +1,5 @@
 #include <python-frontend/tuple/tuple_handler.h>
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
@@ -8,10 +9,12 @@
 #include <python-frontend/python-list/python_list.h>
 #include <util/arith/arith_tools.h>
 #include <util/expr/base_type.h>
+#include <util/expr/expr_util.h>
 #include <util/lang/c_types.h>
 #include <util/irep/std_code.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/python_types.h>
+#include <algorithm>
 
 using namespace python_expr;
 
@@ -99,6 +102,79 @@ exprt tuple_handler::pad_string_element(const exprt &elem) const
   return padded;
 }
 
+exprt tuple_handler::hold_value(
+  const nlohmann::json &element,
+  const exprt &value,
+  code_blockt &block)
+{
+  const exprt tmp = build_symbol(
+    converter_.create_tmp_symbol(element, "$tuple_elem$", value.type(), value));
+  const locationt loc = converter_.get_location_from_decl(element);
+  code_declt decl(tmp);
+  decl.location() = loc;
+  block.copy_to_operands(decl);
+  code_assignt assign(tmp, converter_.read_stored_str(value));
+  assign.location() = loc;
+  block.copy_to_operands(assign);
+  return tmp;
+}
+
+tuple_handler::before_element
+tuple_handler::before_converting(const nlohmann::json &element) const
+{
+  before_element before;
+  if (converter_.current_block)
+    before.planted_from = converter_.current_block->operands().size();
+  if (converter_.contains_named_expr(element))
+    before.types = converter_.element_type_registry_;
+  return before;
+}
+
+void tuple_handler::keep_overwritten_elements(
+  const nlohmann::json &element,
+  std::vector<exprt> &elems,
+  const before_element &before)
+{
+  if (!converter_.current_block || converter_.in_type_probe())
+    return;
+
+  exprt::operandst &planted = converter_.current_block->operands();
+  const auto depends_on_calls = [&](const exprt &elem) {
+    return converter_.reads_shared_storage(elem) || has_side_effect(elem);
+  };
+  const auto overwritten = [&](const exprt &elem) {
+    const bool shared = depends_on_calls(elem);
+    return std::any_of(
+      planted.begin() + before.planted_from,
+      planted.end(),
+      [&](const exprt &code) {
+        return python_converter::may_write(code, elem, shared);
+      });
+  };
+  if (std::none_of(elems.begin(), elems.end(), overwritten))
+    return;
+
+  code_blockt kept;
+  element_type_registry &types = converter_.element_type_registry_;
+  for (exprt &elem : elems)
+  {
+    // A held call may write what an element before it reads.
+    if (!depends_on_calls(elem) && !overwritten(elem))
+      continue;
+    const exprt held =
+      hold_value(element, converter_.current_storage(elem, true), kept);
+    types.assign_from(
+      before.types ? *before.types : types,
+      elem.identifier().as_string(),
+      held.identifier().as_string());
+    elem = held;
+  }
+  planted.insert(
+    planted.begin() + before.planted_from,
+    kept.operands().begin(),
+    kept.operands().end());
+}
+
 exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 {
   assert(element.contains("_type") && element["_type"] == "Tuple");
@@ -111,8 +187,6 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   std::vector<typet> element_types;
   element_exprs.reserve(elts.size());
   element_types.reserve(elts.size());
-
-  locationt elem_loc = converter_.get_location_from_decl(element);
 
   // A tuple element that is itself a function call (e.g. ``(g(a), g(a))``)
   // comes back from get_expr as a code_function_callt (a code statement).
@@ -128,22 +202,21 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
       return elem;
 
     const exprt value_elem = to_value_expr(elem, converter_.name_space());
+    // A discarded type probe must not leave the element evaluated ahead of
+    // the guards the real conversion emits.
+    if (converter_.in_type_probe())
+      return value_elem;
 
-    symbolt &tmp = converter_.create_tmp_symbol(
-      element, "$tuple_elem$", value_elem.type(), value_elem);
-    code_declt decl(build_symbol(tmp));
-    decl.location() = elem_loc;
-    converter_.add_instruction(decl);
-
-    code_assignt assign(build_symbol(tmp), value_elem);
-    assign.location() = elem_loc;
-    converter_.add_instruction(assign);
-    return build_symbol(tmp);
+    code_blockt spill;
+    const exprt tmp = hold_value(element, value_elem, spill);
+    converter_.add_instructions(spill);
+    return tmp;
   };
 
   // First pass: get all expressions to determine types
   for (size_t i = 0; i < elts.size(); i++)
   {
+    const before_element before = before_converting(elts[i]);
     // Clear current_lhs so that constructor calls inside tuple elements
     // (e.g. (A(), B())) create their own self temp variable instead of
     // inheriting the outer assignment target as self.
@@ -162,26 +235,17 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
       elem_expr = pad_string_element(elem_expr);
 
     elem_expr = materialize_tuple_elem(elem_expr);
+    keep_overwritten_elements(element, element_exprs, before);
     element_types.push_back(elem_expr.type());
     element_exprs.push_back(elem_expr);
   }
 
   // Create struct type for the tuple
   struct_typet tuple_type = create_tuple_struct_type(element_types);
+  for (size_t i = 0; i < element_exprs.size(); i++)
+    converter_.note_tuple_member_list(tuple_type, i, element_exprs[i]);
 
-  // Create the tuple struct expression. V.3: build the value in IREP2,
-  // back-migrating once. The operands are the already-materialised element temp
-  // symbols; a struct2t literal over them round-trips exactly through migrate.
-  std::vector<expr2tc> members;
-  members.reserve(element_exprs.size());
-  for (const exprt &e : element_exprs)
-  {
-    expr2tc e2;
-    migrate_expr(e, e2);
-    members.push_back(std::move(e2));
-  }
-  exprt tuple_expr =
-    migrate_expr_back(constant_struct2tc(migrate_type(tuple_type), members));
+  exprt tuple_expr = python_expr::build_struct(tuple_type, element_exprs);
 
   // Set location information
   if (element.contains("lineno"))
@@ -190,13 +254,87 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
   return tuple_expr;
 }
 
-bool tuple_handler::is_tuple_type(const typet &type) const
+bool tuple_handler::is_tuple_type(const type2tc &type)
 {
-  if (!type.is_struct())
-    return false;
+  return is_struct_type(type) &&
+         to_struct_type(type).name.as_string().starts_with("tag-tuple");
+}
 
-  const struct_typet &struct_type = to_struct_type(type);
-  return struct_type.tag().as_string().find("tag-tuple") == 0;
+bool tuple_handler::is_tuple_type(const typet &type)
+{
+  return type.is_struct() && is_tuple_type(migrate_type(type));
+}
+
+// Whether @p array is an inline literal holding every member of @p tuple_type.
+static bool is_tuple_literal(const exprt &array, const struct_typet &tuple_type)
+{
+  return array.id() == "struct" &&
+         array.operands().size() == tuple_type.components().size();
+}
+
+/// The kinds of tuple members that are never equal across kinds; other is a
+/// list, an object, None or a member of unknown type.
+enum class member_kind
+{
+  number,
+  str,
+  tuple,
+  other
+};
+
+static member_kind kind_of(const typet &t)
+{
+  if (tuple_handler::is_tuple_type(t))
+    return member_kind::tuple;
+  if (type_utils::is_string_type(t))
+    return member_kind::str;
+  return type_utils::is_number_type(python_expr::scalar_probe_type(t))
+           ? member_kind::number
+           : member_kind::other;
+}
+
+/// Whether two tuples of @p type are equal just when their bytes are, as with
+/// ints and strs held by value.
+static bool bytes_tell_equality(const typet &type)
+{
+  const auto &members = to_struct_type(type).components();
+  return std::all_of(members.begin(), members.end(), [](const auto &member) {
+    const typet &t = member.type();
+    if (tuple_handler::is_tuple_type(t))
+      return bytes_tell_equality(t);
+    const type2tc kind = python_expr::scalar_probe_type(t);
+    return t.is_array() || is_signedbv_type(kind) || is_unsignedbv_type(kind);
+  });
+}
+
+tuple_handler::equality
+tuple_handler::equality_of(const typet &a, const typet &b)
+{
+  if (a == b && bytes_tell_equality(a))
+    return equality::bytes;
+  const auto &ca = to_struct_type(a).components();
+  const auto &cb = to_struct_type(b).components();
+  if (ca.size() != cb.size())
+    return equality::never;
+
+  equality result = equality::members;
+  for (size_t i = 0; i < ca.size(); ++i)
+  {
+    const typet &s = ca[i].type(), &t = cb[i].type();
+    const member_kind ks = kind_of(s), kt = kind_of(t);
+    equality pair = equality::members;
+    if (ks == member_kind::other || kt == member_kind::other)
+      pair = equality::bytes;
+    else if (ks != kt)
+      return equality::never;
+    else if (ks == member_kind::tuple)
+      pair = s == t ? equality::members : equality_of(s, t);
+    if (pair == equality::never)
+      return pair;
+    if (pair == equality::bytes)
+      result = pair;
+  }
+  return result;
 }
 
 exprt tuple_handler::get_tuple_element(
@@ -214,11 +352,24 @@ exprt tuple_handler::get_tuple_element(
   // aborts (#5185). Return the operand directly; a named tuple variable is a
   // symbol, for which a member access is a proper lvalue. This mirrors the
   // identical handling in handle_tuple_membership.
-  if (array.id() == "struct" && array.operands().size() == components.size())
+  if (is_tuple_literal(array, tuple_type))
     return array.operands()[idx];
 
   return build_member(
     array, components[idx].get_name(), components[idx].type());
+}
+
+expr2tc tuple_handler::get_tuple_element2(
+  const exprt &array,
+  const struct_typet &tuple_type,
+  size_t idx) const
+{
+  if (is_tuple_literal(array, tuple_type))
+    return migrate_expr(array.operands()[idx]);
+
+  const auto &component = tuple_type.components()[idx];
+  return python_expr::build_member2(
+    array, component.get_name(), component.type());
 }
 
 exprt tuple_handler::copy_str_to_member(
@@ -269,6 +420,38 @@ exprt tuple_handler::copy_str_to_member(
   return dst;
 }
 
+static std::vector<size_t> non_padding_members(const typet &type)
+{
+  std::vector<size_t> idx;
+  const auto &components = to_struct_type(type).components();
+  for (size_t i = 0; i < components.size(); i++)
+    if (!components[i].get_is_padding())
+      idx.push_back(i);
+  return idx;
+}
+
+exprt tuple_handler::strip_padding(const exprt &value) const
+{
+  if (!is_tuple_type(value.type()))
+    return value;
+  const struct_typet &padded = to_struct_type(value.type());
+  const std::vector<size_t> idx = non_padding_members(padded);
+  if (idx.size() == padded.components().size())
+    return value;
+
+  std::vector<typet> element_types;
+  element_types.reserve(idx.size());
+  for (size_t i : idx)
+    element_types.push_back(padded.components()[i].type());
+  const struct_typet tuple_type = create_tuple_struct_type(element_types);
+  std::vector<expr2tc> members;
+  members.reserve(idx.size());
+  for (size_t i : idx)
+    members.push_back(get_tuple_element2(value, padded, i));
+  return migrate_expr_back(
+    constant_struct2tc(migrate_type(tuple_type), members));
+}
+
 /// Whether a tuple member of type @p from can be converted to @p to: a str
 /// pointer into a fixed-width str member, or one integer width to another.
 static bool is_coercible_member(const typet &from, const typet &to)
@@ -280,7 +463,7 @@ static bool is_coercible_member(const typet &from, const typet &to)
            type_utils::is_char_storage(to.subtype()) &&
            to_array_type(to).size().is_constant();
   auto is_int = [](const typet &t) {
-    return t.id() == "signedbv" || t.id() == "unsignedbv";
+    return is_bv_type(python_expr::scalar_probe_type(t));
   };
   return is_int(from) && is_int(to);
 }
@@ -296,29 +479,117 @@ exprt tuple_handler::coerce_to_tuple_type(
     value.type() == target)
     return value;
 
+  // The target may already carry alignment padding (an Optional payload such
+  // as tuple[bool, float]) while the literal does not: match real members.
   const struct_typet &from = to_struct_type(value.type());
   const auto &to_members = to_struct_type(target).components();
-  if (from.components().size() != to_members.size())
+  const std::vector<size_t> from_idx = non_padding_members(from);
+  const std::vector<size_t> to_idx = non_padding_members(target);
+  if (from_idx.size() != to_idx.size())
     return value;
-  for (size_t i = 0; i < to_members.size(); i++)
-    if (!is_coercible_member(from.components()[i].type(), to_members[i].type()))
+  for (size_t k = 0; k < to_idx.size(); k++)
+    if (!is_coercible_member(
+          from.components()[from_idx[k]].type(), to_members[to_idx[k]].type()))
       return value;
 
-  std::vector<expr2tc> members;
+  std::vector<exprt> members;
   members.reserve(to_members.size());
-  for (size_t i = 0; i < to_members.size(); i++)
+  for (size_t i = 0, k = 0; i < to_members.size(); i++)
   {
-    exprt elem = get_tuple_element(value, from, i);
     const typet &to_t = to_members[i].type();
+    exprt elem = to_members[i].get_is_padding()
+                   ? gen_zero(to_t)
+                   : get_tuple_element(value, from, from_idx[k++]);
     if (elem.type() != to_t && to_t.is_array())
       elem = copy_str_to_member(elem, to_array_type(to_t), loc, target_block);
     else if (elem.type() != to_t)
       elem = typecast_exprt(elem, to_t);
-    expr2tc e2;
-    migrate_expr(elem, e2);
-    members.push_back(std::move(e2));
+    members.push_back(elem);
   }
-  return migrate_expr_back(constant_struct2tc(migrate_type(target), members));
+  return python_expr::build_struct(target, members);
+}
+
+void tuple_handler::raise_index_error(
+  const nlohmann::json &element,
+  const exprt &cond)
+{
+  // A discarded type probe is followed by the real conversion, which emits
+  // the guard in its evaluation context; a hoisted raise there could be caught.
+  if (converter_.in_type_probe())
+    return;
+
+  codet raise("expression");
+  raise.copy_to_operands(converter_.get_exception_handler().gen_exception_raise(
+    "IndexError", "tuple index out of range"));
+  code_ifthenelset guard;
+  guard.cond() = cond;
+  guard.then_case() = std::move(raise);
+  if (element.contains("lineno"))
+    guard.location() = converter_.get_location_from_decl(element);
+  converter_.add_instruction(guard);
+}
+
+/// The index \p node selects. CPython raises TypeError for one that is not an
+/// int, so 0 then stands in for it on the path no execution takes.
+exprt tuple_handler::tuple_index(const nlohmann::json &node)
+{
+  const exprt index = converter_.get_expr(node);
+  const std::string kind = converter_.get_python_type_category(index.type());
+  const bool is_none = type_utils::is_none_type(index.type());
+  const bool is_float =
+    is_floatbv_type(python_expr::scalar_probe_type(index.type()));
+  // A bool is an int, but its bit is not one that the callers read.
+  if (index.is_true() || index.is_false())
+    return from_integer(index.is_true() ? 1 : 0, long_long_int_type());
+  if (index.type().is_bool())
+    return python_expr::build_typecast(index, long_long_int_type());
+  if (
+    !converter_.can_emit_operand_statement() ||
+    (!is_none && !is_float && (kind.empty() || kind == "numeric")))
+    return index;
+  converter_.emit_guarded_raise(
+    true_exprt(),
+    "TypeError",
+    "tuple indices must be integers or slices, not " +
+      (is_none
+         ? std::string("NoneType")
+         : converter_.get_type_handler().get_python_type_name(index.type())),
+    converter_.get_location_from_decl(node));
+  return from_integer(0, long_long_int_type());
+}
+
+/// A slice of tuple \p element with a bound not known at conversion has no
+/// fixed size, so it is converted as tuple(list(t)[slice]), which is a list.
+exprt tuple_handler::slice_through_list(
+  const nlohmann::json &element,
+  const struct_typet::componentst &members,
+  const std::string &symbolic_key)
+{
+  // The tuple is converted again here, so it must be a read without calls.
+  // A list slice with a step not known at conversion, and a list of members
+  // of different types, are not sound yet.
+  const bool same_types = std::all_of(
+    members.begin(), members.end(), [&](const struct_typet::componentt &m) {
+      return m.type() == members.front().type();
+    });
+  if (
+    symbolic_key == "step" || !same_types ||
+    !python_converter::is_pure_read(element["value"]))
+    throw std::runtime_error(
+      "Tuple slice with non-constant " + symbolic_key + " is not supported");
+  auto call = [&](const char *name, nlohmann::json arg) {
+    nlohmann::json node = {
+      {"_type", "Call"},
+      {"func", {{"_type", "Name"}, {"id", name}, {"ctx", {{"_type", "Load"}}}}},
+      {"args", nlohmann::json::array({std::move(arg)})},
+      {"keywords", nlohmann::json::array()}};
+    json_utils::copy_location(element, node);
+    json_utils::copy_location(element, node["func"]);
+    return node;
+  };
+  nlohmann::json sub = element;
+  sub["value"] = call("list", element["value"]);
+  return converter_.get_expr(call("tuple", std::move(sub)));
 }
 
 exprt tuple_handler::handle_tuple_subscript(
@@ -333,7 +604,8 @@ exprt tuple_handler::handle_tuple_subscript(
   if (!is_tuple_type(tuple_type))
   {
     throw std::runtime_error(
-      "Subscript on non-tuple struct type: " + tuple_type.tag().as_string());
+      "Subscript on non-tuple struct type: " +
+      struct_name_of(tuple_type).as_string());
   }
 
   // Slicing: t[lower:upper:step]. Build a fresh sub-tuple at compile time.
@@ -342,11 +614,13 @@ exprt tuple_handler::handle_tuple_subscript(
     const auto &components = tuple_type.components();
     const long long n = static_cast<long long>(components.size());
 
+    std::string symbolic_key;
     auto resolve_const =
       [&](const std::string &key, long long fallback) -> long long {
       if (!slice.contains(key) || slice[key].is_null())
         return fallback;
-      exprt e = converter_.get_expr(slice[key]);
+      const exprt e =
+        converter_.once_bound_int(slice[key], converter_.get_expr(slice[key]));
       if (e.is_constant())
         return binary2integer(to_constant_expr(e).value().c_str(), true)
           .to_int64();
@@ -356,8 +630,9 @@ exprt tuple_handler::handle_tuple_subscript(
         return -binary2integer(
                   to_constant_expr(e.operands()[0]).value().c_str(), true)
                   .to_int64();
-      throw std::runtime_error(
-        "Tuple slice with non-constant " + key + " is not supported");
+      if (symbolic_key.empty())
+        symbolic_key = key;
+      return fallback;
     };
 
     long long step = resolve_const("step", 1);
@@ -366,31 +641,19 @@ exprt tuple_handler::handle_tuple_subscript(
 
     long long lower = resolve_const("lower", step > 0 ? 0 : n - 1);
     long long upper = resolve_const("upper", step > 0 ? n : -n - 1);
+    if (!symbolic_key.empty())
+      return slice_through_list(element, components, symbolic_key);
 
-    auto clamp = [n](long long v, bool is_lower, long long step) -> long long {
+    // A bound past either end stops at it: [0, n] going forward, [-1, n-1]
+    // going backward.
+    auto clamp = [n, step](long long v) -> long long {
       if (v < 0)
         v += n;
-      if (step > 0)
-      {
-        if (v < 0)
-          v = 0;
-        if (v > n)
-          v = n;
-      }
-      else
-      {
-        // step < 0: clamp to [-1, n-1]
-        if (v < -1)
-          v = -1;
-        if (v >= n)
-          v = n - 1;
-      }
-      (void)is_lower;
-      return v;
+      return step > 0 ? std::clamp(v, 0LL, n) : std::clamp(v, -1LL, n - 1);
     };
 
-    lower = clamp(lower, true, step);
-    upper = clamp(upper, false, step);
+    lower = clamp(lower);
+    upper = clamp(upper);
 
     // Collect the indices that survive the slice.
     std::vector<size_t> kept;
@@ -412,11 +675,7 @@ exprt tuple_handler::handle_tuple_subscript(
     std::vector<expr2tc> members;
     members.reserve(kept.size());
     for (size_t k : kept)
-    {
-      expr2tc m2;
-      migrate_expr(get_tuple_element(array, tuple_type, k), m2);
-      members.push_back(std::move(m2));
-    }
+      members.push_back(get_tuple_element2(array, tuple_type, k));
     exprt result =
       migrate_expr_back(constant_struct2tc(migrate_type(new_type), members));
 
@@ -426,7 +685,7 @@ exprt tuple_handler::handle_tuple_subscript(
   }
 
   // Convert subscript to member access
-  exprt index_expr = converter_.get_expr(slice);
+  const exprt index_expr = tuple_index(slice);
 
   BigInt index_val;
 
@@ -450,19 +709,15 @@ exprt tuple_handler::handle_tuple_subscript(
   {
     // Non-constant index: build an if-expression chain selecting the matching
     // element. Only supported when every tuple component has the same type,
-    // since the result must have a single type. Issues a runtime
-    // out-of-range assertion for indices outside [-N, N).
+    // since the result must have a single type. An index outside
+    // [-N, N) raises IndexError.
     const auto &components = tuple_type.components();
     if (components.empty())
     {
       // Every index is out of range, so the selected value is dead and only
-      // the assertion carries meaning. Iterating an empty tuple lowers to a
+      // the raise carries meaning. Iterating an empty tuple lowers to a
       // subscript under a `0 < 0` guard, which leaves it unreachable.
-      code_assertt bounds_assert{false_exprt()};
-      if (element.contains("lineno"))
-        bounds_assert.location() = converter_.get_location_from_decl(element);
-      bounds_assert.location().comment("Tuple index out of range");
-      converter_.add_instruction(bounds_assert);
+      raise_index_error(element, true_exprt());
       return gen_zero(int_type());
     }
 
@@ -490,41 +745,25 @@ exprt tuple_handler::handle_tuple_subscript(
     const expr2tc idxnorm2 = if2tc(
       idx2t, lessthan2tc(index2, zero2), add2tc(idx2t, index2, n2), index2);
 
-    // Bounds: 0 <= idx_norm < n
-    exprt in_bounds = migrate_expr_back(
-      and2tc(greaterthanequal2tc(idxnorm2, zero2), lessthan2tc(idxnorm2, n2)));
-    code_assertt bounds_assert(in_bounds);
-    if (element.contains("lineno"))
-      bounds_assert.location() = converter_.get_location_from_decl(element);
-    bounds_assert.location().comment("Tuple index out of range");
-    converter_.add_instruction(bounds_assert);
+    raise_index_error(
+      element,
+      migrate_expr_back(or2tc(
+        lessthan2tc(idxnorm2, zero2), greaterthanequal2tc(idxnorm2, n2))));
 
     // Build chain: i==n-1 ? element_(n-1) : (... ? ... : element_0)
-    // V.3: build the index select chain in IREP2. This path is gated to
-    // base_type_eq-homogeneous tuples (checked above), so the if2t branch
-    // types normally agree; a defensive exact-type guard keeps any
-    // base_type_eq-but-not-identical component on the legacy builder.
-    const type2tc ft2 = migrate_type(first_type);
-    // idx2t and idxnorm2 are already in scope from the index-norm block above.
+    // A lone element is no chain, and keeps its exact type.
     exprt chain = get_tuple_element(array, tuple_type, 0);
-    for (size_t k = 1; k < n; ++k)
+    if (n > 1)
     {
-      exprt member = get_tuple_element(array, tuple_type, k);
-      const expr2tc cond2 =
-        equality2tc(idxnorm2, from_integer(BigInt(k), idx2t));
-      if (member.type() == first_type && chain.type() == first_type)
-      {
-        expr2tc member2, chain2;
-        migrate_expr(member, member2);
-        migrate_expr(chain, chain2);
-        chain = migrate_expr_back(if2tc(ft2, cond2, member2, chain2));
-      }
-      else
-      {
-        if_exprt sel(migrate_expr_back(cond2), member, chain);
-        sel.type() = first_type;
-        chain = sel;
-      }
+      const type2tc ft2 = migrate_type(first_type);
+      expr2tc chain2 = migrate_expr(chain);
+      for (size_t k = 1; k < n; ++k)
+        chain2 = if2tc(
+          ft2,
+          equality2tc(idxnorm2, from_integer(BigInt(k), idx2t)),
+          get_tuple_element2(array, tuple_type, k),
+          chain2);
+      chain = migrate_expr_back(chain2);
     }
 
     if (element.contains("lineno"))
@@ -556,20 +795,10 @@ exprt tuple_handler::handle_tuple_subscript(
   if (element.contains("lineno"))
   {
     locationt loc = converter_.get_location_from_decl(element);
-    result.location() = loc;
+    result.location() = std::move(loc);
   }
 
   return result;
-}
-
-static bool has_side_effect(const exprt &expr)
-{
-  if (expr.id() == "sideeffect")
-    return true;
-  for (const auto &op : expr.operands())
-    if (has_side_effect(op))
-      return true;
-  return false;
 }
 
 exprt tuple_handler::prepare_rhs_for_unpacking(
@@ -590,6 +819,12 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
 
     symbol_id temp_sid = converter_.create_symbol_id();
     temp_sid.set_object(temp_name);
+    // Both operands of one node may need a temporary (#13324).
+    while (converter_.symbol_table().find_symbol(temp_sid.to_string()))
+    {
+      temp_name += '$';
+      temp_sid.set_object(temp_name);
+    }
 
     symbolt temp_symbol = converter_.create_symbol(
       loc.get_file().as_string(),
@@ -605,17 +840,25 @@ exprt tuple_handler::prepare_rhs_for_unpacking(
     symbolt *added_temp =
       converter_.symbol_table().move_symbol_to_context(temp_symbol);
     exprt temp_var = build_symbol(*added_temp);
+    if (const std::string ret = converter_.returned_list_id(rhs); !ret.empty())
+      converter_.get_element_type_registry().assign_from(
+        ret, temp_sid.to_string());
 
     if (rhs.is_function_call())
     {
       code_function_callt &call = static_cast<code_function_callt &>(rhs);
       call.lhs() = temp_var;
       target_block.copy_to_operands(rhs);
+      if (
+        const symbolt *callee =
+          converter_.find_symbol(call.function().identifier().as_string()))
+        converter_.call_temp_callees()[temp_sid.to_string()] =
+          callee->name.as_string();
     }
     else
     {
       code_assignt temp_assign(temp_var, rhs);
-      temp_assign.location() = loc;
+      temp_assign.location() = std::move(loc);
       target_block.copy_to_operands(temp_assign);
     }
 
@@ -637,7 +880,8 @@ void tuple_handler::handle_tuple_unpacking(
   if (!is_tuple_type(tuple_type))
   {
     throw std::runtime_error(
-      "Cannot unpack non-tuple type: " + tuple_type.tag().as_string());
+      "Cannot unpack non-tuple type: " +
+      struct_name_of(tuple_type).as_string());
   }
 
   const auto &targets = target["elts"];
@@ -720,11 +964,15 @@ void tuple_handler::handle_tuple_unpacking(
       member_access,
       converter_.get_location_from_decl(ast_node),
       target_block);
-    // A list taken out of a tuple literal keeps its element types (#8928).
+    // A list taken out of a tuple literal keeps its element types (#8928),
+    // one out of a tuple parameter those its calls pass, and one out of an
+    // annotated tuple its annotation's (#10234).
     const exprt source = unpacked_list_source(rhs, i);
     if (source.is_symbol())
       converter_.get_element_type_registry().assign_from(
         source.identifier().as_string(), target.identifier().as_string());
+    else if (!converter_.record_param_tuple_member(rhs, i, target))
+      converter_.record_annotated_tuple_member(member_access, target);
   }
 }
 
@@ -842,7 +1090,7 @@ symbolt &tuple_handler::unpack_target_symbol(
   if (!converter_.get_current_func_name().empty())
   {
     code_declt decl(build_symbol(added));
-    decl.location() = loc;
+    decl.location() = std::move(loc);
     target_block.copy_to_operands(decl);
   }
   return added;
@@ -966,6 +1214,69 @@ typet tuple_handler::get_tuple_type_from_annotation(
   return create_tuple_struct_type(element_types);
 }
 
+// Python's `x in (a, b, c)` is element-wise equality: x == a or x == b or ...
+// Strings are compared by content (strcmp), not by pointer/array identity, so
+// each string element needs handle_string_comparison rather than
+// equality_exprt. An Any variable (void *) holds an int as a pointer, so an
+// int or bool element is cast to it, as `v == 1` does.
+expr2tc tuple_handler::member_equality(
+  const exprt &lhs,
+  const exprt &member,
+  const nlohmann::json &element)
+{
+  const bool lhs_is_tuple = is_tuple_type(lhs.type());
+  const bool member_is_tuple = is_tuple_type(member.type());
+  if (lhs_is_tuple && member_is_tuple)
+    return converter_.tuple_equality(lhs, member, element);
+  // A None member is a null pointer: strcmp on it would read through it. A
+  // None lhs is a pointer, guarded below.
+  if (type_utils::is_none_type(member.type()))
+  {
+    expr2tc none_eq;
+    migrate_expr(converter_.handle_none_comparison("Eq", lhs, member), none_eq);
+    return none_eq;
+  }
+  const bool lhs_is_any = python_expr::is_void_pointer(lhs.type());
+  const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
+  const bool comp_is_string =
+    member.type().is_array() || member.type().is_pointer();
+
+  expr2tc l2;
+  expr2tc m2;
+  migrate_expr(lhs, l2);
+  migrate_expr(member, m2);
+  if (lhs_is_string && comp_is_string)
+  {
+    // handle_string_comparison folds to a boolean or returns nil, which
+    // signals a strcmp(...) == 0 expression assembled like the binop caller.
+    exprt l = lhs;
+    exprt r = member;
+    exprt equality = converter_.handle_string_comparison("Eq", l, r, element);
+    expr2tc eq2;
+    if (equality.is_nil())
+    {
+      expr2tc r2;
+      migrate_expr(l, eq2);
+      migrate_expr(r, r2);
+      eq2 = equality2tc(eq2, r2);
+    }
+    else
+      migrate_expr(equality, eq2);
+    // A pointer str may hold None, which equals no str.
+    if (!lhs.type().is_pointer())
+      return eq2;
+    return and2tc(notequal2tc(l2, gen_zero(l2->type)), eq2);
+  }
+  const type2tc member_probe = python_expr::scalar_probe_type(member.type());
+  if (lhs_is_any && (is_bv_type(member_probe) || is_bool_type(member_probe)))
+    return equality2tc(l2, typecast2tc(l2->type, m2));
+  // Cross-type: a string is never == a non-string in Python, nor a tuple == a
+  // non-tuple.
+  if (lhs_is_string != comp_is_string || lhs_is_tuple != member_is_tuple)
+    return gen_false_expr();
+  return converter_.member_equal(l2, m2);
+}
+
 exprt tuple_handler::handle_tuple_membership(
   const exprt &lhs,
   const exprt &rhs,
@@ -980,7 +1291,7 @@ exprt tuple_handler::handle_tuple_membership(
   {
     throw std::runtime_error(
       "Membership test on non-tuple struct type: " +
-      tuple_type.tag().as_string());
+      struct_name_of(tuple_type).as_string());
   }
 
   const auto &components = tuple_type.components();
@@ -992,12 +1303,6 @@ exprt tuple_handler::handle_tuple_membership(
     else
       return false_exprt();
   }
-
-  // Python's `x in (a, b, c)` is element-wise equality: x == a or x == b or ...
-  // Strings are compared by content (strcmp), not by pointer/array identity, so
-  // each string element needs handle_string_comparison rather than
-  // equality_exprt.
-  const bool lhs_is_string = lhs.type().is_array() || lhs.type().is_pointer();
 
   // An inline tuple literal `(a, b, c)` is a struct_exprt whose operands are
   // already-materialised, addressable element symbols. A member access into
@@ -1011,47 +1316,12 @@ exprt tuple_handler::handle_tuple_membership(
   expr2tc result2;
   for (size_t i = 0; i < components.size(); i++)
   {
-    std::string member_name = "element_" + std::to_string(i);
     exprt member_access =
       rhs_is_struct_literal
         ? rhs.operands()[i]
-        : build_member(rhs, member_name, components[i].type());
-
-    const bool comp_is_string =
-      components[i].type().is_array() || components[i].type().is_pointer();
-
-    expr2tc eq2;
-    if (lhs_is_string && comp_is_string)
-    {
-      // String content equality via the shared comparison machinery, which
-      // either folds to a boolean or sets up a strcmp(...) == 0 expression
-      // (signalled by a nil return — assemble it like the binop caller does).
-      exprt l = lhs;
-      exprt r = member_access;
-      exprt equality = converter_.handle_string_comparison("Eq", l, r, element);
-      if (equality.is_nil())
-      {
-        expr2tc l2, r2;
-        migrate_expr(l, l2);
-        migrate_expr(r, r2);
-        eq2 = equality2tc(l2, r2);
-      }
-      else
-        migrate_expr(equality, eq2);
-    }
-    else if (lhs_is_string != comp_is_string)
-    {
-      // Cross-type: a string is never == a non-string in Python.
-      eq2 = gen_false_expr();
-    }
-    else
-    {
-      expr2tc l2, m2;
-      migrate_expr(lhs, l2);
-      migrate_expr(member_access, m2);
-      eq2 = equality2tc(l2, m2);
-    }
-
+        : build_member(
+            rhs, "element_" + std::to_string(i), components[i].type());
+    expr2tc eq2 = member_equality(lhs, member_access, element);
     result2 = (i == 0) ? eq2 : or2tc(result2, eq2);
   }
 

@@ -22,6 +22,9 @@ class symbol_id;
 class code_function_callt;
 class locationt;
 
+/// Whether @p node stores to an attribute that decides what repr() runs.
+bool rebinds_repr_attribute(const nlohmann::json &node);
+
 class function_call_expr
 {
 public:
@@ -55,11 +58,6 @@ public:
   /// super(C, self) in a class that is not a C, where self can never be a C,
   /// raises TypeError (#8631).
   std::optional<exprt> check_explicit_super() const;
-
-  const symbol_id &get_function_id() const
-  {
-    return function_id_;
-  }
 
   /*
    * Removes temporary $ctor_self$ parameters from constructor call arguments.
@@ -163,6 +161,8 @@ private:
 
   bool is_unmodelled_base_instantiation() const;
 
+  bool is_module_object_call() const;
+
   /// Refuse creating \p class_name, which derives from a class that has no
   /// model: its instances lack whatever that base provides.
   [[noreturn]] void
@@ -199,6 +199,10 @@ private:
    * Creates a constant expression from function argument.
    */
   exprt build_constant_from_arg() const;
+
+  /// The value of a builtin constructor called with no argument: "" for
+  /// str(), () for tuple(), else a constant of the named type.
+  exprt build_constructor_without_args(const std::string &func_name) const;
 
   /// str() of @p value, converted from @p arg, when it is a class object or
   /// has a __str__; nil otherwise.
@@ -244,6 +248,9 @@ private:
     const std::string &method) const;
   const symbolt *
   find_inherited_classmethod(const std::string &func_symbol_id) const;
+  /// The base class's method or constructor that the call runs. Null when there
+  /// is none, or when the class has its own method, not converted yet.
+  const symbolt *find_inherited_method(const std::string &func_symbol_id) const;
   std::optional<exprt>
   build_post_init_forward_call(const std::string &func_symbol_id);
 
@@ -268,10 +275,11 @@ private:
    * @brief Resolve the list receiver of a method call to a symbol.
    *
    * A named receiver (`a.index(x)`) resolves through get_object_list_symbol. A
-   * list *literal* receiver (`[1, 2, 1].index(x)`) has no named symbol, so it
-   * is converted here and the temporary symbol its construction creates is
-   * returned. Without this the call fell through to the general-call handler,
-   * which folded `index()` to a constant 0 and verified false assertions.
+   * list or set *literal* receiver (`[1, 2, 1].index(x)`, `{1, 2}.remove(x)`)
+   * has no named symbol, so it is converted here and the temporary symbol its
+   * construction creates is returned. Without this the call fell through to the
+   * general-call handler, which folded `index()` to a constant 0 and verified
+   * false assertions.
    *
    * @param display_name Receiver name for diagnostics, when there is one.
    * @return The receiver's symbol, or null when it is neither.
@@ -287,6 +295,7 @@ private:
    * literal, or when index() would raise ValueError.
    */
   std::optional<exprt> fold_constant_list_query() const;
+  exprt get_expr_without_lhs(const nlohmann::json &node) const;
   void materialize_list_symbol(const symbolt *sym) const;
 
   /*
@@ -296,6 +305,9 @@ private:
   exprt handle_int_to_str(nlohmann::json &arg) const;
 
   exprt handle_int_to_bytes() const;
+
+  exprt handle_bytes_constructor(const nlohmann::json &arg) const;
+  nlohmann::json once_bound_literal(const nlohmann::json &arg) const;
 
   /*
    * Folds a zero-argument int method on a constant literal receiver
@@ -345,6 +357,12 @@ private:
   void refuse_isinstance_on_path_dependent_number(
     const nlohmann::json &obj_arg,
     const std::vector<nlohmann::json> &types) const;
+  void refuse_on_path_dependent_number(
+    const nlohmann::json &obj_arg,
+    const std::string &builtin) const;
+  void refuse_int_check_with_sklearn(
+    const std::string &builtin,
+    bool checks_int) const;
   void plant_unsupported(const std::string &message) const;
   void refuse_abs_unless(const exprt &representable) const;
   exprt refuse_unrepresentable_abs(exprt operand) const;
@@ -358,6 +376,15 @@ private:
     const exprt &value) const;
   exprt handle_isinstance() const;
 
+  /// The operand @p arg of an isinstance() that asks for @p types.
+  exprt isinstance_operand(
+    const nlohmann::json &arg,
+    const std::vector<nlohmann::json> &types) const;
+  void plant_untyped_isinstance_refusal(
+    const exprt &operand,
+    const exprt &answer,
+    const exprt &binding) const;
+
   /// Binds a call operand of isinstance to a temporary, so it runs exactly
   /// once even when the check reads it per type or folds without reading it.
   /// Returns the binding to evaluate first and retargets @p obj_expr to the
@@ -365,6 +392,17 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
+  std::optional<exprt>
+  isinstance_list_item(const exprt &obj, const std::string &type_name) const;
+  exprt list_kind_check(const exprt &list, const std::string &type_name) const;
+  exprt refine_list_kind(
+    const exprt &is_type,
+    const exprt &obj,
+    const std::string &type_name) const;
+  std::optional<exprt> str_isinstance(
+    const exprt &obj,
+    const typet &expected_type,
+    const std::string &type_name) const;
 
   /// isinstance's test against the classinfo @p node: @p build of its
   /// @p type_name, or, for a variable holding a runtime class value (#8390),
@@ -420,10 +458,15 @@ private:
    * a class defining __call__).
    */
   exprt handle_callable() const;
+  exprt handle_typing_introspection() const;
+  bool is_callable_name(const std::string &name) const;
 
   exprt handle_type_call() const;
   exprt tagged_scalar_class(const exprt &tagged) const;
   bool is_str_of_type_call() const;
+  bool is_typing_introspection_call() const;
+  // "get_origin" or "get_args" for a call of typing's, else empty.
+  std::string typing_introspection_name() const;
   exprt handle_str_of_type_call() const;
   std::string
   exact_instance_class(const nlohmann::json &arg, const exprt &expr) const;
@@ -593,6 +636,38 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// A temporary that holds the operand @p operand of min()/max().
+  exprt bind_min_max_operand(const exprt &operand) const;
+  /// Binds the operands @p exprs of min()/max() once each when one has a
+  /// side effect, since the selection reads each of them twice.
+  void bind_min_max_operands(std::vector<exprt> &exprs) const;
+  /// min()/max() over @p exprs as a @p result_type, ordered by exact value.
+  /// Where that is a float, an assertion refuses selecting an int beyond its
+  /// significand.
+  exprt select_min_max(
+    const std::vector<exprt> &exprs,
+    const typet &result_type,
+    irep_idt comparison_op) const;
+  /// The operands @p exprs as str pointers of one type, or none when one is no
+  /// str. A str folded to a constant is a char array: its first element's
+  /// address is taken.
+  std::vector<exprt> str_pointers(const std::vector<exprt> &exprs) const;
+  /// min()/max() over the strs, or the tuples of one type, @p exprs by what
+  /// `<` or `>` says of them; nullopt for other operands. Each operand is
+  /// evaluated once, and the first of equal ones wins, as in CPython.
+  std::optional<exprt> select_by_order(
+    const std::vector<exprt> &exprs,
+    irep_idt comparison_op) const;
+  /// min()/max() over the str operands @p exprs with key=len, or nullopt.
+  std::optional<exprt> select_by_len_key(
+    const std::vector<exprt> &exprs,
+    irep_idt comparison_op) const;
+  /// Refuses min()/max() over @p exprs, a lambda's result, where it selects
+  /// an int while @p result_type is a float (#10671).
+  void refuse_int_lambda_min_max(
+    std::vector<exprt> &exprs,
+    const typet &result_type,
+    irep_idt comparison_op) const;
 
   // Tuple method detection and handling (count, index)
   bool is_tuple_method_call() const;
@@ -614,25 +689,39 @@ private:
   // Set method detection and handling
   bool is_set_method_call() const;
   bool is_unknown_method_on_list_attribute() const;
-  exprt raise_list_has_no_method() const;
+  // The type of a list, tuple, dict or set display the call is on, when that
+  // type lacks the method called; empty otherwise.
+  std::string display_missing_method_type() const;
+  exprt raise_has_no_method(const std::string &type) const;
   exprt handle_set_method() const;
 
   // List method detection and handling
   bool receiver_is_tracked_numpy_view(const std::string &recv_type) const;
   bool receiver_is_binop_or_list_symbol() const;
   bool receiver_class_defines_method(const std::string &method_name) const;
+  bool names_user_function() const;
+  bool is_user_def_named_like_builtin() const;
 
   /// The callee's symbol. An instance method of no known class has none: it
-  /// must not bind to a module function of the same name (#9658).
+  /// must not bind to a module function of the same name (#9658). A global
+  /// of a module called as `m.name()` stands for the function it is bound to,
+  /// and for none when that binding is not known.
   const symbolt *find_callee_symbol(const std::string &func_symbol_id);
   bool receiver_is_literal() const;
+  bool caller_is_method_of(const std::vector<std::string> &classes) const;
   void reject_unresolved_user_method(const std::string &method_name) const;
   void flag_unresolved_method_call(
     const std::string &method_name,
     const locationt &location) const;
   bool is_list_method_call() const;
   exprt handle_list_method() const;
+  exprt none_if_assigned(exprt call) const;
   exprt handle_list_append() const;
+  void record_appended_type(
+    const symbolt &list,
+    const nlohmann::json &arg,
+    const exprt &value) const;
+  exprt handle_typed_list_method() const;
   exprt handle_list_insert() const;
   exprt handle_list_extend() const;
   exprt handle_list_clear() const;
@@ -645,6 +734,40 @@ private:
   exprt handle_list_copy() const;
   exprt handle_list_remove() const;
   exprt handle_list_sort() const;
+  /// sorted(), list.sort(), min() and max() order their items with __lt__
+  /// or a reflected __gt__, which the models skip. Refuses an item of type
+  /// @p t, or a tuple holding one, that may define one; returns whether it
+  /// did.
+  bool refuse_skipped_ordering(const typet &t) const;
+  /// The same for each element type recorded for @p list_id.
+  bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// Raises the TypeError of ordering the items of @p list_id when they are
+  /// instances of classes that have no order and there are two or more.
+  void raise_on_unordered_items(const std::string &list_id) const;
+  /// The type of the tuples recorded for @p list_id, or nullopt when it holds
+  /// no tuple. Throws when its elements differ in type.
+  std::optional<typet> sorted_tuple_type(const std::string &list_id) const;
+  /// The call sorting @p list, whose elements are of @p tuple_type, in place
+  /// in Python's order. Throws for an item that is not an int or a float.
+  code_function_callt tuple_sort_call(
+    const typet &tuple_type,
+    const exprt &list,
+    const exprt &reverse) const;
+  /// The code sorting @p list in place with __ESBMC_list_sort, @p type_flag
+  /// and @p float_type_id as it takes them, then in reverse when @p reverse.
+  codet list_sort_code(
+    const exprt &list,
+    int type_flag,
+    size_t float_type_id,
+    const exprt &reverse) const;
+  /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
+  /// the typed models cannot read, as a reordered copy; nullopt otherwise,
+  /// and for sorted() when @p ordering_refused, the elements' ordering having
+  /// been refused already.
+  std::optional<exprt> reorder_by_copy(
+    const exprt &list_arg,
+    const typet &elem_type,
+    bool ordering_refused) const;
   exprt handle_list_reverse() const;
   exprt handle_list_count() const;
   exprt handle_list_index() const;
@@ -773,6 +896,15 @@ private:
   bool is_float_hex_literal_call() const;
   // __iter__ on a builtin iterable (range/list/tuple/str/set/...).
   bool is_builtin_name_call(const std::string &name) const;
+
+  /// Whether this call builds a builtin exception from arguments other than
+  /// none or one str, which the model's constructor cannot take (#12711).
+  bool builds_exception_from_non_str() const;
+
+  /// This call with its arguments replaced by the one str the exception's
+  /// message is, so `str(ValueError(5))` is "5" (#12711).
+  exprt build_exception_from_message();
+
   bool is_iter_on_builtin_call() const;
   // x.__str__() with no args on a builtin scalar (int/float/bool/str).
   bool is_str_on_builtin_scalar_call() const;
@@ -790,11 +922,15 @@ private:
   bool is_math_function_dispatch_call() const;
   exprt dispatch_math_call();
   exprt handle_math_function_dispatch();
-  bool calls_overflow_model(const std::string &f) const;
+  exprt math_log_of(const nlohmann::json &arg);
+  exprt handle_math_log();
+  bool calls_raising_model(const std::string &f) const;
   bool may_overflow(const std::string &f, const exprt &result) const;
   std::optional<std::string> bounded_math_import() const;
   bool takes_bounded_math(const std::string &function) const;
   std::optional<exprt> try_bounded_math_call(const std::string &func_name);
+  void reject_bounded_math_arity(const std::string &func_name) const;
+  std::optional<exprt> bounded_binary_math_call(const std::string &function);
 
   // General function call handler
   exprt handle_general_function_call();
@@ -994,6 +1130,39 @@ private:
   std::optional<exprt>
   fold_sum_over_tuple(bool is_user_imported, bool is_numpy_model_call);
 
+  /**
+   * min()/max()/sorted() over a list mixing int and float, which the
+   * list[float] models would read as all-float.
+   *
+   * @return the inline result, or nullopt when the list is not mixed or the
+   *         call is not one of these.
+   */
+  std::optional<exprt> build_mixed_numeric_call(const std::string &list_id);
+  std::string list_arg_id(const exprt &list_arg) const;
+
+  /// Whether the sorted() argument registered as @p list_id mixes int and
+  /// float elements.
+  bool sorts_mixed_numeric(const std::string &list_id) const;
+
+  /**
+   * sorted() over a list literal of int and float constants, reordered at
+   * conversion time so that each element keeps its own type.
+   *
+   * @throws std::runtime_error for any other mixed int/float argument, whose
+   *         element types per position are not known statically.
+   */
+  exprt sort_mixed_numeric_literal();
+
+  /**
+   * min() (@p is_max false) or max() over a list literal of int and float
+   * constants, selected at conversion time so that the result keeps the
+   * selected element's own type.
+   *
+   * @throws std::runtime_error for any other mixed int/float argument, whose
+   *         result type depends on the element values.
+   */
+  exprt select_mixed_numeric_literal(bool is_max);
+
   /*
    * Typed-builtin dispatch for min/max/sum/sorted/reversed: appends the
    * _float/_str/_default suffix to actual_func_name based on element type, and
@@ -1037,13 +1206,16 @@ private:
     const std::string &class_name,
     const std::string &attr,
     const typet &field_type) const;
-  /// The one signature of the functions @p held, which this call must match.
-  code_typet
-  held_signature(const python_converter::attribute_functions &held) const;
-  /// A call through field @p member of @p recv, which holds @p held when not
-  /// typed as a function pointer.
+  /// The one signature of the functions @p held may give a receiver of class
+  /// @p class_name, which this call must match.
+  code_typet held_signature(
+    const python_converter::attribute_functions &held,
+    const std::string &class_name) const;
+  /// A call through field @p member of @p recv, of class @p class_name, which
+  /// holds @p held when not typed as a function pointer.
   exprt call_field(
     const python_converter::attribute_functions *held,
+    const std::string &class_name,
     const exprt &recv,
     const exprt &member) const;
 
@@ -1095,11 +1267,40 @@ private:
     const exprt &arg,
     const typet &param_type,
     const symbolt &callee) const;
+  std::optional<exprt> float_range_bound(const symbolt &callee) const;
+
+  void refuse_number_to_list_argument(const exprt &arg, const typet &param_type)
+    const;
+
+  void guard_math_arguments(
+    const std::string &function,
+    exprt::operandst &args,
+    const std::vector<bool> &converted) const;
+  void guard_math_model_arguments(exprt::operandst &args, const symbolt &callee)
+    const;
+  /// python_math's lowering of the math call, with its arguments guarded.
+  exprt dispatch_math(const std::string &function, exprt::operandst args) const;
+
+  exprt real_to_complex_argument(
+    const exprt &arg,
+    const typet &param_type,
+    const symbolt &callee) const;
+
+  exprt int_power_of_two_argument(
+    const nlohmann::json &node,
+    const exprt &arg,
+    const typet &param_type) const;
 
   typet dict_param_value_type(const symbolt *func, size_t idx) const;
   bool is_size_builtin() const;
-  bool is_list_typed(const typet &type) const;
   exprt build_dict_size_call(const exprt &dict);
+  exprt len_of_instance(exprt object, const locationt &location);
+  exprt size_of_aggregate(const exprt &arg, const locationt &location);
+  std::optional<exprt> positional_arguments_or_raise(
+    code_function_callt &call,
+    size_t param_offset,
+    const locationt &location,
+    const symbolt *func_symbol);
   std::optional<exprt> build_positional_arguments(
     code_function_callt &call,
     size_t param_offset,
@@ -1120,6 +1321,9 @@ private:
     const typet &arg_type,
     const code_typet::argumentst &params,
     size_t param_idx) const;
+  std::vector<size_t> argument_evaluation_order(
+    const code_typet::argumentst &params,
+    size_t param_offset) const;
   void forward_keyword_arguments(
     code_function_callt &call,
     const code_typet::argumentst &params,
@@ -1156,6 +1360,13 @@ protected:
 /// Convert a code_function_callt to a side_effect_expr_function_callt so it
 /// can be used as a value expression (e.g., as an operand of if_exprt).
 exprt to_value_expr(const exprt &arg, const namespacet &ns);
+
+/// A call converted as a statement, as a side-effect expression: goto-convert
+/// hoists it in evaluation order (short-circuit, loop guards).
+exprt call_as_value(const exprt &call);
+
+/// The address passed for the array \p arg: for a str, its first character.
+exprt array_argument_address(const exprt &arg);
 
 /// True when the expression is a synthesized C++ throw used by the Python
 /// frontend to propagate exceptions through value positions.

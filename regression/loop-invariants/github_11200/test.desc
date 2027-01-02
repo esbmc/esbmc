@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant --unwind 11
+^VERIFICATION FAILED$

@@ -158,7 +158,7 @@ TEST_CASE("a failed rename leaves no temporary behind", "[proof_cache]")
 
   size_t leftovers = 0;
   for (const auto &e : std::filesystem::recursive_directory_iterator(dir))
-    if (e.path().filename().string().find(".tmp") != std::string::npos)
+    if (e.path().filename().string().contains(".tmp"))
       ++leftovers;
   REQUIRE(leftovers == 0);
 
@@ -197,6 +197,7 @@ TEST_CASE(
         "file-output",
         "log-message",
         "quiet",
+        "statistics",
         "verbosity"})
     REQUIRE(proof_cachet(dir, with_option(opt, "1"), build).proved(cone));
 

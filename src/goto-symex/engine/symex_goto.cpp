@@ -1,5 +1,6 @@
 #include <cassert>
 #include <goto-symex/engine/goto_symex.h>
+#include <goto-symex/scheduler/reachability_tree.h>
 #include <goto-symex/equation/slice.h>
 #include <goto-symex/equation/symex_target_equation.h>
 
@@ -11,19 +12,14 @@
 #include <util/base/prefix.h>
 #include <util/irep/std_expr.h>
 
-/// A (possibly typecast) SSA symbol, or a pure bit operation over such
-/// leaves: neither changes meaning after its operands' assignments, so
-/// a copy chain built from one is a stable renaming of the same value.
-/// The computation form covers the operand-split idiom
-/// `m = (mn >> 4) & 0x0F` a caller and a callee both derive from one
-/// byte — without it their range checks never match and the callee's
-/// already-decided branches fork anyway. Computation nodes are
-/// restricted to bitvector types; symbol and constant leaves and the
-/// peeled typecasts stay accepted as in the bare-copy base. The
-/// restriction quarantines pointer-typed arithmetic in the chains —
-/// the leading suspect in the wrong FAILED verdicts the unrestricted
-/// form produced on the DebugOpt CI legs (cuda 003/024, python
-/// github_2937).
+/// Whether @p expr is a constant, a (possibly typecast) SSA symbol, or an
+/// operation over these. Such a value does not change after the assignments of
+/// its operands, so it can stand for a symbol defined as it. The operations
+/// cover the operand split `m = (mn >> 4) & 0x0F`, which a caller and a callee
+/// may both derive from one byte: without them the callee's range checks fork
+/// again. They are restricted to bitvectors and Booleans because the
+/// unrestricted form gave wrong FAILED verdicts on the DebugOpt CI legs (cuda
+/// 003/024, python github_2937); pointer arithmetic is the suspected cause.
 static bool is_stable_value(const expr2tc &expr)
 {
   const expr2tc *b = &expr;
@@ -31,7 +27,7 @@ static bool is_stable_value(const expr2tc &expr)
     b = &to_typecast2t(*b).from;
   if (is_symbol2t(*b) || is_constant_expr(*b))
     return true;
-  if (!is_bv_type((*b)->type))
+  if (!is_bv_type((*b)->type) && !is_bool_type((*b)->type))
     return false;
   switch ((*b)->expr_id)
   {
@@ -43,6 +39,19 @@ static bool is_stable_value(const expr2tc &expr)
   case expr2t::ashr_id:
   case expr2t::add_id:
   case expr2t::sub_id:
+  case expr2t::mul_id:
+  case expr2t::div_id:
+  case expr2t::modulus_id:
+  case expr2t::equality_id:
+  case expr2t::notequal_id:
+  case expr2t::lessthan_id:
+  case expr2t::lessthanequal_id:
+  case expr2t::greaterthan_id:
+  case expr2t::greaterthanequal_id:
+  case expr2t::not_id:
+  case expr2t::and_id:
+  case expr2t::or_id:
+  case expr2t::if_id:
   {
     bool ok = true;
     (*b)->foreach_operand([&ok](const expr2tc &e) {
@@ -67,6 +76,82 @@ static size_t count_nodes_up_to(const expr2tc &expr, size_t limit)
   return n;
 }
 
+/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
+static bool is_choice_of_constants(const expr2tc &value)
+{
+  if (is_if2t(value))
+    return is_choice_of_constants(to_if2t(value).true_value) &&
+           is_choice_of_constants(to_if2t(value).false_value);
+  return is_constant_int2t(value) ||
+         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
+}
+
+/// @p op with its operand number @p at replaced by @p choice, as a `?:` over
+/// the results; nil if one of them does not fold to a constant.
+static expr2tc
+apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
+{
+  const bool held = is_typecast2t(choice);
+  if (held || is_if2t(choice))
+  {
+    const expr2tc &cond =
+      held ? to_typecast2t(choice).from : to_if2t(choice).cond;
+    const expr2tc a = apply_to_choice(
+      op, at, held ? gen_one(choice->type) : to_if2t(choice).true_value);
+    const expr2tc b = apply_to_choice(
+      op, at, held ? gen_zero(choice->type) : to_if2t(choice).false_value);
+    if (is_nil_expr(a) || is_nil_expr(b))
+      return expr2tc();
+    // The form the simplifier gives `c ? 1 : 0`.
+    if (held && a == gen_one(op->type) && b == gen_zero(op->type))
+      return typecast2tc(op->type, cond);
+    return if2tc(op->type, cond, a, b);
+  }
+  expr2tc applied = op;
+  size_t n = 0;
+  applied->Foreach_operand([&n, at, &choice](expr2tc &e) {
+    if (n++ == at)
+      e = choice;
+  });
+  simplify(applied);
+  return is_constant_int2t(applied) ? applied : expr2tc();
+}
+
+/// Whether @p type is a signed bit, whose true value is -1, but 1 under --ir.
+static bool is_signed_bit(const type2tc &type)
+{
+  return is_signedbv_type(type) && type->get_width() == 1;
+}
+
+/// A cast of a choice of constants, or arithmetic on one and constants, as a
+/// choice of the results, which is what the simplifier reads bounds from; nil
+/// for anything else.
+static expr2tc fold_into_choice(const expr2tc &op)
+{
+  if (!is_bv_type(op) || is_if2t(op) || is_signed_bit(op->type))
+    return expr2tc();
+  const expr2tc *choice = nullptr;
+  size_t at = 0;
+  size_t n = 0;
+  size_t variable = 0;
+  op->foreach_operand([&](const expr2tc &e) {
+    // The other operand of a cast is its rounding mode.
+    const bool constant = !is_nil_expr(e) && is_constant_int2t(e);
+    if (!constant && !(is_typecast2t(op) && n > 0))
+    {
+      choice = &e;
+      at = n;
+      ++variable;
+    }
+    ++n;
+  });
+  if (
+    variable != 1 || is_nil_expr(*choice) || !is_bv_type(*choice) ||
+    is_signed_bit((*choice)->type) || !is_choice_of_constants(*choice))
+    return expr2tc();
+  return apply_to_choice(op, at, *choice);
+}
+
 bool goto_symext::chase_copies(expr2tc &expr) const
 {
   if (is_nil_expr(expr))
@@ -87,6 +172,11 @@ bool goto_symext::chase_copies(expr2tc &expr) const
     if (chase_copies(e))
       changed = true;
   });
+  if (const expr2tc folded = fold_into_choice(expr))
+  {
+    expr = folded;
+    return true;
+  }
   return changed;
 }
 
@@ -102,24 +192,54 @@ void goto_symext::record_copy_definition(
     lhs_sym.rlevel != symbol_renaming_level::level2_global)
     return;
 
-  // A stable value only: a (possibly typecast) symbol, or a pure
-  // bitvector computation over such leaves. Anything else (an ite
-  // from a guarded assignment, a dereference chain) is not a stable
-  // renaming of one value and gets no entry. Bare constants are
-  // already inlined by constant propagation and need no chase.
+  // Anything else, such as the ite of a guarded assignment, is no stable name
+  // for one value. Constant propagation already inlines constants.
   if (!is_stable_value(rhs) || is_constant_expr(rhs))
     return;
 
-  // Canonicalize so chains resolve in one substitution pass; drop
-  // oversized canonical forms (see max_copy_definition_nodes).
+  // Resolve the chain now, so that one pass suffices later. If the result is
+  // oversized keep the rhs itself, unless that is oversized too.
+  const auto oversized = [](const expr2tc &e) {
+    return count_nodes_up_to(e, max_copy_definition_nodes) >
+           max_copy_definition_nodes;
+  };
   expr2tc value = rhs;
-  chase_copies(value);
-  if (
-    count_nodes_up_to(value, max_copy_definition_nodes) >
-    max_copy_definition_nodes)
+  if (chase_copies(value) && oversized(value))
+    value = rhs;
+  if (oversized(value))
     return;
   copy_definitions.set(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);
+}
+
+void goto_symext::record_phi_definition(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  size_t budget = max_copy_definition_nodes;
+  expr2tc value = rhs;
+  if (is_bool_type(rhs))
+    value = expand_guard_symbols(rhs, budget);
+  else if (!is_bv_type(rhs))
+    return;
+  else if (is_if2t(rhs))
+  {
+    if2t &choice = to_if2t(value);
+    chase_copies(choice.true_value);
+    chase_copies(choice.false_value);
+    if (!is_choice_of_constants(value))
+      return;
+    choice.cond = expand_guard_symbols(choice.cond, budget);
+  }
+  else if (is_typecast2t(rhs) && is_bool_type(to_typecast2t(rhs).from))
+  {
+    // `c ? 1 : 0` is simplified to this.
+    expr2tc &from = to_typecast2t(value).from;
+    from = expand_guard_symbols(from, budget);
+  }
+  else
+    return;
+  record_copy_definition(renamed_lhs, value);
 }
 
 void goto_symext::record_guard_definition(
@@ -130,17 +250,79 @@ void goto_symext::record_guard_definition(
     irep_idt(to_symbol2t(guard_expr).get_symbol_name()), new_rhs);
 }
 
-/// Whether the accumulated path guard already decides @p new_guard:
-/// TV_TRUE when a conjunct matches it, TV_FALSE when one matches its
-/// negation, TV_UNKNOWN otherwise. Conjuncts are usually guard SYMBOLS
-/// (possibly negated); level2 renaming never substitutes into an
-/// already-L2 symbol, so their defining conditions are looked up in
-/// guard_definitions instead. Both sides are rewritten onto the
-/// canonical copy-chain basis — conditions from different scopes name
-/// the same value through different symbol generations — and compared
-/// structurally; comparison negations are canonicalized by the
-/// simplifier. The rewritten forms are for matching only and never
-/// reach the SSA equation.
+expr2tc
+goto_symext::expand_guard_symbols(const expr2tc &cond, size_t &budget) const
+{
+  if (budget == 0)
+    return cond;
+  --budget;
+  if (is_and2t(cond) || is_or2t(cond))
+  {
+    const expr2tc side_1 = expand_guard_symbols(*cond->get_sub_expr(0), budget);
+    const expr2tc side_2 = expand_guard_symbols(*cond->get_sub_expr(1), budget);
+    return is_and2t(cond) ? and2tc(side_1, side_2) : or2tc(side_1, side_2);
+  }
+  const bool negated = is_not2t(cond);
+  const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+  // A phi folded to a negation of its guard is not simplified further.
+  if (negated && is_not2t(leaf))
+    return expand_guard_symbols(to_not2t(leaf).value, budget);
+  const expr2tc *def =
+    is_symbol2t(leaf)
+      ? guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()))
+      : nullptr;
+  if (!def)
+    return cond;
+  if (!negated)
+    return *def;
+  // Under the caller's assumptions a cast fold in the definition would ask for
+  // the path conditions again, and never return.
+  const simplify_assumptions::sourcet none =
+    [](const simplify_assumptions::visitort &) {};
+  const simplify_assumptions::canonicalt canonical = canonicaliser();
+  const simplify_assumptions no_conditions(none, canonical);
+  expr2tc expanded = not2tc(*def);
+  simplify(expanded);
+  return expanded;
+}
+
+void goto_symext::for_each_path_condition(
+  const std::function<void(const expr2tc &)> &visit) const
+{
+  // The newest conjuncts bound a loop's index, and a scan of the whole guard
+  // per use would be quadratic.
+  constexpr size_t max_scanned = 32;
+  constexpr size_t max_expanded = 256;
+  const guard_seq &conjuncts = cur_state->guard.guard_list;
+  const size_t end = conjuncts.size();
+  const std::function<void(const expr2tc &)> split = [&](const expr2tc &cond) {
+    if (is_and2t(cond))
+    {
+      split(to_and2t(cond).side_1);
+      split(to_and2t(cond).side_2);
+    }
+    else
+      visit(cond);
+  };
+  for (const auto &assumed : cur_state->assumed_conditions)
+    if (
+      assumed.guard.size() <= end &&
+      conjuncts.prefix(assumed.guard.size()) == assumed.guard)
+      split(assumed.condition);
+  for (size_t i = end > max_scanned ? end - max_scanned : 0; i < end; ++i)
+  {
+    size_t budget = max_expanded;
+    split(expand_guard_symbols(conjuncts[i], budget));
+  }
+}
+
+/// Whether the path guard already decides @p new_guard: TV_TRUE if a conjunct
+/// matches it, TV_FALSE if one matches its negation, else TV_UNKNOWN. A
+/// conjunct is usually a guard symbol, possibly negated. Renaming does not
+/// expand an L2 symbol, so guard_definitions gives the condition it stands for.
+/// Different scopes name the same value by different symbols, so both sides
+/// have their copies resolved before they are compared structurally. The
+/// rewritten forms never reach the SSA equation.
 tvt::tv_enumt goto_symext::path_guard_decides(
   const expr2tc &new_guard,
   bool already_false,
@@ -250,19 +432,16 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   bool new_guard_false = (is_false(decided) || cur_state->guard.is_false());
   bool new_guard_true = is_true(decided);
 
-  // Path-guard subsumption: a branch condition the accumulated path
-  // guard already decides is not forked again. Without this, a
-  // callee's own `x < 0` check downstream of a caller's
-  // `if (x >= 0) return` leaves symex exploring the contradictory
-  // region — allocators, GC, memmove models — for nothing.
+  // Do not fork a branch that the path guard already decides: a callee's check
+  // `x < 0` after the caller's `if (x >= 0) return` would make symex explore a
+  // contradictory region.
   const tvt::tv_enumt path_decides =
     path_guard_decides(new_guard, new_guard_false, new_guard_true);
   new_guard_true |= path_decides == tvt::TV_TRUE;
   new_guard_false |= path_decides == tvt::TV_FALSE;
 
-  // Self-check mode: each subsumption decision claims its own
-  // soundness — a wrong TV_TRUE/TV_FALSE becomes a failed claim with a
-  // trace, even where the final verdict would not flip.
+  // Claim each such decision, so that a wrong one fails with a trace even where
+  // the verdict would not change.
   if (
     path_decides != tvt::TV_UNKNOWN &&
     options.get_bool_option("check-guard-subsumption"))
@@ -270,10 +449,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
       path_decides == tvt::TV_TRUE ? new_guard : not2tc(new_guard),
       "path-guard subsumption decision holds");
 
-  // new_guard_false: the branch is provably not taken (guard simplifies to
-  // false, or the current path is already dead). new_guard_true: the guard
-  // simplifies to true. When neither is known and --smt-symex-guard is on,
-  // ask the solver.
+  // new_guard_false: the branch is not taken or the path is dead.
+  // new_guard_true: it is always taken.
   if (
     !new_guard_false && !new_guard_true &&
     options.get_bool_option("smt-symex-guard"))
@@ -292,9 +469,10 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     }
     catch (runtime_encoded_equationt::dual_unsat_exception &e)
     {
-      // If reach here it means both guard G and !G are unsatisfiable,
-      // basically means we can't prove the guard must be true or must be false.
-      new_guard_false = false;
+      // Neither G nor !G is satisfiable: the path assumptions contradict each
+      // other, so the path is dead (as in is_assume_false).
+      cur_state->guard.make_false();
+      new_guard_false = true;
     }
   }
 
@@ -303,20 +481,14 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   bool forward =
     cur_state->source.pc->location_number < goto_target->location_number;
 
-  // Interval-based guard check (default, disabled by
-  // --no-interval-symex-guard). Only prune when the guard is provably TRUE
-  // (loop can be unwound no further). Never force-enter a loop
-  // (new_guard_false) via the interval domain: doing so omits the loop-entry
-  // guard from the path condition, which lets the SMT solver pick values
-  // outside the loop's feasible range and produce false positives. The flag
-  // check lets --interval-symex-assert keep the domain without pruning.
-  //
-  // Restrict to loop GOTOs (loop_number != 0): the interval domain is a single
-  // shared instance, so ASSIGN instructions inside branches contaminate it.
-  // Non-loop if-statement GOTOs would be incorrectly pruned by stale values.
-  //
-  // Note: eval_boolean_expression already returns TV_UNKNOWN for any guard
-  // containing floatbv-typed sub-expressions (via its contains_float check).
+  // --interval-symex-guard, on by default. Act only on a guard that is provably
+  // true. Acting on a false one would leave the branch condition out of the
+  // path condition, and the solver could then pick values outside the loop's
+  // range and give a false alarm. Only loop GOTOs qualify: the branches of an
+  // if share one interval domain, so its values may be stale there.
+  // eval_boolean_expression returns TV_UNKNOWN for a guard with a
+  // floating-point operand. The option is checked because
+  // --interval-symex-assert also creates the domain.
   if (
     !new_guard_false && !new_guard_true && interval_domain_state &&
     options.get_bool_option("interval-symex-guard") &&
@@ -330,14 +502,12 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   const not2t *old_not = try_to_not2t(old_guard);
   if (
-    options.get_option("witness-output-yaml") != "" && forward &&
+    !options.get_option("witness-output-yaml").empty() && forward &&
     !is_constant(old_guard) && !(old_not && is_constant(old_not->value)))
   {
-    // Normalize the branching condition so that cond=true always means
-    // "the branch body was reached". For standard GOTOs (IF !cond GOTO skip)
-    // new_guard already has this form. For flipped GOTOs produced by
-    // optimize_guarded_gotos (IF cond GOTO target), the guard sense is
-    // inverted, so we apply make_not to restore the canonical direction.
+    // Make cond=true mean that the branch body was reached. This holds for
+    // `IF !cond GOTO skip`; optimize_guarded_gotos produces
+    // `IF cond GOTO target`, with the opposite sense.
     expr2tc branching_cond = new_guard;
     if (instruction.flipped_guard)
       make_not(branching_cond);
@@ -359,38 +529,30 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   if (new_guard_false)
   {
-    // reset unwinding counter
     if (instruction.is_backwards_goto())
     {
-      cur_state->loop_iterations[instruction.loop_number] = 0;
+      cur_state->top().unwinds.erase(instruction.loop_number);
 
-      // Reset loop counter
       if (instruction.loop_number == first_loop)
         first_loop = 0;
     }
 
-    // next instruction
     cur_state->source.pc++;
-    return; // nothing to do
+    return;
   }
 
   assert(!instruction.targets.empty());
 
-  // we only do deterministic gotos for now
   if (instruction.targets.size() != 1)
     throw "no support for non-deterministic gotos";
 
-  // backwards?
   if (!forward)
   {
-    // A bare self-loop `A: IF cond GOTO A` / `A: GOTO A` is normally
-    // shortcut to assume(!cond) (assume(false) for the unconditional case):
-    // the guard's truth value never changes, so the loop either exits
-    // immediately or spins forever, and assuming the exit condition kills the
-    // non-terminating path. That is sound for reachability but masks
-    // non-termination, so under --termination fall through to the normal
-    // backwards-goto unwinding instead, letting loop_bound_exceeded raise the
-    // forward-condition signal that the loop never exits. See issue #4426.
+    // A self-loop `A: IF cond GOTO A` never changes its guard, so it exits at
+    // once or spins forever, and assuming the exit condition cuts the path that
+    // spins. This is sound for reachability but hides non-termination, so under
+    // --termination unwind it as any loop: loop_bound_exceeded then signals
+    // that it never exits (#4426).
     if (
       goto_target == cur_state->source.pc &&
       !config.options.get_bool_option("termination"))
@@ -398,8 +560,6 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
       assert(
         cur_state->source.pc->location_number == goto_target->location_number);
 
-      // generate assume(false) or a suitable negation if this
-      // instruction is a conditional goto
       if (new_guard_true)
         assume(gen_false_expr());
       else
@@ -408,25 +568,20 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
         assume(new_guard);
       }
 
-      // next instruction
       cur_state->source.pc++;
       return;
     }
 
-    BigInt &unwind = cur_state->loop_iterations[instruction.loop_number];
-    ++unwind;
+    const BigInt unwind = ++cur_state->top().unwinds[instruction.loop_number];
 
     if (get_unwind(cur_state->source, unwind))
     {
       loop_bound_exceeded(new_guard);
 
-      // reset unwinding
-      unwind = 0;
+      cur_state->top().unwinds.erase(instruction.loop_number);
 
-      // next instruction
       cur_state->source.pc++;
 
-      // Reset loop counter
       if (instruction.loop_number == first_loop)
         first_loop = 0;
 
@@ -436,11 +591,12 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
     if (new_guard_true)
     {
       cur_state->source.pc = goto_target;
-      return; // nothing else to do
+      return;
     }
   }
 
-  goto_programt::const_targett new_state_pc, state_pc;
+  goto_programt::const_targett new_state_pc;
+  goto_programt::const_targett state_pc;
 
   if (forward)
   {
@@ -457,7 +613,6 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
   cur_state->source.pc = state_pc;
 
-  // put into state-queue
   statet::merge_state_listt &merge_state_list =
     cur_state->top().merge_state_map[new_state_pc];
 
@@ -467,7 +622,6 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   snapshot_interval_domain(merge_state_list.back());
   assume_loop_continues(instruction, old_guard, forward, new_guard_true);
 
-  // adjust guards
   if (new_guard_true)
   {
     cur_state->guard.make_false();
@@ -476,7 +630,6 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
   {
     statet::merge_statet &new_state = merge_state_list.back();
 
-    // produce new guard symbol
     expr2tc guard_expr;
 
     const not2t *new_not = try_to_not2t(new_guard);
@@ -494,9 +647,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
 
       cur_state->assignment(guard_expr, new_rhs);
 
-      // assignment() renamed guard_expr to its fresh L2 generation;
-      // remember what that generation stands for so later gotos can
-      // resolve path-guard conjuncts back to branch conditions.
+      // assignment() has renamed guard_expr. Remember what it stands for, so
+      // that later gotos can resolve path-guard conjuncts to branch conditions.
       record_guard_definition(guard_expr, new_rhs);
 
       target->assignment(
@@ -508,7 +660,8 @@ void goto_symext::symex_goto(const expr2tc &old_guard)
         cur_state->source,
         cur_state->gen_stack_trace(),
         true,
-        first_loop);
+        first_loop,
+        expr2tc());
 
       if (is_constant_expr(new_rhs))
         guard_expr = new_rhs;
@@ -537,18 +690,11 @@ static inline guard2tc merge_state_guards(
   goto_symext::statet::merge_statet &merge_state,
   goto_symex_statet &state)
 {
-  // adjust guard, even using guards from unreachable states. This helps to
-  // shrink the state guard if the incoming edge is from a path that was
-  // truncated by config.unwind, config.depth or an assume-false instruction.
-
-  // Note when an unreachable state contributes its guard, merging it in is
-  // optional, since the formula already implies the unreachable guard is
-  // impossible. Therefore we only integrate it when to do so simplifies the
-  // state guard.
-
-  // In CBMC this function can trash either state's guards, since merge_state is
-  // dying and state's guard will shortly be overwritten. However, we still use
-  // either state's guard, so keep them intact.
+  // Use the guards of unreachable states too, but only where that simplifies
+  // the state guard, as when an unwinding bound, a depth limit or an assumption
+  // cut the incoming path. It is optional, since the formula already implies
+  // that such a guard is false. Both states are used later, so unlike in CBMC
+  // their guards must stay intact.
   if (
     (!merge_state.guard.is_false() && !state.guard.is_false()) ||
     state.guard.disjunction_may_simplify(merge_state.guard))
@@ -570,14 +716,12 @@ void goto_symext::merge_gotos()
 {
   statet::framet &frame = cur_state->top();
 
-  // first, see if this is a target at all
   statet::merge_state_mapt::iterator state_map_it =
     frame.merge_state_map.find(cur_state->source.pc);
 
   if (state_map_it == frame.merge_state_map.end())
     return; // nothing to do
 
-  // we need to merge
   statet::merge_state_listt &state_list = state_map_it->second;
 
   for (auto list_it = state_list.rbegin(); list_it != state_list.rend();
@@ -585,13 +729,11 @@ void goto_symext::merge_gotos()
   {
     statet::merge_statet &merge_state = *list_it;
 
-    // Merge guards. Don't write this to `state` yet because we might move
-    // merge_state over it below.
+    // Not written to cur_state yet: the merges below read its old guard.
     guard2tc new_guard = merge_state_guards(merge_state, *cur_state);
 
     if (!merge_state.guard.is_false())
     {
-      // do SSA phi functions
       phi_function(merge_state);
 
       merge_locality(merge_state);
@@ -606,7 +748,6 @@ void goto_symext::merge_gotos()
                       ? merge_state.stack_frame_total
                       : std::max(stack_total, merge_state.stack_frame_total);
 
-      // adjust depth
       cur_state->num_instructions =
         std::min(cur_state->num_instructions, merge_state.num_instructions);
     }
@@ -614,7 +755,6 @@ void goto_symext::merge_gotos()
     cur_state->guard = std::move(new_guard);
   }
 
-  // clean up to save some memory
   frame.merge_state_map.erase(state_map_it);
 }
 
@@ -670,11 +810,10 @@ void goto_symext::merge_locality(const statet::merge_statet &src)
     return;
   }
 
-  // Union the merged path's locals into this one. Both sets descend from the
-  // frame state at the branch, so the diff visits only the locals a path
-  // declared or retired since (O(divergence)); the names present in src but
-  // not here are the ones the union must add. Collect them first — mutating
-  // the set mid-diff would walk a container being reassigned underneath it.
+  // Add the locals that only the merged path has. Both sets descend from the
+  // frame at the branch, so the diff visits only what a path declared or
+  // retired since. Collect the names first, as inserting would change the set
+  // during the diff.
   auto &dst = cur_state->top().local_variables;
   std::vector<renaming::level2t::name_record> added;
   dst.diff(
@@ -741,6 +880,22 @@ static void collect_l1_phis(
     });
 }
 
+/// Whether @p value is a `with` chain over an L2 name of @p lhs's object, the
+/// shape a copy of a split object is carried in (#7521). Its base is a version
+/// of the object on the path @p value came from; read in another path's value
+/// set, where the object may be dead, its pointer members become unknown.
+static bool chain_over_own_name(const expr2tc &value, const expr2tc &lhs)
+{
+  if (!is_with2t(value))
+    return false;
+  const expr2tc *base = &value;
+  while (is_with2t(*base))
+    base = &to_with2t(*base).source_value;
+  return is_symbol2t(*base) &&
+         to_symbol2t(*base).thename == to_symbol2t(lhs).thename &&
+         to_symbol2t(*base).level1_num == to_symbol2t(lhs).level1_num;
+}
+
 void goto_symext::phi_function(const statet::merge_statet &merge_state)
 {
   if (merge_state.guard.is_false() && cur_state->guard.is_false())
@@ -750,25 +905,26 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
   const auto &merge_variables = merge_state.level2.current_names;
 
   guard2tc tmp_guard;
+  expr2tc merged_guard;
   if (!cur_state->guard.is_false() && !merge_state.guard.is_false())
   {
     tmp_guard = merge_state.guard;
 
-    // this gets the diff between the guards
+    // The conjuncts that this path does not share.
     tmp_guard -= cur_state->guard;
+
+    merged_guard = tmp_guard.as_expr();
   }
 
-  // Only the names whose SSA record differs between the two paths need a
-  // phi. Structurally diff the two persistent maps to visit exactly those
-  // (O(divergence)) rather than every tracked name. An SSA name on only one
-  // path — added() (merge only) or removed() (this path only) — gets no phi.
+  // Only a name whose SSA record differs between the paths needs a phi, and the
+  // diff of the two persistent maps visits only those. A name that one path
+  // lacks gets none.
   phi_recordst changed;
   variables.diff(
     merge_variables,
     [](const auto &) {},
     [](const auto &) {},
     [&](const auto &cur_kv, const auto &merge_kv) {
-      // A differing assignment counter marks a name as needing a phi.
       if (cur_kv.second.count != merge_kv.second.count)
         changed.emplace_back(cur_kv.first, cur_kv.first);
     });
@@ -777,12 +933,11 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
   for (const auto &[variable, merge_variable] : changed)
   {
     if (variable.base_name == guard_identifier_s)
-      continue; // just a guard
+      continue;
 
     if (has_prefix(variable.base_name.as_string(), "symex::invalid_object"))
       continue;
 
-    // changed!
     const symbolt &symbol = *ns.lookup(variable.base_name);
 
     type2tc type = migrate_symbol_type(symbol);
@@ -793,34 +948,38 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     expr2tc merge_state_rhs = symbol2tc(type, symbol.id);
     renaming::level2t::rename_to_record(merge_state_rhs, merge_variable);
 
-    // Semi-manually rename these symbols: we may be referring to an l1
-    // variable not in the current scope, thus we need to directly specify
-    // which l1 variable we're dealing with.
+    // Rename to the given L1 instance, which may not be in the current scope.
     merge_state.level2.rename(merge_state_rhs);
     cur_state->level2.rename(cur_state_rhs);
 
     expr2tc rhs;
+    cur_state->rename_type(merge_state_rhs);
+    cur_state->rename_type(cur_state_rhs);
     if (cur_state->guard.is_false())
       rhs = merge_state_rhs;
     else if (merge_state.guard.is_false())
       rhs = cur_state_rhs;
     else
     {
-      rhs = if2tc(type, tmp_guard.as_expr(), merge_state_rhs, cur_state_rhs);
-      simplify(rhs);
+      // The guard and the arms are done, so only the new node is left.
+      rhs = if2tc(type, merged_guard, merge_state_rhs, cur_state_rhs);
+      if (expr2tc folded = rhs->do_simplify(); !is_nil_expr(folded))
+        rhs = folded;
+      cur_state->rename_own_type(rhs);
     }
 
-    expr2tc lhs;
-    migrate_expr(symbol_expr(symbol), lhs);
+    expr2tc lhs = symbol2tc(type, symbol.id);
     expr2tc new_lhs = lhs;
 
-    // Again, specify which l1 data object we're going to make the assignment
-    // to.
+    // Again, name the L1 instance to assign.
     renaming::level2t::rename_to_record(new_lhs, variable);
 
     cur_state->rename_type(new_lhs);
-    cur_state->rename_type(rhs);
-    cur_state->assignment(new_lhs, rhs);
+    // merge_value_sets adds the merged path's entries for the object.
+    const bool own_chain = art1 && !art1->split_structs.empty() &&
+                           chain_over_own_name(merge_state_rhs, new_lhs);
+    cur_state->assignment(new_lhs, rhs, !own_chain);
+    record_phi_definition(new_lhs, rhs);
 
     target->assignment(
       gen_true_expr(),
@@ -831,13 +990,19 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
       cur_state->source,
       cur_state->gen_stack_trace(),
       true,
-      first_loop);
+      first_loop,
+      expr2tc());
   }
 }
 
 void goto_symext::loop_bound_exceeded(const expr2tc &guard)
 {
-  if (partial_loops && !config.options.get_bool_option("termination"))
+  record_base_case_cut(cur_state->source.pc->loop_number);
+  record_base_case_inside_loop(guard);
+
+  if (
+    partial_loops && !config.options.get_bool_option("termination") &&
+    !cur_state->source.pc->exits_at_bound)
     return;
 
   unsigned loop_number = cur_state->source.pc->loop_number;
@@ -845,61 +1010,78 @@ void goto_symext::loop_bound_exceeded(const expr2tc &guard)
   expr2tc negated_cond = guard;
   make_not(negated_cond);
 
-  if (!no_unwinding_assertions)
-  {
-    // generate unwinding assertion
-    claim(negated_cond, "unwinding assertion loop " + i2string(loop_number));
-  }
-  else
-  {
-    // Nothing will flag this truncation to the user: the assumption below
-    // silently prunes the rest of the loop. Record it so a coverage run can
-    // say its percentages are lower bounds (issue #6387).
-    note_bounded_loop_truncation();
-
-    // generate unwinding assumption, unless we permit partial loops
+  auto assume_loop_exit = [&] {
     expr2tc guarded_expr = negated_cond;
     cur_state->guard.guard_expr(guarded_expr);
     target->assumption(
       cur_state->guard.as_expr(), guarded_expr, cur_state->source, first_loop);
+  };
 
-    // This assumption SILENTLY discards every path that needed one more
-    // iteration -- there is no unwinding assertion to flag it, so a run
-    // whose harness is starved by the bound still ends in "VERIFICATION
-    // SUCCESSFUL" (and, in coverage mode, 0%). Record the loop so
-    // report_coverage can say the numbers are a lower bound and name the
-    // loops responsible. See report_coverage() in src/esbmc/bmc.cpp.
+  if (!no_unwinding_assertions)
+  {
+    claim(negated_cond, "unwinding assertion loop " + i2string(loop_number));
+
+    // The cut path must stay dead after the callee returns (#11263). An
+    // assumption after the claim does that without keeping the narrowed guard
+    // in every caller. Under --partial-order an assumption would also prune
+    // threads that run earlier, so there the frame keeps the guard.
+    if (options.get_bool_option("partial-order"))
+    {
+      if (options.get_bool_option("deadlock-check"))
+        halt_thread_at_bound(guard);
+      else if (!cur_state->call_stack.empty())
+        cur_state->top().halted = true;
+    }
+    else if (!cur_state->guard.is_false())
+      assume_loop_exit();
+  }
+  else
+  {
+    // No claim flags this cut, so record it: a coverage run can then say that
+    // its percentages are lower bounds (#6387).
+    note_bounded_loop_truncation();
+
+    if (!halt_thread_at_bound(guard))
+      assume_loop_exit();
+
+    // Name the loop too: the assumption silently drops every path that needs
+    // another iteration, so the run can end in VERIFICATION SUCCESSFUL. See
+    // report_truncated_coverage() in src/esbmc/bmc.cpp.
     {
       std::ostringstream oss;
       oss << "loop " << loop_number << " at " << cur_state->source.pc->location;
-      std::lock_guard<std::mutex> lk(goto_functionst::truncated_loops_mutex);
+      std::scoped_lock lk(goto_functionst::truncated_loops_mutex);
       goto_functionst::truncated_loops.insert(oss.str());
     }
   }
 
-  // add to state guard to prevent further assignments
   cur_state->guard.add(negated_cond);
+}
+
+BigInt goto_symext::loop_unwind_bound(unsigned id)
+{
+  BigInt bound = max_unwind;
+
+  if (loop_id_to_func_index.contains(id))
+  {
+    const auto &[func_name, loop_index] = loop_id_to_func_index[id];
+    auto unwind_key = std::make_pair(func_name, loop_index);
+    if (unwind_func_set.contains(unwind_key))
+      bound = unwind_func_set[unwind_key];
+  }
+
+  // A loop's own bound overrides that of its function.
+  if (unwind_set.contains(id))
+    bound = unwind_set[id];
+
+  return bound;
 }
 
 bool goto_symext::get_unwind(
   const symex_targett::sourcet &source,
   const BigInt &unwind)
 {
-  unsigned id = source.pc->loop_number;
-  BigInt this_loop_max_unwind = max_unwind;
-
-  // Check for function-specific unwind bound
-  if (loop_id_to_func_index.count(id) != 0)
-  {
-    const auto &[func_name, loop_index] = loop_id_to_func_index[id];
-    auto unwind_key = std::make_pair(func_name, loop_index);
-    if (unwind_func_set.count(unwind_key) != 0)
-      this_loop_max_unwind = unwind_func_set[unwind_key];
-  }
-
-  // Loop-specific bound overrides function-specific bound
-  if (unwind_set.count(id) != 0)
-    this_loop_max_unwind = unwind_set[id];
+  const BigInt this_loop_max_unwind = loop_unwind_bound(source.pc->loop_number);
 
   bool stop_unwind =
     this_loop_max_unwind != 0 && unwind >= this_loop_max_unwind;
@@ -911,6 +1093,20 @@ bool goto_symext::get_unwind(
       i2string(cur_state->source.pc->loop_number),
       integer2string(unwind),
       cur_state->source.pc->location);
+  }
+
+  // The step starts in a state that enters the loop. Cut after one iteration, a
+  // loop tested at its head reaches neither its exit nor the next head, so no
+  // claim is left to refute. Other loops are declined too, which costs proofs
+  // only. An unwinding assertion, as in extract_transition_system, reports the
+  // cut.
+  if (inductive_step && no_unwinding_assertions && this_loop_max_unwind == 1)
+  {
+    log_warning(
+      "k-induction needs two iterations of every loop. "
+      "Disabling inductive step");
+    options.set_option("disable-inductive-step", true);
+    throw inductive_step_disabled_exceptiont("loop bounded to one iteration");
   }
 
   return stop_unwind;

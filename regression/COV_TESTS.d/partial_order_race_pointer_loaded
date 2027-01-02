@@ -1,0 +1,4 @@
+regression/esbmc-unix/partial_order_race_pointer_loaded_read
+regression/esbmc-unix/partial_order_race_pointer_loaded_read_fail
+regression/esbmc-unix/partial_order_race_pointer_loaded_write
+regression/esbmc-unix/partial_order_race_pointer_loaded_write_fail

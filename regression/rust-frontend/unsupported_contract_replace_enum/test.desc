@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::half
+calls of it cannot be replaced, as its result may hold a pointer, an enum
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

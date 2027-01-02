@@ -10,12 +10,16 @@ Author: Rafael Sá Menezes
 #include <util/base/filesystem.h>
 #include <boost/filesystem.hpp>
 #ifndef _WIN32
+#  include <csignal>
 #  include <fcntl.h>
+#  include <pthread.h>
 #  include <sys/file.h>
 #  include <unistd.h>
 #endif
 #include <chrono>
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <cstdlib>
 #include <thread>
 
@@ -280,6 +284,22 @@ TEST_CASE("materialize reproduces the tree on disk", "[core][util][filesystem]")
   REQUIRE(written->view() == "int a;");
 }
 
+TEST_CASE("materialize preserves every byte", "[core][util][filesystem]")
+{
+  // NUL, LF, CRLF and bytes that are no text: fails on a text-mode write where
+  // the platform rewrites line ends.
+  static const char data[] = {
+    'a', '\n', '\r', '\n', '\0', '\x1a', '\xff', '\n'};
+  auto &fs = file_operations::filesystemt::get();
+  fs.add_bundled("/esbmc-vfs/bytes-test/data.bin", data, sizeof(data));
+  const std::string dir =
+    fs.materialize("/esbmc-vfs/bytes-test", "esbmc-test-%%%%-%%%%");
+  std::ifstream in(dir + "/data.bin", std::ios::binary);
+  const std::string contents(
+    (std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  REQUIRE(contents == std::string(data, sizeof(data)));
+}
+
 TEST_CASE("materialize writes a subtree once", "[core][util][filesystem]")
 {
   auto &fs = file_operations::filesystemt::get();
@@ -446,4 +466,32 @@ TEST_CASE(
 
   file_operations::cleanup_registered_tmps();
 }
+
+#  if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+static volatile sig_atomic_t atfork_handler_runs = 0;
+
+TEST_CASE(
+  "signal-safe cleanup runs no pthread_atfork handler",
+  "[core][util][filesystem]")
+{
+  // Z3's handler waits for a thread the signal may have interrupted (#13933).
+  REQUIRE(
+    pthread_atfork(
+      [] { atfork_handler_runs = atfork_handler_runs + 1; },
+      nullptr,
+      nullptr) == 0);
+
+  const std::string root =
+    file_operations::get_unique_tmp_path("esbmc-test-atfork-%%%%-%%%%");
+  file_operations::register_tmp_for_cleanup(root);
+  file_operations::remove_registered_tmps_from_signal();
+  REQUIRE(atfork_handler_runs == 0);
+
+  for (int i = 0; i < 200 && boost::filesystem::exists(root); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  REQUIRE(!boost::filesystem::exists(root));
+
+  file_operations::cleanup_registered_tmps();
+}
+#  endif
 #endif

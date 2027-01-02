@@ -1,11 +1,12 @@
-Statistics:          36603 Files
-  correct:           24348
-    correct true:    15785
-    correct false:    8563
-  incorrect:            15
+Statistics:          41176 Files
+  correct:           30572
+    correct true:    20008
+    correct false:   10564
+  incorrect:            23
     incorrect true:      0
-    incorrect false:    15
-  unknown:           12240
-  Score:             39893 (max: 61276)
+    incorrect false:    23
+  unknown:           10581
+  Score:             50212 (max: 68982)
 
-https://github.com/esbmc/esbmc/actions/runs/30731430861/job/91455872557
+C and Python tasks, master 6b4248e838, 7 GB per task, AWS r7a.16xlarge.
+On the same tasks, https://github.com/esbmc/esbmc/actions/runs/47057322000 scored 49721.

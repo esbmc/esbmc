@@ -1,5 +1,7 @@
 #include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 
 #include <set>
 #include <string>
@@ -14,18 +16,8 @@ namespace
 {
 using json_pointer = nlohmann::json::json_pointer;
 
-bool is_name(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Name" &&
-         node.contains("id");
-}
-
-bool is_named_call(const nlohmann::json &node)
-{
-  return node.is_object() && node.value("_type", "") == "Call" &&
-         node.contains("func") && is_name(node["func"]) &&
-         node.contains("args") && node["args"].is_array();
-}
+using json_utils::is_name;
+using json_utils::is_named_call;
 
 // The expression a simple statement evaluates; "" for any other statement.
 std::string statement_expression_key(const nlohmann::json &statement)
@@ -35,7 +27,7 @@ std::string statement_expression_key(const nlohmann::json &statement)
   const std::string kind = statement.value("_type", "");
   // An `if` test runs once, before either branch.
   const std::string key = kind == "Assert" || kind == "If" ? "test"
-                          : with_value.count(kind) != 0    ? "value"
+                          : with_value.contains(kind)      ? "value"
                                                            : "";
   return !key.empty() && statement.contains(key) && statement[key].is_object()
            ? key
@@ -47,7 +39,7 @@ bool is_deferred_scope(const std::string &type)
 {
   static const std::set<std::string> types = {
     "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"};
-  return types.count(type) != 0;
+  return types.contains(type);
 }
 
 // Whether `key` of a node of `type` holds operands that may not be evaluated.
@@ -76,8 +68,11 @@ void collect_subscript_arguments(
   if (is_deferred_scope(type))
     return;
   if (type == "BoolOp")
-    return collect_subscript_arguments(
+  {
+    collect_subscript_arguments(
       node["values"][0], json_pointer(path.to_string() + "/values/0"), out);
+    return;
+  }
   if (is_call_with_arguments(node))
     for (std::size_t i = 0; i < node["args"].size(); ++i)
       if (
@@ -114,15 +109,16 @@ bool collect_calls(
 
 bool starts_before(const nlohmann::json &a, const nlohmann::json &b)
 {
-  const int a_line = a.value("lineno", 0), b_line = b.value("lineno", 0);
+  const int a_line = a.value("lineno", 0);
+  const int b_line = b.value("lineno", 0);
   return a_line < b_line || (a_line == b_line && a.value("col_offset", 0) <
                                                    b.value("col_offset", 0));
 }
 
 bool ends_before_end_of(const nlohmann::json &a, const nlohmann::json &b)
 {
-  const int a_line = a.value("end_lineno", 0),
-            b_line = b.value("end_lineno", 0);
+  const int a_line = a.value("end_lineno", 0);
+  const int b_line = b.value("end_lineno", 0);
   return a_line < b_line ||
          (a_line == b_line &&
           a.value("end_col_offset", 0) < b.value("end_col_offset", 0));
@@ -164,7 +160,7 @@ std::string first_evaluated_child(
   const nlohmann::json &func = node["func"];
   const bool module_function =
     func.value("_type", "") == "Attribute" && is_name(func["value"]) &&
-    modules.count(func["value"]["id"].get<std::string>()) != 0;
+    modules.contains(func["value"]["id"].get<std::string>());
   if (is_name(func) || module_function)
     return node["args"].empty() ? "" : "/args/0";
   return "/func";
@@ -183,10 +179,7 @@ nlohmann::json python_converter::bind_numpy_view_temporary(
     {"_type", "Name"},
     {"id", prefix + std::to_string(numpy_view_arg_count_++)},
     {"ctx", {{"_type", "Load"}}}};
-  for (const char *key :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (value.contains(key))
-      name[key] = value[key];
+  json_utils::copy_location(value, name);
   nlohmann::json binding = statement;
   binding.erase("test");
   binding.erase("msg");
@@ -256,7 +249,7 @@ bool python_converter::takes_numpy_view_argument(
     return false;
   const std::string func = call["func"]["id"].get<std::string>();
   return is_bound_numpy_view_param(func, index) ||
-         numpy_inlined_lambdas_.count(func) != 0 ||
+         numpy_inlined_lambdas_.contains(func) ||
          (index == 0 && consumes_numpy_view_as_list(call));
 }
 
@@ -316,12 +309,14 @@ bool python_converter::freeze_numpy_view_operand(
   if (type == "Name")
   {
     const std::string id = operand.value("id", "");
-    if (id.rfind("$numpy_view_", 0) == 0)
+    if (id.starts_with("$numpy_view_"))
       return true;
     const symbolt *symbol =
       symbol_table_.find_symbol(resolve_name_symbol_id(id));
     const typet symbol_type = symbol ? ns.follow(symbol->get_type()) : typet();
-    if (!is_number(symbol_type) && !symbol_type.is_bool())
+    if (
+      !is_number(symbol_type) &&
+      !is_bool_type(python_expr::scalar_probe_type(symbol_type)))
       return false;
   }
   rewritten[path] = bind_numpy_view_temporary(
@@ -410,7 +405,8 @@ bool python_converter::split_conditional_numpy_view_assignment(
   }
   if (!passes_view_expression)
     return false;
-  nlohmann::json taken = statement, other = statement;
+  nlohmann::json taken = statement;
+  nlohmann::json other = statement;
   taken["value"] = choice["body"];
   other["value"] = choice["orelse"];
   rewritten = statement;
@@ -439,7 +435,7 @@ const nlohmann::json &python_converter::hoist_unnamed_numpy_view_arguments(
   // or returned where the statement is converted.
   static const std::set<std::string> handles_root = {
     "Assign", "AnnAssign", "Expr", "Return"};
-  const bool skip_root = handles_root.count(statement.value("_type", "")) != 0;
+  const bool skip_root = handles_root.contains(statement.value("_type", ""));
   nlohmann::json work = statement;
   // Each round moves one thing before the statement, which may let the
   // next one follow.

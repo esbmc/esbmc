@@ -25,7 +25,7 @@ public:
 
   // For python use
   bool is_set;
-  std::vector<typet> python_annotation_types;
+  std::vector<type2tc> python_annotation_types;
 
   symbolt();
 
@@ -78,6 +78,17 @@ public:
 
   irep_idt get_function_name() const;
 
+  // What the legacy type says of this object, which IREP2 types may drop.
+  /// Whether the object is defined with a const-qualified type.
+  bool is_const_qualified() const;
+  /// Whether the object is a Rust binding without `mut`.
+  bool is_immutable_binding() const;
+  /// The alignment the object's type gives explicitly, in bytes; 0 if none.
+  BigInt explicit_alignment() const;
+  /// Whether the object has no more alignment than its type requires, whatever
+  /// its size: Rust aligns a [u8; 16] to 1.
+  bool has_exact_alignment() const;
+
 private:
   // Type and value storage. IREP2 (`type_`, `value_`) is the source of
   // truth on both sides; the legacy fields (`legacy_*_cache_`) are
@@ -101,21 +112,7 @@ std::ostream &operator<<(std::ostream &out, const symbolt &symbol);
 
 typedef std::list<symbolt *> symbol_listt;
 
-#define forall_symbol_list(it, expr)                                           \
-  for (symbol_listt::const_iterator it = (expr).begin(); it != (expr).end();   \
-       it++)
-
 #define Forall_symbol_list(it, expr)                                           \
   for (symbol_listt::iterator it = (expr).begin(); it != (expr).end(); it++)
-
-typedef std::list<const symbolt *> symbolptr_listt;
-
-#define forall_symbolptr_list(it, list)                                        \
-  for (symbolptr_listt::const_iterator it = (list).begin();                    \
-       it != (list).end();                                                     \
-       it++)
-
-#define Forall_symbolptr_list(it, list)                                        \
-  for (symbolptr_listt::iterator it = (list).begin(); it != (list).end(); it++)
 
 #endif

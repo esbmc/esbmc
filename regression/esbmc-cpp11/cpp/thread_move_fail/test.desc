@@ -1,0 +1,5 @@
+CORE
+main.cpp
+
+std::thread assigned to while joinable
+^VERIFICATION FAILED$

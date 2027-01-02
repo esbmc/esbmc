@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: tail\[0\]\.b != 1000$
+^VERIFICATION FAILED$

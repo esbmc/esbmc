@@ -1,0 +1,4 @@
+CORE
+main.c
+--llm-pdr-cti --llm-command model.py
+^ERROR: --llm-pdr-cti needs --ts-pdr$

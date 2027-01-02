@@ -1,0 +1,6 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  file .*main\.py line 16 column 7$
+^  uncaught exception: AttributeError$

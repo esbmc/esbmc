@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: s\ ==\ "\\u\{20ac\}\-zend"$
+^VERIFICATION FAILED$

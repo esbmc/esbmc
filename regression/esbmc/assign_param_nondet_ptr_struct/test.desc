@@ -1,0 +1,7 @@
+CORE
+main.c
+--function foo --assign-param-nondet --goto-functions-only
+^\s*DECL _Bool p#temp_bool;$
+^\s*DECL struct S p#temp;$
+^\s*ASSIGN p#temp=NONDET\( struct S \{ signed int a; \}\);$
+^\s*ASSIGN p=&p#temp;$

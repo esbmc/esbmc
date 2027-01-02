@@ -1,6 +1,8 @@
 #include <cassert>
+#include <fmt/format.h>
 #include <goto-programs/destructor.h>
 #include <goto-symex/engine/goto_symex.h>
+#include <solvers/solve.h>
 #include <string>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
@@ -34,8 +36,7 @@ static void collect_base_subobject_offsets(
   for (std::size_t i = 0; i < st.members.size(); ++i)
   {
     const std::string name = st.member_names[i].as_string();
-    if (
-      name.compare(0, BASE_SUBOBJECT_PREFIX.size(), BASE_SUBOBJECT_PREFIX) != 0)
+    if (!name.starts_with(BASE_SUBOBJECT_PREFIX))
       continue;
 
     const BigInt off = base + member_offset(ft, st.member_names[i], &ns);
@@ -62,7 +63,7 @@ static bool base_has_virtual_destructor(const type2tc &t, const namespacet &ns)
     return false;
 
   const symbolt *sym = ns.lookup("tag-" + id2string(tag));
-  if (sym == nullptr || sym->get_type().id() != "struct")
+  if (sym == nullptr || !is_struct_type(migrate_symbol_type(*sym)))
     return false;
 
   const struct_typet::componentt *dtor =
@@ -86,10 +87,61 @@ expr2tc goto_symext::symex_alloca(
   return symex_mem(false, lhs, code, guard);
 }
 
+void goto_symext::declare_dynamic_object(const irep_idt &id)
+{
+  expr2tc l1_sym = symbol2tc(get_empty_type(), id);
+  cur_state->top().level1.get_ident_name(l1_sym);
+  cur_state->level2.declare(
+    renaming::level2t::name_record(to_symbol2t(l1_sym)));
+}
+
+expr2tc goto_symext::requested_alignment(const sideeffect2t &code)
+{
+  if (code.arguments.empty())
+    return expr2tc();
+  expr2tc align = code.arguments[0];
+  cur_state->rename(align);
+  simplify(align);
+  return align;
+}
+
+/* Whether an object's type can promise the alignment @p requested, which then
+ * constrains the address on every path. Objects of an enormous alignment may
+ * fit in no address space together, which must only end the path with them, so
+ * the bound is rustc's for repr(align). */
+static bool is_promised(const expr2tc &requested)
+{
+  return is_constant_int2t(requested) &&
+         to_constant_int2t(requested).value <= BigInt::power2(29);
+}
+
+static void set_heap_alignment(typet &object, const expr2tc &requested)
+{
+  BigInt align(config.ansi_c.max_alignment());
+  if (!is_nil_expr(requested))
+  {
+    align =
+      is_promised(requested) ? to_constant_int2t(requested).value : BigInt(1);
+    object.set("#exact_alignment", true);
+  }
+  object.set("alignment", constant_exprt(align, size_type()));
+}
+
+void goto_symext::assume_alignment(const expr2tc &object, const expr2tc &align)
+{
+  if (is_nil_expr(align) || is_promised(align))
+    return;
+  const type2tc &t = align->type;
+  const expr2tc address = typecast2tc(t, address_of2tc(object->type, object));
+  assume(equality2tc(
+    bitand2tc(t, address, sub2tc(t, align, gen_one(t))), gen_zero(t)));
+}
+
 expr2tc goto_symext::create_dynamic_memory_symbol(
   const type2tc &elem_type,
   const expr2tc &size_expr,
-  const std::string &name_prefix)
+  const std::string &name_prefix,
+  const expr2tc &align)
 {
   unsigned int &dynamic_counter = get_dynamic_counter();
   dynamic_counter++;
@@ -103,17 +155,27 @@ expr2tc goto_symext::create_dynamic_memory_symbol(
   typet renamedtype = ns.follow(migrate_type_back(elem_type));
   {
     typet t(typet::t_array);
-    t.subtype() = renamedtype;
+    t.subtype() = std::move(renamedtype);
     t.size(migrate_expr_back(size_expr));
     t.dynamic(true);
-    t.set(
-      "alignment", constant_exprt(config.ansi_c.max_alignment(), size_type()));
+    set_heap_alignment(t, align);
     symbol.set_type(std::move(t));
   }
 
   new_context.add(symbol);
   type2tc new_type = migrate_symbol_type(symbol);
-  return symbol2tc(new_type, symbol.id);
+  const expr2tc object = symbol2tc(new_type, symbol.id);
+  assume_alignment(object, align);
+  return object;
+}
+
+/** Whether an array lambda that later reads do not reduce can be encoded: it
+ *  takes a quantifier, and the array flattener cannot merge it. */
+static bool encodes_array_lambdas(const optionst &options)
+{
+  const std::string solver = effective_solver_name(options);
+  return !options.get_bool_option("array-flattener") &&
+         (solver == "bitwuzla" || solver == "z3" || solver == "cvc5");
 }
 
 void goto_symext::copy_memory_content(
@@ -145,12 +207,12 @@ void goto_symext::copy_memory_content(
   if (!option_value.empty())
     max_symbolic_copy = std::stoull(option_value);
 
+  // A known count is copied whole: capping it too left the elements past
+  // max_symbolic_copy nondet.
   if (is_constant_int2t(copy_count))
   {
-    uint64_t const_copy_count = to_constant_int2t(copy_count).value.to_uint64();
-    uint64_t actual_copy_count = std::min(const_copy_count, max_symbolic_copy);
-
-    for (uint64_t i = 0; i < actual_copy_count; i++)
+    const uint64_t n = to_constant_int2t(copy_count).value.to_uint64();
+    for (uint64_t i = 0; i < n; i++)
     {
       expr2tc idx = constant_int2tc(size_type2(), BigInt(i));
       copy_single_element(
@@ -162,6 +224,26 @@ void goto_symext::copy_memory_content(
         old_is_array,
         guard);
     }
+  }
+  else if (
+    old_is_array && is_bv_type(elem_type) && encodes_array_lambdas(options) &&
+    !(is_constant_int2t(old_elem_count) &&
+      to_constant_int2t(old_elem_count).value <= BigInt(max_symbolic_copy)))
+  {
+    // One term however many elements there are. The guard goes inside it, as in
+    // memset_dynamic, so that later reads reduce.
+    static unsigned lambdas = 0;
+    const expr2tc k = symbol2tc(
+      size_type2(), fmt::format("__ESBMC_realloc_index${}", lambdas++));
+    const expr2tc element = if2tc(
+      new_elem_type,
+      and2tc(guard.as_expr(), lessthan2tc(k, copy_count)),
+      typecast2tc(new_elem_type, index2tc(elem_type, old_base_array, k)),
+      index2tc(new_elem_type, new_array, k));
+    symex_assign(
+      code_assign2tc(new_array, array_lambda2tc(new_array->type, k, element)),
+      false,
+      guard2tc());
   }
   else
   {
@@ -196,6 +278,8 @@ void goto_symext::copy_single_element(
 {
   expr2tc old_elem =
     old_is_array ? index2tc(elem_type, old_base_array, idx) : old_base_array;
+  if (old_elem->type != new_elem_type)
+    old_elem = typecast2tc(new_elem_type, old_elem);
   expr2tc new_elem = index2tc(new_elem_type, new_array, idx);
 
   cur_state->rename(old_elem);
@@ -214,6 +298,11 @@ void goto_symext::symex_realloc(
   // ===== handle reallocC(ptr, 0) - free and return NULL =====
   if (handle_realloc_zero_size(lhs, code, guard, realloc_size))
     return;
+
+  // C17 7.22.3.5p3: a pointer realloc did not get from an allocator, or one
+  // already freed, is undefined behaviour, as for free.
+  expr2tc free_check = src_ptr;
+  dereference(free_check, dereferencet::FREE);
 
   // Nil unless the request can exceed max_object_size(); see R38. Under
   // --force-realloc-success the cap is not applied at all, for the reason the
@@ -261,8 +350,8 @@ void goto_symext::symex_realloc(
   expr2tc new_elem_count = calculate_element_count(realloc_size, elem_size);
 
   // allocate new memory
-  expr2tc new_array =
-    create_dynamic_memory_symbol(elem_type, realloc_size, "realloc");
+  expr2tc new_array = create_dynamic_memory_symbol(
+    elem_type, realloc_size, "realloc", requested_alignment(code));
 
   copy_old_objects(old_objects, new_array, new_elem_count, elem_type, guard);
 
@@ -291,9 +380,29 @@ bool goto_symext::handle_realloc_zero_size(
 
   if (is_true(is_zero_size))
   {
+    // lhs may be the operand itself, so read it before the assignment below.
+    expr2tc is_null = equality2tc(code.operand, gen_zero(code.operand->type));
+    cur_state->rename(is_null);
+    do_simplify(is_null);
+
     symex_free(code_free2tc(code.operand));
     expr2tc null_ptr = gen_zero(lhs->type);
     symex_assign(code_assign2tc(lhs, null_ptr), true, guard);
+
+    // C17 7.22.3.5p3: realloc(NULL, 0) is malloc(0).
+    if (!is_false(is_null))
+    {
+      guard2tc null_guard(guard);
+      null_guard.add(is_null);
+      expr2tc malloc_zero = sideeffect2tc(
+        lhs->type,
+        expr2tc(),
+        realloc_size,
+        code.arguments,
+        type2tc(),
+        sideeffect2t::allockind::malloc);
+      symex_malloc(lhs, to_sideeffect2t(malloc_zero), null_guard);
+    }
     return true;
   }
   return false;
@@ -335,9 +444,13 @@ void goto_symext::copy_old_objects(
     bool old_is_array;
     analyze_old_object(
       item.object, old_elem_type, old_base_array, old_is_array);
-    // The new object takes the first object's element type; an object of
-    // another element type is not copied, leaving the new contents nondet.
-    if (old_elem_type != elem_type)
+    // The new object takes the first object's element type. An integer of the
+    // same width and the other signedness is copied through a cast; an object
+    // of any other element type is not copied, leaving the new contents nondet.
+    if (
+      old_elem_type != elem_type &&
+      !(is_bv_type(old_elem_type) && is_bv_type(elem_type) &&
+        old_elem_type->get_width() == elem_type->get_width()))
       continue;
 
     guard2tc copy_guard = guard;
@@ -345,9 +458,9 @@ void goto_symext::copy_old_objects(
     copy_memory_content(
       old_base_array,
       new_array,
-      calculate_old_element_count(old_base_array, elem_type, old_is_array),
+      calculate_old_element_count(old_base_array, old_elem_type, old_is_array),
       new_elem_count,
-      elem_type,
+      old_elem_type,
       old_is_array,
       copy_guard);
   }
@@ -563,12 +676,12 @@ expr2tc goto_symext::symex_mem_inf(
   type2tc rhs_type;
   expr2tc rhs_ptr_obj;
 
-  type2tc subtype = migrate_type(symbol.get_type().subtype());
+  type2tc subtype = to_array_type(new_type).subtype;
   expr2tc sym = symbol2tc(new_type, symbol.id);
   expr2tc idx_val = gen_long(size_type2(), 0L);
   expr2tc idx = index2tc(subtype, sym, idx_val);
   do_simplify(idx);
-  rhs_type = migrate_type(symbol.get_type().subtype());
+  rhs_type = to_array_type(new_type).subtype;
   rhs_ptr_obj = idx;
 
   expr2tc rhs_addrof = address_of2tc(rhs_type, rhs_ptr_obj);
@@ -778,20 +891,20 @@ expr2tc goto_symext::symex_mem(
               id2string(symbol.name);
   symbol.lvalue = true;
 
+  const expr2tc align = requested_alignment(code);
   typet renamedtype = ns.follow(migrate_type_back(type));
   {
     typet t;
     if (size_is_one)
-      t = renamedtype;
+      t = std::move(renamedtype);
     else
     {
       t = typet(typet::t_array);
-      t.subtype() = renamedtype;
+      t.subtype() = std::move(renamedtype);
       t.size(migrate_expr_back(size));
     }
     t.dynamic(true);
-    t.set(
-      "alignment", constant_exprt(config.ansi_c.max_alignment(), size_type()));
+    set_heap_alignment(t, align);
     symbol.set_type(std::move(t));
   }
 
@@ -799,14 +912,10 @@ expr2tc goto_symext::symex_mem(
 
   new_context.add(symbol);
 
-  // Without a record at the branch point phi_function skips this object, so a
-  // write inside a branch would apply on both paths (#6798).
-  expr2tc dyn_l1_sym = symbol2tc(get_empty_type(), symbol.id);
-  cur_state->top().level1.get_ident_name(dyn_l1_sym);
-  cur_state->level2.declare(
-    renaming::level2t::name_record(to_symbol2t(dyn_l1_sym)));
+  declare_dynamic_object(symbol.id);
 
   type2tc new_type = migrate_symbol_type(symbol);
+  assume_alignment(symbol2tc(new_type, symbol.id), align);
 
   type2tc rhs_type;
   expr2tc rhs_ptr_obj;
@@ -818,12 +927,12 @@ expr2tc goto_symext::symex_mem(
   }
   else
   {
-    type2tc subtype = migrate_type(symbol.get_type().subtype());
+    type2tc subtype = to_array_type(new_type).subtype;
     expr2tc sym = symbol2tc(new_type, symbol.id);
     expr2tc idx_val = gen_long(size->type, 0L);
     expr2tc idx = index2tc(subtype, sym, idx_val);
     do_simplify(idx);
-    rhs_type = migrate_type(symbol.get_type().subtype());
+    rhs_type = to_array_type(new_type).subtype;
     rhs_ptr_obj = idx;
   }
 

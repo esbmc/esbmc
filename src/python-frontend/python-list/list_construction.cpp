@@ -38,7 +38,7 @@ symbolt &python_list::create_list()
   list_create_func_call.function() = build_symbol(*create_func_sym);
   list_create_func_call.lhs() = build_symbol(list_symbol);
   list_create_func_call.type() = list_type;
-  list_create_func_call.location() = location;
+  list_create_func_call.location() = std::move(location);
   converter_.add_instruction(list_create_func_call);
 
   return list_symbol;
@@ -76,7 +76,8 @@ exprt python_list::build_symbolic_fill_list(
   size_decl.location() = location;
   converter_.add_instruction(size_decl);
 
-  if (!size.type().is_unsignedbv())
+  const bool size_is_unsigned = is_unsignedbv_type(migrate_type(size.type()));
+  if (!size_is_unsigned)
   {
     exprt raise = converter_.get_exception_handler().gen_exception_raise(
       "ValueError", "negative dimensions are not allowed");
@@ -84,14 +85,14 @@ exprt python_list::build_symbolic_fill_list(
     throw_code.operands().push_back(raise);
     code_ifthenelset guard;
     guard.cond() = build_less_than(size, gen_zero(size.type()));
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
   }
 
   exprt size_as_unsigned =
-    size.type().is_unsignedbv() ? size : build_typecast(size, size_type());
+    size_is_unsigned ? size : build_typecast(size, size_type());
   code_assignt size_assign(build_symbol(size_sym), size_as_unsigned);
   size_assign.location() = location;
   converter_.add_instruction(size_assign);
@@ -146,7 +147,7 @@ exprt python_list::build_symbolic_fill_list(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_cond, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   elem_types().record(result_id, "", elem_type);
@@ -156,34 +157,25 @@ exprt python_list::build_symbolic_fill_list(
 
 exprt python_list::get()
 {
+  if (is_typed(list_value_))
+    return typed_literal();
+
   symbolt &list_symbol = create_list();
 
   const std::string &list_id = list_symbol.id.as_string();
   locationt location = converter_.get_location_from_decl(list_value_);
 
-  auto materialize_list_elem = [&](const exprt &raw_elem) -> exprt {
-    // Must precede the is_symbol() return: a bare function symbol (#6640).
-    const exprt elem = decay_function_to_pointer(raw_elem);
-
+  auto materialize_list_elem = [&](const exprt &elem) -> exprt {
     if (elem.is_symbol())
       return elem;
 
-    // A list element that is itself a function call (e.g. ``[nd(), nd()]``)
-    // comes back from get_expr as a code_function_callt (a code statement).
-    // Assigning that directly to the temp produces a malformed assignment
-    // whose RHS is a call statement; it leaks into the SSA and crashes the
-    // SMT backend on a null operand (issue #4699). Normalise it to a
-    // side-effect call expression so create_tmp_symbol/code_assignt lower it
-    // to a proper function call, exactly as a statement-level ``x = nd()``.
-    const exprt value_elem = to_value_expr(elem, converter_.name_space());
-
     symbolt &tmp = converter_.create_tmp_symbol(
-      list_value_, "$list_elem$", value_elem.type(), value_elem);
+      list_value_, "$list_elem$", elem.type(), elem);
     code_declt decl(build_symbol(tmp));
     decl.location() = location;
     converter_.add_instruction(decl);
 
-    code_assignt assign(build_symbol(tmp), value_elem);
+    code_assignt assign(build_symbol(tmp), elem);
     assign.location() = location;
     converter_.add_instruction(assign);
     return build_symbol(tmp);
@@ -197,21 +189,35 @@ exprt python_list::get()
   // element's own type (#8629).
   std::vector<exprt> elems;
   elems.reserve(list_value_["elts"].size());
-  bool has_int = false, has_float = false, has_other = false;
-  for (auto &e : list_value_["elts"])
+  bool has_int = false;
+  bool has_float = false;
+  bool has_other = false;
+  for (const auto &e : list_value_["elts"])
   {
     // Clear current_lhs so that constructor calls inside list elements
     // (e.g. [A(), B()]) create their own self temp variable instead of
     // inheriting the outer assignment target as self.
     exprt *saved_lhs = converter_.current_lhs;
     converter_.current_lhs = nullptr;
-    elems.push_back(converter_.get_expr(e));
+    tuple_handler &displays = converter_.get_tuple_handler();
+    const tuple_handler::before_element before = displays.before_converting(e);
+    const exprt elem = decay_function_to_pointer(converter_.get_expr(e));
     converter_.current_lhs = saved_lhs;
+    displays.keep_overwritten_elements(list_value_, elems, before);
 
-    const typet &t = elems.back().type();
-    if (t.is_floatbv())
+    // A list element that is itself a function call (e.g. ``[nd(), nd()]``)
+    // comes back from get_expr as a code_function_callt (a code statement).
+    // Assigning that directly to a temp produces a malformed assignment
+    // whose RHS is a call statement; it leaks into the SSA and crashes the
+    // SMT backend on a null operand (issue #4699). Normalise it to a
+    // side-effect call expression so create_tmp_symbol/code_assignt lower it
+    // to a proper function call, exactly as a statement-level ``x = nd()``.
+    elems.push_back(to_value_expr(elem, converter_.name_space()));
+
+    const type2tc t = migrate_type(elems.back().type());
+    if (is_floatbv_type(t))
       has_float = true;
-    else if (t.is_signedbv() || t.is_unsignedbv() || t.is_bool())
+    else if (is_bv_type(t) || is_bool_type(t))
       has_int = true; // bool is int-like in Python (True == 1)
     else
       has_other = true;
@@ -223,8 +229,8 @@ exprt python_list::get()
   {
     // Promote integer (and bool) elements to double in a mixed int/float
     // literal, matching the list[float] annotation Python infers for the mix.
-    const typet &t = elem.type();
-    if (promote_ints && (t.is_signedbv() || t.is_unsignedbv() || t.is_bool()))
+    const type2tc t = migrate_type(elem.type());
+    if (promote_ints && (is_bv_type(t) || is_bool_type(t)))
       elem = build_typecast(elem, double_type());
 
     exprt map_elem = materialize_list_elem(elem);
@@ -271,11 +277,13 @@ exprt python_list::create_vla(
   symbolt &result = create_list();
 
   // Materialise the count (which may be a compound expression such as m + 1)
-  // into an int symbol to use as the loop bound.
+  // into a symbol of the Python int width: a narrower bound would wrap a large
+  // negative count into a positive one (#10490).
+  const typet count_type = long_long_int_type();
   exprt bound_value =
-    (count.type() == int_type()) ? count : build_typecast(count, int_type());
+    (count.type() == count_type) ? count : build_typecast(count, count_type);
   symbolt &bound = converter_.create_tmp_symbol(
-    element, "$list_rep_count$", int_type(), exprt());
+    element, "$list_rep_count$", count_type, exprt());
   code_declt bound_decl(build_symbol(bound));
   bound_decl.location() = location;
   converter_.add_instruction(bound_decl);
@@ -285,13 +293,13 @@ exprt python_list::create_vla(
 
   // counter = 0
   symbolt &counter = converter_.create_tmp_symbol(
-    element, "counter", int_type(), gen_zero(int_type()));
-  code_assignt counter_code(build_symbol(counter), gen_zero(int_type()));
+    element, "counter", count_type, gen_zero(count_type));
+  code_assignt counter_code(build_symbol(counter), gen_zero(count_type));
   counter_code.location() = location;
   converter_.add_instruction(counter_code);
 
   // while (counter < bound) { push each elem in order; counter += 1; }
-  // (counter and bound are both int_type — same width)
+  // (counter and bound are both count_type — same width)
   exprt cond = build_less_than(build_symbol(counter), build_symbol(bound));
 
   code_blockt then;
@@ -299,7 +307,7 @@ exprt python_list::create_vla(
     then.copy_to_operands(build_push_list_call(result, element, list_elem));
 
   exprt incr =
-    build_add(build_symbol(counter), gen_one(int_type()), int_type());
+    build_add(build_symbol(counter), gen_one(count_type), count_type);
   code_assignt update(build_symbol(counter), incr);
   then.copy_to_operands(update);
 
@@ -325,13 +333,17 @@ exprt python_list::build_list_from_range(
   if (range_args.empty() || range_args.size() > 3)
     throw std::runtime_error("range() takes 1 to 3 arguments");
 
+  bool float_arg = false;
   // Extract constant integer, handling UnaryOp for negative numbers
   auto extract_constant =
     [&](const nlohmann::json &arg) -> std::optional<long long> {
     exprt expr = converter.get_expr(arg);
+    float_arg |= is_floatbv_type(scalar_probe_type(expr.type()));
 
     if (expr.is_constant())
-      return binary2integer(expr.value().as_string(), expr.type().is_signedbv())
+      return binary2integer(
+               expr.value().as_string(),
+               is_signedbv_type(scalar_probe_type(expr.type())))
         .to_int64();
 
     // Handle UnaryOp (e.g., -1)
@@ -340,10 +352,10 @@ exprt python_list::build_list_from_range(
       const exprt &operand = expr.operands()[0];
       if (operand.is_constant())
       {
-        long long val =
-          binary2integer(
-            operand.value().as_string(), operand.type().is_signedbv())
-            .to_int64();
+        long long val = binary2integer(
+                          operand.value().as_string(),
+                          is_signedbv_type(scalar_probe_type(operand.type())))
+                          .to_int64();
         return -val;
       }
     }
@@ -351,20 +363,25 @@ exprt python_list::build_list_from_range(
     return std::nullopt;
   };
 
-  // Extract all arguments
-  std::optional<long long> arg0 = extract_constant(range_args[0]);
-  std::optional<long long> arg1;
-  std::optional<long long> arg2;
+  std::optional<long long> args[3];
+  for (size_t i = 0; i < range_args.size(); ++i)
+    args[i] = extract_constant(range_args[i]);
 
-  if (range_args.size() > 1)
-    arg1 = extract_constant(range_args[1]);
-  if (range_args.size() > 2)
-    arg2 = extract_constant(range_args[2]);
+  // A float would be read as the integer its bits spell.
+  if (float_arg && converter.can_emit_operand_statement())
+  {
+    converter.emit_guarded_raise(
+      true_exprt(),
+      "TypeError",
+      "'float' object cannot be interpreted as an integer",
+      converter.get_location_from_decl(element));
+    return python_list(converter, element).build_list_from_exprs({});
+  }
 
-  // Check if all required arguments are constant
-  const bool all_constant = arg0.has_value() &&
-                            (range_args.size() <= 1 || arg1.has_value()) &&
-                            (range_args.size() <= 2 || arg2.has_value());
+  const bool all_constant = std::all_of(
+    args, args + range_args.size(), [](const std::optional<long long> &arg) {
+      return arg.has_value();
+    });
 
   // Handle symbolic (non-constant) case
   if (!all_constant)
@@ -374,7 +391,8 @@ exprt python_list::build_list_from_range(
   }
 
   // All arguments are constant
-  return build_concrete_range(converter, range_args, element, arg0, arg1, arg2);
+  return build_concrete_range(
+    converter, range_args, element, args[0], args[1], args[2]);
 }
 
 exprt python_list::build_list_from_tuple(
@@ -399,7 +417,7 @@ void python_list::set_list_symbolic_size(
   const exprt &size_expr,
   const nlohmann::json &element)
 {
-  if (!list_expr.type().is_pointer())
+  if (!is_pointer_type(migrate_type(list_expr.type())))
     return;
 
   typet pointee_type = list_expr.type().subtype();
@@ -479,7 +497,7 @@ static void raise_on_zero_step(
   throw_code.operands().push_back(raise);
   code_ifthenelset guard;
   guard.cond() = build_equal(step, gen_zero(step.type()));
-  guard.then_case() = throw_code;
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter.get_location_from_decl(element);
   converter.add_instruction(guard);
 }
@@ -507,7 +525,8 @@ exprt python_list::handle_symbolic_range(
   // a function whose return type stayed unresolved, github_4525), fall back
   // to the empty list this path produced before rather than building a
   // malformed subtraction.
-  if (!elem_type.is_signedbv() && !elem_type.is_unsignedbv())
+  const type2tc elem_type2 = scalar_probe_type(elem_type);
+  if (!is_signedbv_type(elem_type2) && !is_unsignedbv_type(elem_type2))
     return builder.get();
   exprt start = has_start
                   ? build_typecast(converter.get_expr(range_args[0]), elem_type)
@@ -554,7 +573,9 @@ exprt python_list::build_concrete_range(
   const std::optional<long long> &arg2)
 {
   // Determine start, stop, step based on argument count
-  long long start, stop, step;
+  long long start;
+  long long stop;
+  long long step;
 
   switch (range_args.size())
   {

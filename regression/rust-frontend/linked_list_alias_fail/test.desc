@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: list.back\(\) == Some\(&x\)
+^VERIFICATION FAILED$

@@ -11,6 +11,7 @@
 #include <irep2/irep2.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_utils.h>
+#include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
 #include <util/arith/fixedbv.h>
 #include <util/config/config.h>
@@ -463,6 +464,47 @@ TEST_CASE(
   const expr2tc result = overflow->do_simplify();
 
   REQUIRE(is_nil_expr(result));
+}
+
+TEST_CASE(
+  "Overflow of constant operands folds to the exact range test",
+  "[arithmetic][overflow]")
+{
+  const auto flag = [](const expr2tc &operand) {
+    const expr2tc result = overflow2tc(operand)->do_simplify();
+    REQUIRE(is_constant_bool2t(result));
+    return to_constant_bool2t(result).value;
+  };
+  const auto u32 = [](uint64_t v) {
+    return constant_int2tc(get_uint_type(32), BigInt(v));
+  };
+  const auto i8 = [](int v) {
+    return constant_int2tc(get_int_type(8), BigInt(v));
+  };
+
+  // 65536 * 65536 needs 33 bits; 65535 * 65535 fits.
+  REQUIRE(flag(mul2tc(get_uint_type(32), u32(65536), u32(65536))));
+  REQUIRE(!flag(mul2tc(get_uint_type(32), u32(65535), u32(65535))));
+  // An unsigned subtraction overflows when it would go below zero.
+  REQUIRE(flag(sub2tc(get_uint_type(32), u32(5), u32(6))));
+  REQUIRE(!flag(sub2tc(get_uint_type(32), u32(6), u32(6))));
+  REQUIRE(flag(add2tc(get_uint_type(32), u32(0xffffffff), u32(1))));
+  // Signed bounds: -128 - 1 and 127 + 1 leave i8, -128 * -1 too.
+  REQUIRE(flag(sub2tc(get_int_type(8), i8(-128), i8(1))));
+  REQUIRE(!flag(sub2tc(get_int_type(8), i8(-128), i8(0))));
+  REQUIRE(flag(add2tc(get_int_type(8), i8(127), i8(1))));
+  REQUIRE(flag(mul2tc(get_int_type(8), i8(-128), i8(-1))));
+  REQUIRE(!flag(mul2tc(get_int_type(8), i8(-64), i8(2))));
+}
+
+TEST_CASE(
+  "Overflow with a non-constant operand is not folded",
+  "[arithmetic][overflow]")
+{
+  const expr2tc x = symbol2tc(get_uint_type(32), "x");
+  const expr2tc two = constant_int2tc(get_uint_type(32), BigInt(2));
+  REQUIRE(
+    is_nil_expr(overflow2tc(mul2tc(get_uint_type(32), x, two))->do_simplify()));
 }
 
 TEST_CASE("Division simplification: x / 1 = x", "[arithmetic][div]")
@@ -1365,6 +1407,18 @@ TEST_CASE(
   REQUIRE(to_constant_int2t(result).value == 5);
 }
 
+TEST_CASE("Casting true to a 1-bit type wraps", "[typecast]")
+{
+  const auto cast = [](const type2tc &type) {
+    const expr2tc result = typecast2tc(type, gen_true_expr())->simplify();
+    REQUIRE(is_constant_int2t(result));
+    return to_constant_int2t(result).value;
+  };
+  REQUIRE(cast(signedbv_type2tc(1)) == -1);
+  REQUIRE(cast(unsignedbv_type2tc(1)) == 1);
+  REQUIRE(cast(signedbv_type2tc(2)) == 1);
+}
+
 TEST_CASE("Not-equal constant folding: 5 != 3 = true", "[relational][notequal]")
 {
   const expr2tc five = constant_int2tc(get_int_type(32), BigInt(5));
@@ -2019,6 +2073,258 @@ TEST_CASE(
   REQUIRE((is_nil_expr(result) || is_lessthan2t(result)));
 }
 
+TEST_CASE("Array lambda read: (lambda j. j + 1)[3] = 4", "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc lambda = array_lambda2tc(
+    arr, j, add2tc(int32, j, constant_int2tc(int32, BigInt(1))));
+  const expr2tc result =
+    index2tc(int32, lambda, constant_int2tc(int32, BigInt(3)))->simplify();
+  REQUIRE(is_constant_int2t(result));
+  REQUIRE(to_constant_int2t(result).value == 4);
+}
+
+TEST_CASE(
+  "Array lambda read leaves an inner lambda binding the same name",
+  "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const type2tc bools =
+    array_type2tc(get_bool_type(), constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc inner = array_lambda2tc(arr, j, j);
+  const expr2tc outer =
+    array_lambda2tc(bools, j, equality2tc(inner, symbol2tc(arr, "a")));
+  const expr2tc result =
+    index2tc(get_bool_type(), outer, constant_int2tc(int32, BigInt(3)))
+      ->simplify();
+  REQUIRE(is_equality2t(result));
+  REQUIRE(to_equality2t(result).side_1 == inner);
+}
+
+TEST_CASE("Store on an array lambda stays a lambda", "[array_lambda]")
+{
+  const type2tc int32 = get_int_type(32);
+  const type2tc int64 = get_int_type(64);
+  const type2tc arr =
+    array_type2tc(int32, constant_int2tc(int32, BigInt(10)), false);
+  const expr2tc j = symbol2tc(int32, "j");
+  const expr2tc lambda = array_lambda2tc(
+    arr, j, add2tc(int32, j, constant_int2tc(int32, BigInt(1))));
+  // The index has another width than the binder.
+  const expr2tc stored = with2tc(
+                           arr,
+                           lambda,
+                           constant_int2tc(int64, BigInt(3)),
+                           constant_int2tc(int32, BigInt(7)))
+                           ->simplify();
+  REQUIRE(is_array_lambda2t(stored));
+  auto read = [&](int x) {
+    const expr2tc r =
+      index2tc(int32, stored, constant_int2tc(int64, BigInt(x)))->simplify();
+    REQUIRE(is_constant_int2t(r));
+    return to_constant_int2t(r).value;
+  };
+  REQUIRE(read(3) == 7);
+  REQUIRE(read(4) == 5);
+}
+
+static void substitute(expr2tc &e, const irep_idt &name, const expr2tc &value)
+{
+  if (is_symbol2t(e) && to_symbol2t(e).thename == name)
+    e = value;
+  else
+    e->Foreach_operand([&](expr2tc &op) { substitute(op, name, value); });
+}
+
+static std::size_t chain_length(expr2tc e)
+{
+  std::size_t n = 0;
+  for (; is_with2t(e); e = expr2tc(to_with2t(e).source_value))
+    ++n;
+  return n;
+}
+
+/// chain[index] must read the same value before and after simplification for
+/// every value of the 8-bit symbols i and j, and keep \p kept updates.
+static void
+check_chain_read(const expr2tc &chain, const expr2tc &index, std::size_t kept)
+{
+  const type2tc u8 = get_uint_type(8);
+  const expr2tc read = index2tc(u8, chain, index);
+  const expr2tc simplified = read->simplify();
+  const expr2tc &after = is_nil_expr(simplified) ? read : simplified;
+  REQUIRE(is_index2t(after));
+  REQUIRE(chain_length(to_index2t(after).source_value) == kept);
+
+  auto value_at = [&](expr2tc e, unsigned i, unsigned j) {
+    substitute(e, "i", constant_int2tc(u8, BigInt(i)));
+    substitute(e, "j", constant_int2tc(u8, BigInt(j)));
+    simplify(e);
+    REQUIRE(is_constant_int2t(e));
+    return to_constant_int2t(e).value;
+  };
+  for (unsigned i = 0; i < 256; ++i)
+    for (unsigned j : {0u, 1u, 63u, 64u, 255u})
+      REQUIRE(value_at(after, i, j) == value_at(read, i, j));
+}
+
+TEST_CASE("A read drops the updates its low bits rule out", "[array][with]")
+{
+  const type2tc u8 = get_uint_type(8);
+  const type2tc s8 = get_int_type(8);
+  const type2tc u16 = get_uint_type(16);
+  const type2tc u67 = get_uint_type(67);
+  const type2tc arr =
+    array_type2tc(u8, constant_int2tc(u16, BigInt(1024)), false);
+  const expr2tc i = symbol2tc(u8, "i");
+  const expr2tc j = symbol2tc(u8, "j");
+  auto num = [](const type2tc &t, const BigInt &v) {
+    return constant_int2tc(t, v);
+  };
+  auto mul = [&](const expr2tc &e, unsigned c) {
+    return mul2tc(e->type, e, num(e->type, c));
+  };
+  auto add = [&](const expr2tc &e, unsigned c) {
+    return add2tc(e->type, e, num(e->type, c));
+  };
+
+  expr2tc chain = constant_array_of2tc(arr, num(u8, 0));
+  for (unsigned k = 0; k < 64; ++k)
+    chain = with2tc(arr, chain, num(u16, k), num(u8, k + 1));
+
+  SECTION("a scaled index")
+  {
+    check_chain_read(chain, mul(i, 4), 16);
+    check_chain_read(chain, add(mul(i, 4), 3), 16);
+    check_chain_read(chain, add(mul(i, 6), 1), 32);
+    check_chain_read(chain, mul(add(mul(i, 2), 1), 2), 16);
+    // i * 4 - 3 is 1 modulo 4.
+    check_chain_read(
+      chain,
+      typecast2tc(
+        u8, add2tc(s8, mul(typecast2tc(s8, i), 4), num(s8, BigInt(-3)))),
+      16);
+  }
+  SECTION("a cast keeps the low bits, whatever the signs")
+  {
+    check_chain_read(chain, typecast2tc(u16, mul(i, 4)), 16);
+    check_chain_read(chain, typecast2tc(u8, mul(typecast2tc(s8, i), 4)), 16);
+    check_chain_read(chain, typecast2tc(u8, mul(typecast2tc(u16, i), 8)), 8);
+  }
+  SECTION("an unsigned division by a power of two shifts them")
+  {
+    const expr2tc wide = typecast2tc(u67, mul(i, 4));
+    check_chain_read(
+      chain, typecast2tc(u16, div2tc(u67, mul(wide, 8), num(u67, 8))), 16);
+    check_chain_read(chain, div2tc(u8, add(mul(i, 8), 6), num(u8, 2)), 16);
+    check_chain_read(chain, div2tc(u8, mul(i, 4), num(u8, 3)), 64);
+    check_chain_read(chain, div2tc(u8, mul(i, 4), num(u8, 4)), 64);
+    // 2^66 does not fit the 64 bits tracked.
+    const expr2tc big = num(u67, power(2, 66));
+    check_chain_read(
+      chain, typecast2tc(u16, div2tc(u67, add(mul(wide, 8), 1), big)), 64);
+  }
+  SECTION("nothing is known of a signed quotient or a bare symbol")
+  {
+    const expr2tc s = add(mul(typecast2tc(s8, i), 4), 1);
+    check_chain_read(chain, typecast2tc(u8, div2tc(s8, s, num(s8, 2))), 64);
+    check_chain_read(chain, i, 64);
+  }
+  SECTION("an update at a symbolic index is dropped the same way")
+  {
+    const expr2tc below = with2tc(arr, chain, add(mul(j, 4), 1), num(u8, 99));
+    const expr2tc hit = with2tc(arr, below, mul(j, 4), num(u8, 98));
+    check_chain_read(hit, mul(i, 4), 17);
+    check_chain_read(hit, add(mul(i, 4), 1), 17);
+  }
+}
+
+TEST_CASE(
+  "The distance between two integer addresses keeps the added offset",
+  "[arithmetic][sub][address_of]")
+{
+  const type2tc u32 = get_uint_type(32);
+  const type2tc u64 = get_uint_type(64);
+  const type2tc s32 = get_int_type(32);
+  const type2tc arr =
+    array_type2tc(s32, constant_int2tc(u64, BigInt(16)), false);
+  const expr2tc k = symbol2tc(u64, "k");
+  auto num = [&](const BigInt &v) { return constant_int2tc(u64, v); };
+  auto element = [&](const char *name, unsigned i) {
+    return typecast2tc(
+      u64, address_of2tc(s32, index2tc(s32, symbol2tc(arr, name), num(i))));
+  };
+  auto whole = [&](const char *name) {
+    return typecast2tc(u64, address_of2tc(arr, symbol2tc(arr, name)));
+  };
+  auto distance = [&](const expr2tc &a, const expr2tc &b) {
+    return sub2tc(u64, a, b)->simplify();
+  };
+
+  SECTION("one object at the same offset")
+  {
+    REQUIRE(distance(add2tc(u64, element("a", 0), k), whole("a")) == k);
+    REQUIRE(distance(add2tc(u64, k, element("a", 0)), whole("a")) == k);
+  }
+  SECTION("one object at different offsets")
+  {
+    const expr2tc ahead = distance(add2tc(u64, element("a", 2), k), whole("a"));
+    REQUIRE(ahead == add2tc(u64, k, num(8)));
+    const expr2tc behind =
+      distance(add2tc(u64, element("a", 1), k), element("a", 3));
+    REQUIRE(behind == sub2tc(u64, k, num(8)));
+    REQUIRE(distance(element("a", 3), whole("a")) == num(12));
+  }
+  SECTION("a term taken from the address is kept")
+  {
+    const expr2tc m = symbol2tc(u64, "m");
+    const expr2tc sum = add2tc(u64, element("a", 2), k);
+    REQUIRE(
+      distance(sub2tc(u64, sum, m), element("a", 2)) == sub2tc(u64, k, m));
+    REQUIRE(
+      distance(
+        add2tc(u64, sub2tc(u64, element("a", 2), m), k), element("a", 2)) ==
+      sub2tc(u64, k, m));
+  }
+  SECTION("a difference of pointers counts elements, not bytes")
+  {
+    const type2tc ptr = pointer_type2tc(s32);
+    const expr2tc p = typecast2tc(ptr, address_of2tc(arr, symbol2tc(arr, "a")));
+    const expr2tc elements = sub2tc(u64, p, symbol2tc(ptr, "q"));
+    REQUIRE(is_nil_expr(distance(elements, whole("a"))));
+  }
+  SECTION("a step that wraps the address space")
+  {
+    const type2tc ptr = pointer_type2tc(s32);
+    const expr2tc base =
+      address_of2tc(s32, index2tc(s32, symbol2tc(arr, "a"), num(2)));
+    const expr2tc back = add2tc(ptr, base, num(BigInt::power2(64) - 1));
+    REQUIRE(distance(typecast2tc(u64, back), whole("a")) == num(4));
+    const expr2tc elements = sub2tc(get_int64_type(), base, back)->simplify();
+    REQUIRE(elements == gen_one(get_int64_type()));
+    const expr2tc start = symbol2tc(ptr, "p");
+    const expr2tc step = num(BigInt::power2(62) + 1);
+    const expr2tc one = gen_one(get_int64_type());
+    REQUIRE(add2tc(ptr, start, step)->simplify() == add2tc(ptr, start, one));
+    REQUIRE(add2tc(ptr, step, start)->simplify() == add2tc(ptr, start, one));
+  }
+  SECTION("two objects have no constant distance")
+  {
+    REQUIRE(is_nil_expr(distance(add2tc(u64, element("a", 0), k), whole("b"))));
+  }
+  SECTION("a cast that drops address bits is not looked through")
+  {
+    const expr2tc low = typecast2tc(u64, typecast2tc(u32, element("a", 1)));
+    REQUIRE(is_nil_expr(distance(add2tc(u64, element("a", 0), k), low)));
+  }
+}
+
 #if 0
 TEST_CASE("Division simplification: 0 / x = 0", "[arithmetic][div]")
 {
@@ -2096,3 +2402,73 @@ TEST_CASE("Logical shift right: x >>> 0 = x", "[bitwise][lshr]")
   REQUIRE(result == x);
 }
 #endif
+
+TEST_CASE(
+  "IEEE remainder folds a pair of constants exactly",
+  "[arithmetic][ieee]")
+{
+  const expr2tc rm =
+    constant_int2tc(get_int32_type(), BigInt(ieee_floatt::ROUND_TO_EVEN));
+  auto from_double = [](double d) {
+    ieee_floatt f(ieee_float_spect::double_precision());
+    f.from_double(d);
+    return constant_floatbv2tc(f);
+  };
+  auto from_float = [](float d) {
+    ieee_floatt f(ieee_float_spect::single_precision());
+    f.from_float(d);
+    return constant_floatbv2tc(f);
+  };
+  auto rem = [&rm](const expr2tc &x, const expr2tc &y) {
+    return ieee_rem2tc(x->type, x, y, rm)->simplify();
+  };
+
+  // 1.0 - 10 * 0.1 is 0.0 when rounded; the exact remainder is not zero.
+  REQUIRE(rem(from_double(1.0), from_double(0.1)) == from_double(-0x1p-54));
+  // A tie rounds the quotient to even: 5 = 2 * 2 + 1 and 7 = 4 * 2 - 1.
+  REQUIRE(rem(from_double(5.0), from_double(2.0)) == from_double(1.0));
+  REQUIRE(rem(from_double(7.0), from_double(2.0)) == from_double(-1.0));
+  // A zero result keeps the dividend's sign.
+  REQUIRE(rem(from_double(-6.0), from_double(3.0)) == from_double(-0.0));
+  REQUIRE(rem(from_float(7.5f), from_float(2.0f)) == from_float(-0.5f));
+
+  ieee_floatt quad(ieee_float_spect::quadruple_precision());
+  quad.from_integer(BigInt(3));
+  REQUIRE(
+    is_nil_expr(rem(constant_floatbv2tc(quad), constant_floatbv2tc(quad))));
+}
+
+TEST_CASE(
+  "A bitcast there and back folds for integers and known pointers",
+  "[bitcast]")
+{
+  auto there_and_back = [](const type2tc &type, const expr2tc &e) {
+    const type2tc via = is_pointer_type(e) ? get_uint_type(64)
+                                           : get_int_type(e->type->get_width());
+    return bitcast2tc(type, bitcast2tc(via, e))->simplify();
+  };
+  const type2tc int_ptr = pointer_type2tc(get_int32_type());
+  const type2tc char_ptr = pointer_type2tc(get_int8_type());
+
+  const expr2tc byte = symbol2tc(get_uint8_type(), "byte");
+  REQUIRE(there_and_back(get_uint8_type(), byte) == byte);
+
+  const expr2tc addr =
+    address_of2tc(get_int32_type(), symbol2tc(get_int32_type(), "x"));
+  REQUIRE(there_and_back(int_ptr, addr) == addr);
+  REQUIRE(there_and_back(char_ptr, addr) == typecast2tc(char_ptr, addr));
+
+  const expr2tc null = symbol2tc(int_ptr, "NULL");
+  REQUIRE(there_and_back(int_ptr, null) == null);
+
+  const expr2tc four = constant_int2tc(get_int64_type(), BigInt(4));
+  const expr2tc inside = add2tc(int_ptr, addr, four);
+  REQUIRE(there_and_back(int_ptr, inside) == inside);
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, add2tc(int_ptr, null, four))));
+
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, symbol2tc(int_ptr, "p"))));
+
+  config.ansi_c.cheri = configt::ansi_ct::CHERI_HYBRID;
+  REQUIRE(is_nil_expr(there_and_back(int_ptr, addr)));
+  config.ansi_c.cheri = configt::ansi_ct::CHERI_OFF;
+}

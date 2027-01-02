@@ -29,7 +29,7 @@ You may want use `hexdump clib32.goto -C` to take a look at the their header "GB
 
 called as part of the `c2goto`'s conversion flow. So the `c2goto` first converts ESBMC's internal libraries to `goto` functions and the associated context (aka. symbol table). Then write them to the corresponding *.goto binary file. Four biinaries files are created using difference machine word length 32/64 in float-bv and fixed-bv respectively. They are `clib32.goto`, `clib32_fp.goto`, `clib64.goto` and `clib64_fp.goto`. 
 
-* **[Phease 2]** CMake flails the *.goto binaries of Phase 1 to generate four *.c file that contains a char array. This process is done by the `flail.py` script in `src/scripts` directory. The output files are `clib32.c`, `clib32_fp.c`, `clib64.c` and `clib64_fp.c`. 
+* **[Phase 2]** CMake flails the *.goto binaries of Phase 1 to generate four *.c file that contains a char array. This process is done by the `scripts/flail.py` script. The output files are `clib32.c`, `clib32_fp.c`, `clib64.c` and `clib64_fp.c`.
 
 Now we've got a bunch of .goto binary files and the corresponding .c files in which we encode the symbol table and the equivalent GOTO functions of ESBMC's internal libraries (i.e. the OMs). So how are they used? ... OK here comes the linking phase. 
 
@@ -65,4 +65,5 @@ In ESBMC linking actually means merging two contexts (i.e. two symbol tables), a
 ![Screenshot 2023-05-21 at 22 29 23](https://github.com/esbmc/esbmc/assets/32592800/5ab975fe-ca23-4d30-9b72-9cf74f86c5d3)
 
 # C++ OMs
-ESBMC's C++ OMs are used in a different way from C's. It's not part of the build process and there are no binaries or cryptic char arrays generated. For the time being it's included in the source files under verification directly, and we just use the in-memory AST to generate the symbol table and the corresponding goto functions.  
+ESBMC's C++ OMs are used in a different way from C's. They are not compiled to GOTO binaries. At build time the headers under `src/cpp/library/` are embedded in the `esbmc` binary as char arrays (`src/clang-cpp-frontend/abstract_includes/CMakeLists.txt`), and the C++ frontend serves them to Clang through a virtual file system under `/esbmc-vfs`. They are parsed together with the program under verification, as its standard headers, and the in-memory AST yields the symbol table and the corresponding GOTO functions. Because the headers are embedded, a change to one takes effect only after `esbmc` is rebuilt.
+ 

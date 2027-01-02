@@ -117,7 +117,11 @@ public:
   /// CRITICAL: We must havoc everything the function might modify,
   /// otherwise the effects cannot propagate from the removed function body.
   /// \param to_replace Set of function names to replace with contracts
-  void replace_calls(const std::set<std::string> &to_replace);
+  /// \param entry_function The function verification starts from, whose body
+  ///        stays as it is; may be null
+  void replace_calls(
+    const std::set<std::string> &to_replace,
+    const symbolt *entry_function);
 
   /// \brief Drop the requires/ensures ASSUMEs of every function the passes
   /// above left in place: a clause of a function that is neither enforced nor
@@ -139,8 +143,12 @@ public:
   ///   on, empty when there is none.
   std::string clause_call_callee(const goto_programt &body) const;
 
-  /// \brief Diagnostic for such a call, empty when there is none.
-  std::string clause_call_reason(const goto_programt &body) const;
+  /// \brief Why the contract of \p function, whose body is \p body, cannot be
+  ///   enforced or, if \p for_replace, replace calls; empty if it can.
+  std::string unusable_contract_reason(
+    const irep_idt &function,
+    const goto_programt &body,
+    bool for_replace) const;
 
   /// \brief Whether \p func_sym has a body carrying contract clauses, or the
   ///   __ESBMC_contract annotation. Used to pick the function the user
@@ -158,11 +166,10 @@ public:
   /// the post-call assertion can verify it is unchanged.
   struct ptr_field_snapshot_t
   {
-    expr2tc ptr_sym;      ///< Pointer symbol (e.g. symbol2tc for "ctx")
-    type2tc pointee_type; ///< Resolved struct type pointed to by ptr_sym
-    irep_idt field_name;  ///< Field name not in assigns (e.g. "capacity")
-    type2tc field_type;   ///< Type of that field
+    expr2tc field_expr;   ///< Member not in assigns, e.g. ctx->capacity
+    std::string label;    ///< How the property names it, e.g. "ctx->capacity"
     expr2tc snapshot_sym; ///< Snapshot symbol holding pre-call field value
+    expr2tc excused; ///< Whether an assigns target names it by another pointer
   };
 
   /// \brief Snapshot for pointer-parameter dereference assigns compliance
@@ -183,6 +190,47 @@ public:
     expr2tc alias_exemption; ///< Nil, or a guard under which this location is
                              ///< an assigns target reached by another name
   };
+
+  /// \brief Snapshot of the object that a static-lifetime pointer, or a pointer
+  /// field, points at, where the assigns clause does not name it (#11938) or
+  /// names some of its members only (#7055).
+  struct global_ptr_snapshot_t
+  {
+    expr2tc ptr_snap;   ///< The pointer's pre-call value
+    expr2tc valid_snap; ///< Whether it pointed at a live object pre-call
+    expr2tc val_snap;   ///< The pointee's pre-call value
+    type2tc pointee;
+    std::string label;
+    /// Whether the clause goes through the pointer, and the members of the
+    /// pointee that it names there.
+    bool named_through = false;
+    std::set<irep_idt> assigned_members;
+  };
+
+  /// The condition that \p ptr points at a \p pointee that can be read. A
+  /// pointer that the contract leaves open may point anywhere in an object.
+  expr2tc is_readable(const expr2tc &ptr, const type2tc &pointee) const;
+
+  /// The condition that \p targets name part of the object that \p ptr points
+  /// at, other than through \p ptr: the pointer \p path of \p root, as in
+  /// `root->f->g`.
+  expr2tc named_elsewhere(
+    const expr2tc &ptr,
+    const type2tc &pointee,
+    const std::vector<expr2tc> &targets,
+    const irep_idt &root,
+    const std::vector<irep_idt> &path) const;
+
+  std::vector<global_ptr_snapshot_t> materialize_global_ptr_snapshots(
+    const std::vector<expr2tc> &assigns_targets,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name);
+
+  void emit_global_ptr_assertions(
+    const std::vector<global_ptr_snapshot_t> &snapshots,
+    goto_programt &wrapper,
+    const locationt &location);
 
   /// \brief Snapshot for array element assigns compliance (Phase 2B).
   /// For __ESBMC_assigns(arr[i], arr[k]), use one nondet witness index j to
@@ -245,6 +293,11 @@ public:
   std::string
   diagnose_contract_target(const std::string &function_name, bool for_replace);
 
+  /// \brief Find function symbol
+  /// \param function_name Function name (can be full ID or simple name)
+  /// \return Pointer to function symbol, or nullptr if not found
+  symbolt *find_function_symbol(const std::string &function_name);
+
 private:
   goto_functionst &goto_functions;
   contextt &context;
@@ -265,11 +318,6 @@ private:
   /// and produce the spurious "array bounds violated" of #5314, so prefer a
   /// recorded extent whenever one exists.
   static constexpr size_t WITNESS_IDX_FALLBACK_ELEMS = 100;
-
-  /// \brief Find function symbol
-  /// \param function_name Function name (can be full ID or simple name)
-  /// \return Pointer to function symbol, or nullptr if not found
-  symbolt *find_function_symbol(const std::string &function_name);
 
   /// \brief Rename function
   /// \param old_id Original function ID
@@ -324,15 +372,21 @@ private:
     goto_programt::targett call_instruction,
     goto_programt &caller_body);
 
-  /// \brief Extract requires clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Requires expression, or true_exprt() if not present
-  expr2tc extract_requires_clause(const symbolt &contract_symbol);
+  /// \brief Give each function called through a pointer its contract as body
+  /// \param replaceable Goto keys of the functions whose calls are replaced
+  /// \param entry_function See replace_calls
+  /// \param to_delete Functions to delete, from which these are removed
+  void replace_address_taken_bodies(
+    const std::set<std::string> &replaceable,
+    const symbolt *entry_function,
+    std::set<irep_idt> &to_delete);
 
-  /// \brief Extract ensures clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Ensures expression, or true_exprt() if not present
-  expr2tc extract_ensures_clause(const symbolt &contract_symbol);
+  /// \brief A body that does what a replaced call of the function does
+  /// \param function_symbol Function whose contract \p function_body states
+  /// \param function_body Function body (to extract contracts from)
+  goto_programt contract_as_body(
+    const symbolt &function_symbol,
+    const goto_programt &function_body);
 
   /// \brief Extract requires clauses from function body
   /// \param function_body Function goto program
@@ -346,16 +400,25 @@ private:
   /// if none
   expr2tc extract_ensures_from_body(const goto_programt &function_body);
 
+  /// \brief For each clause of \p function_body tagged \p annotation that a
+  ///   frontend made a function, append to \p dest a call of it and an
+  ///   instruction of \p type on what it returns.
+  /// \param result What the annotated function returned, for an ensures; nil
+  ///   if it returns nothing
+  void emit_clause_functions(
+    const goto_programt &function_body,
+    const char *annotation,
+    const std::vector<expr2tc> &arguments,
+    const expr2tc &result,
+    goto_program_instruction_typet type,
+    const locationt &location,
+    goto_programt &dest) const;
+
   /// \brief Extract assigns clause from function body
   /// \param function_body Function goto program
   /// \return Vector of assign target expressions from __ESBMC_assigns()
   std::vector<expr2tc>
   extract_assigns_from_body(const goto_programt &function_body);
-
-  /// \brief Extract assigns clause from contract symbol
-  /// \param contract_symbol Contract symbol
-  /// \return Assigns expression, or nil_exprt() if not present
-  expr2tc extract_assigns_clause(const symbolt &contract_symbol);
 
   /// \brief Replace __ESBMC_return_value symbols in expression with actual
   /// return value
@@ -502,6 +565,18 @@ private:
     const locationt &location,
     const std::string &func_name);
 
+  /// \brief Snapshot each member of struct \p object off \p assigned_paths,
+  /// recursing into a member the clause lists only some sub-members of.
+  void snapshot_unlisted_members(
+    const expr2tc &object,
+    const std::string &label,
+    const std::vector<irep_idt> &prefix,
+    const std::set<std::vector<irep_idt>> &assigned_paths,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<ptr_field_snapshot_t> &result);
+
   /// \brief Emit ASSERT instructions checking that ptr->field is unchanged.
   /// For each snapshot in the vector, asserts ptr->field == snapshot_sym.
   /// \param snapshots Snapshots produced by materialize_ptr_field_snapshots
@@ -563,6 +638,51 @@ private:
     const locationt &location,
     const std::string &func_name,
     std::vector<ptr_deref_snapshot_t> &result);
+
+  /// Snapshots, in the form of global_ptr_snapshot_t, of the objects that the
+  /// pointer fields of each pointer parameter's struct point at, and the
+  /// pointer fields of those, for the paths no assigns target writes
+  /// through (#11938).
+  void materialize_param_field_pointee_snapshots(
+    const std::vector<expr2tc> &assigns_targets,
+    const symbolt &original_func,
+    const std::map<irep_idt, param_extentt> &param_extents,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<global_ptr_snapshot_t> &result);
+
+  /// A pointer that a pointer parameter or global reaches through a path of
+  /// pointer fields, such as `p->f->g`, with its pre-call value.
+  struct field_pointer_t
+  {
+    irep_idt root;              ///< The pointer that the path starts at
+    std::string label;          ///< How the property names it
+    std::vector<irep_idt> path; ///< The fields, read from *root on
+    expr2tc ptr;                ///< The pointer's pre-call value
+    expr2tc reached; ///< Whether its pointee is a live object checked here
+    type2tc pointee;
+    std::vector<type2tc> seen; ///< The struct types on the path
+  };
+
+  /// Snapshot what the pointer fields of each struct in \p level point at,
+  /// and return the fields that point at a struct the walk goes into.
+  std::vector<field_pointer_t> snapshot_field_pointees(
+    const std::vector<field_pointer_t> &level,
+    std::vector<expr2tc> &shallower,
+    const std::vector<expr2tc> &assigns_targets,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &func_name,
+    std::vector<global_ptr_snapshot_t> &result);
+
+  /// Declare a local \p name and assign it \p rhs in \p wrapper.
+  expr2tc capture_pre_state(
+    const std::string &name,
+    const expr2tc &rhs,
+    goto_programt &wrapper,
+    const locationt &location,
+    const std::string &comment);
 
   /// \brief Emit ASSERT instructions for pointer-parameter dereference
   /// compliance. For each snapshot: asserts *p == snapshot (scalar) or p->field
@@ -726,7 +846,7 @@ private:
     const goto_programt &function_body,
     const expr2tc &target_param,
     const expr2tc &requires_clause,
-    const code_typet::argumentst &params,
+    const code_type2t &params,
     const std::vector<expr2tc> &actual_args,
     expr2tc &out_size) const;
 
@@ -794,29 +914,6 @@ private:
     const expr2tc &expr,
     const std::vector<is_fresh_mapping_t> &mappings,
     bool require_dynamic) const;
-
-  /// \brief Havoc assigns targets (similar to loop invariant approach)
-  /// \param assigns_clause Assigns clause expression
-  /// \param dest Destination goto program
-  /// \param location Location information
-  void havoc_assigns_targets(
-    const expr2tc &assigns_clause,
-    goto_programt &dest,
-    const locationt &location);
-
-  /// \brief Extract target variable list from assigns clause
-  /// \param assigns_clause Assigns clause expression
-  /// \return List of target variable expressions
-  std::vector<expr2tc> extract_assigns_targets(const expr2tc &assigns_clause);
-
-  /// \brief Havoc function parameters before checking the contract
-  /// \param original_func Original function symbol
-  /// \param dest Destination goto program (wrapper body)
-  /// \param location Location information
-  void havoc_function_parameters(
-    const symbolt &original_func,
-    goto_programt &dest,
-    const locationt &location);
 
   /// \brief Havoc static lifetime global variables before checking the contract
   /// \param dest Destination goto program (wrapper body)
@@ -920,6 +1017,16 @@ private:
     const symbolt &func,
     const locationt &location);
 
+  /// \brief A pointer parameter that may alias an earlier one.
+  struct aliasable_paramt
+  {
+    expr2tc ptr;
+    std::string name;     ///< Pretty name, for the flag symbols
+    expr2tc bytes;        ///< Byte extent of what it points at
+    bool names_an_object; ///< True for `this` and for a reference, which are
+                          ///< bound to an object of the pointee type
+  };
+
   /// \brief Let harness-backed pointer parameters alias one another.
   ///
   /// Backing each pointer parameter separately would let a callee's proof rest
@@ -930,13 +1037,12 @@ private:
   /// __ESBMC_is_fresh are excluded by their caller: is_fresh does state
   /// separation, so it keeps it.
   ///
-  /// \param params Pointer parameters backed by the harness, each with the
-  ///        pretty name used to build readable flag symbols.
+  /// \param params Pointer parameters backed by the harness.
   void emit_pointer_param_aliasing(
     goto_programt &wrapper,
     const symbolt &func,
     const locationt &location,
-    const std::vector<std::pair<expr2tc, std::string>> &params);
+    std::vector<aliasable_paramt> params);
 
   /// \brief Back a C++ `this` with one stack-allocated object of its class.
   void emit_receiver_backing(

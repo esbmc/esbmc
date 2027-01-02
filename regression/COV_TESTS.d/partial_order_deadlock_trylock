@@ -1,0 +1,6 @@
+regression/esbmc-unix/partial_order_deadlock_trylock
+regression/esbmc-unix/partial_order_deadlock_trylock_fail
+regression/esbmc-unix/partial_order_deadlock_spin_trylock
+regression/esbmc-unix/partial_order_deadlock_spin_trylock_fail
+regression/esbmc-unix/partial_order_deadlock_rwlock_trylock
+regression/esbmc-unix/partial_order_deadlock_rwlock_trylock_fail

@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: '_scores' of an operational model is not visible to the program$

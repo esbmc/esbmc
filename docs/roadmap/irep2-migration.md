@@ -40,6 +40,9 @@ preserves every per-stage plan and decision rationale.
 > - Links to `scope-v2-w3-attribute-carriage.md`, `scope-v1k-adjuster.md`
 >   (deleted 2026-08-03) and `spike-v1k-w1loc.md` (deleted 2026-07-30) resolve
 >   only in git history. V.5's only record is this document.
+> - `pointer-analysis/` has no legacy types left since 2027-01-01, where the
+>   surface table below counts 10 mentions (`pointer-analysis-to-irep2.md`).
+>   `scripts/irep2-migration/check_legacy_free.sh` keeps it so in CI.
 
 ## Headline
 
@@ -455,8 +458,7 @@ test one commit at a time** (incremental patch testing); do not batch.
    `dereference.cpp`; `string_constant.h`/`string2array.h` in
    `pytest.cpp` + `execution_state.cpp`; `xml_irep.h`/`xml.h` in
    `show_claims.cpp` + `loop_numbers.cpp`; `simplify_expr.h` in
-   `padding.cpp`, `clang-c-frontend/typecast.cpp`,
-   `solidity-frontend/typecast.cpp`.
+   `padding.cpp`, `clang-c-frontend/typecast.cpp`.
 4. Delete dead `expr_util` helpers `gen_implies`, `make_next_state`,
    `make_binary`; inline `gen_unary` into its sole caller `gen_not`.
 5. Delete dead `type_eq.{cpp,h}` and its CMake entry.

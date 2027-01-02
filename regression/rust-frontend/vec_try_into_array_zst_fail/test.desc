@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: r.is_ok\(\) == \(n == 2\)
+^VERIFICATION FAILED$

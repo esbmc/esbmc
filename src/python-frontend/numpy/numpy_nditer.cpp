@@ -1,7 +1,10 @@
 #include <python-frontend/numpy/numpy_nditer.h>
 #include <python-frontend/numpy/numpy_call_expr.h>
+#include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/python-list/python_list.h>
 #include <python-frontend/python_converter.h>
+#include <python-frontend/python_expr_builder.h>
+#include <irep2/irep2_utils.h>
 #include <util/irep/std_expr.h>
 #include <util/lang/c_types.h>
 
@@ -13,7 +16,7 @@
 
 namespace
 {
-using json = nlohmann::json;
+using nlohmann::json;
 
 // NumPy buffers at most this many elements, and the external loop of a
 // buffered iterator yields one buffer at a time.
@@ -88,7 +91,7 @@ void locate(json &node, const json &from)
        {"lineno", "col_offset", "end_lineno", "end_col_offset"})
     if (from.contains(key) && !node.contains(key))
       node[key] = from[key];
-  for (auto &item : node.items())
+  for (const auto &item : node.items())
     if (item.value().is_structured())
       locate(item.value(), from);
 }
@@ -139,14 +142,6 @@ long long product(const std::vector<long long> &values)
   return result;
 }
 
-std::vector<long long> c_strides(const std::vector<long long> &shape)
-{
-  std::vector<long long> strides(shape.size(), 1);
-  for (std::size_t axis = shape.size(); axis-- > 1;)
-    strides[axis - 1] = strides[axis] * shape[axis];
-  return strides;
-}
-
 const json *keyword(const json &call, const std::string &arg)
 {
   if (!call.contains("keywords"))
@@ -155,16 +150,6 @@ const json *keyword(const json &call, const std::string &arg)
     if (kw["arg"].is_string() && kw["arg"] == arg)
       return &kw["value"];
   return nullptr;
-}
-
-/// A shape as NumPy spells it in a message: `(2,)`, `(2,3)`.
-std::string shape_text(const std::vector<long long> &shape)
-{
-  std::string text = "(";
-  for (std::size_t i = 0; i < shape.size(); ++i)
-    text += std::to_string(shape[i]) +
-            (shape.size() == 1 || i + 1 < shape.size() ? "," : "");
-  return text + ")";
 }
 
 /// The flags of each operand: `op_flags=[...]` applies to every operand,
@@ -235,7 +220,7 @@ std::string invalid_op_flags(const std::vector<std::string> &flags)
   int modes = 0;
   for (const std::string &flag : flags)
   {
-    if (!numpy_op_flags().count(flag))
+    if (!numpy_op_flags().contains(flag))
       return "Unexpected per-op iterator flag \"" + flag + "\"";
     if (flag != "readonly" && flag != "readwrite" && flag != "writeonly")
       throw std::runtime_error(
@@ -457,7 +442,7 @@ void numpy_nditer::view_layout(const Info &info, numpy_nditer_operand &result)
   else if (result.shape.size() == 1)
     result.strides = {info.stride};
   else
-    result.strides = c_strides(result.shape);
+    result.strides = contiguous_strides(result.shape);
 }
 
 // The layout of a named array or view, in elements; a number is a 0-d
@@ -469,12 +454,12 @@ numpy_nditer_operand numpy_nditer::operand(const json &node, std::size_t index)
   const std::string id =
     converter_.resolve_name_symbol_id(result.array["id"].get<std::string>());
   const bool array =
-    !id.empty() && converter_.numpy_array_symbols_.count(id) != 0;
+    !id.empty() && converter_.numpy_array_symbols_.contains(id);
   const symbolt *symbol =
     id.empty() ? nullptr : converter_.symbol_table_.find_symbol(id);
   if (
-    !array && symbol && !symbol->get_type().is_array() &&
-    !symbol->get_type().is_pointer())
+    !array && symbol && !is_array_type(migrate_symbol_type(*symbol)) &&
+    !is_pointer_type(migrate_symbol_type(*symbol)))
     return result;
   if (!array)
     throw std::runtime_error(
@@ -492,7 +477,7 @@ numpy_nditer_operand numpy_nditer::operand(const json &node, std::size_t index)
     throw std::runtime_error(
       "TypeError: numpy.nditer() operand has no static shape");
   result.shape.assign(shape->begin(), shape->end());
-  result.strides = c_strides(result.shape);
+  result.strides = contiguous_strides(result.shape);
   return result;
 }
 
@@ -662,9 +647,9 @@ std::string numpy_nditer::invalid_setup(
 {
   for (const std::string &flag : flag_list)
   {
-    if (!numpy_flags().count(flag))
+    if (!numpy_flags().contains(flag))
       return "Unexpected iterator global flag \"" + flag + "\"";
-    if (!modelled_flags().count(flag))
+    if (!modelled_flags().contains(flag))
       throw std::runtime_error(
         "TypeError: numpy.nditer() flag '" + flag + "' is not supported");
   }
@@ -746,6 +731,7 @@ std::vector<json> numpy_nditer::evaluate_operands(
   const std::vector<std::vector<std::string>> &op_flags)
 {
   std::vector<json> named;
+  named.reserve(ops.size());
   for (std::size_t op = 0; op < ops.size(); ++op)
     named.push_back(named_operand(ops[op], op));
   for (std::size_t op = 0; op < ops.size(); ++op)
@@ -951,7 +937,8 @@ bool numpy_nditer::apply_op_axes(numpy_nditer_state &it, const json &call)
       raise("ValueError", error);
       return false;
     }
-    std::vector<long long> shape, strides;
+    std::vector<long long> shape;
+    std::vector<long long> strides;
     for (long long axis : axes)
     {
       shape.push_back(axis < 0 ? 1 : o.shape[axis]);
@@ -1031,16 +1018,17 @@ typet dtype_type(const json &node)
 
 char dtype_kind(const typet &type)
 {
-  if (type.is_bool())
+  const type2tc t = python_expr::scalar_probe_type(type);
+  if (is_bool_type(t))
     return 'b';
-  if (type.is_floatbv())
+  if (is_floatbv_type(t))
     return 'f';
-  return type.is_unsignedbv() ? 'u' : 'i';
+  return is_unsignedbv_type(t) ? 'u' : 'i';
 }
 
 unsigned dtype_width(const typet &type)
 {
-  if (type.is_bool())
+  if (is_bool_type(python_expr::scalar_probe_type(type)))
     return 1;
   return std::stoul(type.width().as_string());
 }
@@ -1058,8 +1046,10 @@ bool safe_cast(char fk, unsigned fw, char tk, unsigned tw)
 /// NumPy's can_cast for the bool, integer and float dtypes.
 bool can_cast(const typet &from, const typet &to, const std::string &rule)
 {
-  const char fk = dtype_kind(from), tk = dtype_kind(to);
-  const unsigned fw = dtype_width(from), tw = dtype_width(to);
+  const char fk = dtype_kind(from);
+  const char tk = dtype_kind(to);
+  const unsigned fw = dtype_width(from);
+  const unsigned tw = dtype_width(to);
   if (rule == "unsafe")
     return true;
   if (rule == "no" || rule == "equiv")
@@ -1307,7 +1297,7 @@ json numpy_nditer::element(
         ++rank;
       }
     mapped.resize(rank);
-    index = mapped;
+    index = std::move(mapped);
   }
   if (index.empty())
     return o.array;
@@ -1387,7 +1377,7 @@ bool numpy_nditer::substitute_chunks(json &node)
     return true;
   }
   bool changed = false;
-  for (auto &child : node.items())
+  for (const auto &child : node.items())
     if (child.value().is_structured())
       changed = substitute_chunks(child.value()) || changed;
   return changed;
@@ -1455,6 +1445,7 @@ bool binds_item(const std::string &form)
 json numpy_nditer::current_values(const numpy_nditer_state &it)
 {
   std::vector<json> values;
+  values.reserve(it.operands.size());
   for (std::size_t op = 0; op < it.operands.size(); ++op)
     values.push_back(value(it, op, position(it)));
   return values.size() == 1 ? values.front() : tuple(values);
@@ -1549,6 +1540,7 @@ json numpy_nditer::layout_attribute(
   if (attr == "operands")
   {
     std::vector<json> arrays;
+    arrays.reserve(it.operands.size());
     for (const numpy_nditer_operand &o : it.operands)
       arrays.push_back(o.array);
     return tuple(arrays);
@@ -1901,6 +1893,7 @@ exprt numpy_nditer::as_list(const json &call)
     for (long long position = 0; position < it->size; ++position)
     {
       std::vector<json> values;
+      values.reserve(it->operands.size());
       for (std::size_t op = 0; op < it->operands.size(); ++op)
         values.push_back(value(*it, op, constant(position)));
       json node = values.size() == 1 ? values.front() : tuple(values);

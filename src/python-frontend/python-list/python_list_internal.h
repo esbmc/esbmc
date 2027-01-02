@@ -12,6 +12,7 @@
 #include <python-frontend/function_call/expr.h>
 #include <python-frontend/type/type_handler.h>
 #include <python-frontend/json_utils.h>
+#include <python-frontend/numpy/ndarray_shape.h>
 #include <python-frontend/symbol_id.h>
 #include <python-frontend/string/string_builder.h>
 #include <python-frontend/type/type_utils.h>
@@ -34,13 +35,3 @@
 #include <functional>
 
 #include "list_type_inference.h"
-
-// Row-major element strides of a contiguous array of `shape`.
-inline std::vector<long long>
-contiguous_strides(const std::vector<long long> &shape)
-{
-  std::vector<long long> strides(shape.size(), 1);
-  for (std::size_t axis = shape.size(); axis-- > 1;)
-    strides[axis - 1] = strides[axis] * shape[axis];
-  return strides;
-}

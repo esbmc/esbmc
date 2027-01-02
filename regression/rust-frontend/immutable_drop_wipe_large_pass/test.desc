@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+\A(?![\s\S]*iteration 4096 )
+^VERIFICATION SUCCESSFUL$

@@ -12,6 +12,20 @@
  *        files
  */
 
+/** @brief The last '/'-separated component of @p path. */
+inline std::string get_filename_from_path(const std::string &path)
+{
+  size_t slash = path.find_last_of('/');
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+/** @brief get_filename_from_path() without its last '.' extension. */
+inline std::string get_modulename_from_path(const std::string &path)
+{
+  std::string filename = get_filename_from_path(path);
+  return filename.substr(0, filename.find_last_of('.'));
+}
+
 namespace file_operations
 {
 /** @brief Root of the bundled path namespace, e.g. /esbmc-vfs/clang/include.
@@ -21,6 +35,10 @@ inline constexpr const char *ESBMC_VFS_ROOT = "/esbmc-vfs";
 /** @brief True if @p file names one of ESBMC's own operational-model or
  *         library sources rather than user code. */
 bool is_bundled_source(std::string_view file);
+
+/** @brief True if @p file is operational-model code: bundled, or one of the
+ *         c2goto library sources that keep their build-tree path. */
+bool is_model_source(std::string_view file);
 
 /**
  * @brief Read-only contents of a file, either bundled into the ESBMC binary
@@ -250,8 +268,7 @@ class filesystemt
   void for_each_under(const std::string &prefix, F &&f) const
   {
     for (auto it = _bundled.lower_bound(prefix);
-         it != _bundled.end() &&
-         it->first.compare(0, prefix.size(), prefix) == 0;
+         it != _bundled.end() && it->first.starts_with(prefix);
          ++it)
       /* Whole components only: "/x/libc" must not select "/x/libcxx/y". */
       if (it->first.size() == prefix.size() || it->first[prefix.size()] == '/')

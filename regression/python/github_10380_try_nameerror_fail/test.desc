@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED       \[global.assertion.2\]             line 11  assertion a == 2$

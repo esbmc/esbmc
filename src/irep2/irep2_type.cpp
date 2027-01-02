@@ -14,10 +14,8 @@
 
 /*************************** Base type2t definitions **************************/
 
-// Pretty names indexed by type2t::type_ids. Driven by type_kinds.inc;
-// adding a new type kind there automatically populates this table.
-// The static_assert guards against the array drifting out of sync
-// with the enum (which is also generated from the same .inc).
+// Pretty names indexed by type2t::type_ids, generated from type_kinds.inc like
+// the enum itself. The static_assert catches the two drifting apart.
 static const char *type_names[] = {
 #define IREP2_TYPE(kind, pretty) pretty,
 #include <irep2/type_kinds.inc>
@@ -53,11 +51,8 @@ void irep2_bad_type_cast(unsigned actual, unsigned expected, const char *target)
 }
 
 // Family accessors (struct_union_member_names, array_or_vector_subtype, ...)
-// reject types outside the family they serve. Every caller passes a
-// `type2t::type_id`, so format with the type-name table — defined here in
-// irep2_type.cpp so `type_names[]` is in scope. (Previously this lived in
-// irep2_expr.cpp and printed via expr_names[], so a rejected `symbol` type
-// (type_id 2) was mislabelled as "constant_floatbv" (expr_id 2).)
+// reject types outside the family they serve. `actual` must be a
+// `type2t::type_id`: it indexes type_names[], not expr_names[].
 void irep2_bad_family_cast(unsigned actual, const char *accessor)
 {
   const char *actual_name =
@@ -244,10 +239,8 @@ unsigned int code_type2t::get_width() const
 }
 
 /*********************** Switch-on-type_id dispatchers ************************/
-// `end_type_id` is a sentinel never used as a live id; including it as a
-// switch case (with -Wswitch enabled) makes the compiler enforce per-kind
-// exhaustiveness via the X-macro — adding a new kind without wiring it into
-// type_kinds.inc fails to compile here.
+// `end_type_id` is a sentinel never used as a live id. Listing it as a case
+// lets -Wswitch check that the X-macro covers every type kind.
 
 bool type2t::cmp(const type2t &o) const
 {
@@ -308,23 +301,6 @@ list_of_memberst type2t::tostring(unsigned int indent) const
   case kind##_id:                                                              \
     return esbmct::generic_tostring_type(                                      \
       static_cast<const kind##_type2t &>(*this), indent);
-#include <irep2/type_kinds.inc>
-#undef IREP2_TYPE
-  case end_type_id:
-    break;
-  }
-  std::unreachable();
-}
-
-void type2t::foreach_subtype_impl_const(const_subtype_delegate &f) const
-{
-  switch (type_id)
-  {
-#define IREP2_TYPE(kind, _)                                                    \
-  case kind##_id:                                                              \
-    esbmct::generic_foreach_subtype_const(                                     \
-      static_cast<const kind##_type2t &>(*this), f);                           \
-    return;
 #include <irep2/type_kinds.inc>
 #undef IREP2_TYPE
   case end_type_id:
@@ -428,9 +404,9 @@ std::vector<type2tc> &struct_union_members(type2tc &t)
   }
 }
 
-std::vector<irep_idt> struct_union_member_names(const type2tc &t)
+static const std::vector<irep_idt> &member_names_of(const type2tc &t)
 {
-  static const irep_idt real_id("real"), imag_id("imag");
+  static const std::vector<irep_idt> complex_names{"real", "imag"};
   switch (t->type_id)
   {
   case type2t::struct_id:
@@ -438,10 +414,15 @@ std::vector<irep_idt> struct_union_member_names(const type2tc &t)
   case type2t::union_id:
     return to_union_type(t).member_names;
   case type2t::complex_id:
-    return {real_id, imag_id};
+    return complex_names;
   default:
     irep2_bad_family_cast(t->type_id, "struct_union_member_names");
   }
+}
+
+std::vector<irep_idt> struct_union_member_names(const type2tc &t)
+{
+  return member_names_of(t);
 }
 
 irep_idt struct_union_name(const type2tc &t)
@@ -475,11 +456,23 @@ bool struct_union_packed(const type2tc &t)
   }
 }
 
+type2tc struct_layout(const type2tc &t)
+{
+  if (is_struct_type(t))
+    return t;
+  assert(is_complex_type(t));
+  const std::vector<irep_idt> &names = member_names_of(t);
+  return struct_type2tc(
+    struct_union_members(t), names, names, struct_union_name(t));
+}
+
 std::optional<unsigned int>
 struct_union_get_component_number(const type2tc &t, const irep_idt &comp)
 {
-  const std::vector<irep_idt> names = struct_union_member_names(t);
-  unsigned int i = 0, count = 0, pos = 0;
+  const std::vector<irep_idt> &names = member_names_of(t);
+  unsigned int i = 0;
+  unsigned int count = 0;
+  unsigned int pos = 0;
   for (const irep_idt &it : names)
   {
     if (it == comp)

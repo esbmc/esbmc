@@ -1,4 +1,5 @@
 #include "irep2/irep2_expr.h"
+#include <goto-symex/witness/heap_reads.h>
 #include <goto-symex/witness/witnesses.h>
 #include <util/base/filesystem.h>
 #include <ac_config.h>
@@ -13,6 +14,8 @@
 #include <irep2/irep2.h>
 #include <solvers/smt/smt_conv.h>
 #include <util/base/picosha2.h>
+#include <util/base/prefix.h>
+#include <util/irep/pad_names.h>
 #include <boost/date_time/posix_time/posix_time.hpp>
 
 #include <boost/version.hpp>
@@ -34,7 +37,8 @@ void grapht::generate_graphml(
 
   xmlnodet graph_node;
   if (this->witness_type == grapht::VIOLATION)
-    create_violation_graph_node(this->verified_file, options, graph_node);
+    create_violation_graph_node(
+      this->verified_file, options, graph_node, this->invalid_memory_access);
   else
     create_correctness_graph_node(this->verified_file, options, graph_node);
 
@@ -99,7 +103,7 @@ void grapht::create_initial_edge()
   edget first_edge(first_node, initial_node);
   first_edge.enter_function = "main";
   first_edge.create_thread = std::to_string(0);
-  this->threads.push_back(0);
+  this->threads.emplace_back(0);
   this->edges.push_back(first_edge);
 }
 
@@ -108,8 +112,19 @@ void yamlt::generate_yaml(
   const std::string &output_path_override)
 {
   YAML::Emitter yaml_emitter;
+  /* An absent thread_id means thread 0, so the two racing targets would both
+     claim the main thread. Format 2.4 is the first to allow `thread_id: any`
+     on a target (#10747), 2.2 the first to allow a number, and 2.1 has no
+     thread_id at all. CPAchecker parses no version above 2.2 (#12413). */
   if (this->witness_type == yamlt::VIOLATION)
-    create_violation_yaml_emitter(this->verified_file, options, yaml_emitter);
+    create_violation_yaml_emitter(
+      this->verified_file,
+      options,
+      yaml_emitter,
+      racing_target ? "2.4"
+      : thread_ids  ? "2.2"
+                    : "2.1",
+      this->invalid_memory_access);
   else
     create_correctness_yaml_emitter(this->verified_file, options, yaml_emitter);
 
@@ -122,7 +137,11 @@ void yamlt::generate_yaml(
       yaml_emitter << YAML::BeginMap;
       yaml_emitter << YAML::Key << "segment" << YAML::Value << YAML::BeginSeq;
 
-      create_waypoint(waypoint, yaml_emitter);
+      const bool race_segment =
+        racing_target && &waypoint == &this->segments.back();
+      create_waypoint(waypoint, yaml_emitter, race_segment);
+      if (race_segment)
+        create_waypoint(*racing_target, yaml_emitter, true);
 
       yaml_emitter << YAML::EndSeq;
       yaml_emitter << YAML::EndMap;
@@ -172,14 +191,6 @@ int generate_sha256_hash_for_file(const char *path, std::string &output)
   return 0;
 }
 
-std::string read_file(const std::string &path)
-{
-  std::ifstream t(path.c_str());
-  std::string str(
-    (std::istreambuf_iterator<char>(t)), std::istreambuf_iterator<char>());
-  return str;
-}
-
 std::string trim(const std::string &str)
 {
   const std::string whitespace_characters = " \t\r\n";
@@ -191,7 +202,10 @@ std::string trim(const std::string &str)
   return str.substr(first_non_whitespace, length);
 }
 
-void create_waypoint(const waypoint &wp, YAML::Emitter &waypoint)
+void create_waypoint(
+  const waypoint &wp,
+  YAML::Emitter &waypoint,
+  bool any_thread)
 {
   waypoint << YAML::BeginMap;
   waypoint << YAML::Key << "waypoint" << YAML::Value << YAML::BeginMap;
@@ -202,6 +216,9 @@ void create_waypoint(const waypoint &wp, YAML::Emitter &waypoint)
   else if (wp.type == waypoint::assumption)
     waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
              << "assumption";
+  else if (wp.type == waypoint::function_enter)
+    waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
+             << "function_enter";
   else if (wp.type == waypoint::function_return)
     waypoint << YAML::Key << "type" << YAML::Value << YAML::DoubleQuoted
              << "function_return";
@@ -250,6 +267,11 @@ void create_waypoint(const waypoint &wp, YAML::Emitter &waypoint)
   waypoint << YAML::Key << "function" << YAML::Value << YAML::DoubleQuoted
            << wp.function;
   waypoint << YAML::EndMap;
+
+  if (any_thread)
+    waypoint << YAML::Key << "thread_id" << YAML::Value << "any";
+  else if (wp.thread_nr != 0)
+    waypoint << YAML::Key << "thread_id" << YAML::Value << wp.thread_nr;
 
   waypoint << YAML::EndMap;
   waypoint << YAML::EndMap;
@@ -704,10 +726,59 @@ void create_graphml(xmlnodet &graphml)
   graphml.add_child("graphml.key", witness_type_node);
 }
 
+static std::string iso8601_local_time()
+{
+  std::time_t t = std::time(nullptr);
+  std::tm local_tm = *std::localtime(&t);
+
+  char creation_time[64];
+  std::strftime(
+    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
+  std::string timestr(creation_time);
+
+  if (timestr.size() >= 5)
+    timestr.insert(timestr.size() - 2, ":");
+  return timestr;
+}
+
+bool is_invalid_memory_access(const std::string &comment)
+{
+  // The memcpy, memchr and memset checks start with a space.
+  return has_prefix(comment, " dereference failure") ||
+         (has_prefix(comment, "dereference failure") &&
+          !has_prefix(comment, "dereference failure: forgotten memory")) ||
+         has_prefix(comment, "array bounds violated") ||
+         comment == "Operand of free must have zero pointer offset";
+}
+
+/// The property a witness is for: the one the violated claim belongs to when
+/// that is an invalid dereference or free, else the one the options select.
+static std::string witness_specification(
+  const optionst &options,
+  bool invalid_memory_access,
+  const std::string &error_call)
+{
+  const std::string memsafety = "G valid-free|valid-deref|valid-memtrack";
+  if (invalid_memory_access)
+    return memsafety;
+  if (options.get_bool_option("overflow-check"))
+    return "G ! overflow";
+  if (options.get_bool_option("memory-leak-check"))
+    return options.get_bool_option("no-reachable-memory-leak")
+             ? memsafety
+             : "G valid-memcleanup";
+  if (options.get_bool_option("data-races-check"))
+    return "G ! data-race";
+  if (options.get_bool_option("termination"))
+    return "F end";
+  return "G ! call(" + error_call + ")";
+}
+
 void _create_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode)
+  xmlnodet &graphnode,
+  bool invalid_memory_access = false)
 {
   graphnode.add("<xmlattr>.edgedefault", "directed");
 
@@ -763,91 +834,38 @@ void _create_graph_node(
 
   xmlnodet pDataSpecification;
   pDataSpecification.add("<xmlattr>.key", "specification");
-  if (options.get_bool_option("overflow-check"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(G ! overflow) )");
-  else if (options.get_bool_option("memory-leak-check"))
-  {
-    if (options.get_bool_option("no-reachable-memory-leak"))
-      pDataSpecification.put_value(
-        "CHECK( init(main()), LTL(G valid-free|valid-deref|valid-memtrack) )");
-    else
-      pDataSpecification.put_value(
-        "CHECK( init(main()), LTL(G valid-memcleanup) )");
-  }
-  else if (options.get_bool_option("data-races-check"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(G ! data-race) )");
-  else if (options.get_bool_option("termination"))
-    pDataSpecification.put_value("CHECK( init(main()), LTL(F end) )");
-  else
-    pDataSpecification.put_value(
-      "CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )");
+  pDataSpecification.put_value(
+    "CHECK( init(main()), LTL(" +
+    witness_specification(
+      options, invalid_memory_access, "__VERIFIER_error()") +
+    ") )");
   graphnode.add_child("data", pDataSpecification);
 
   xmlnodet p_creationTime;
   p_creationTime.add("<xmlattr>.key", "creationtime");
 
-  std::time_t t = std::time(nullptr);
-  std::tm local_tm = *std::localtime(&t);
-
-  char creation_time[64];
-  std::strftime(
-    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
-  std::string timestr(creation_time);
-
-  if (timestr.size() >= 5)
-    timestr.insert(timestr.size() - 2, ":");
-  p_creationTime.put_value(timestr);
+  p_creationTime.put_value(iso8601_local_time());
   graphnode.add_child("data", p_creationTime);
-}
-
-static std::string yaml_specification(const optionst &options)
-{
-  std::string spec;
-  if (options.get_bool_option("overflow-check"))
-    spec = "G ! overflow";
-  else if (options.get_bool_option("memory-leak-check"))
-  {
-    if (options.get_bool_option("no-reachable-memory-leak"))
-      spec = "G valid-free|valid-deref|valid-memtrack";
-    else
-      spec = "G valid-memcleanup";
-  }
-  else if (options.get_bool_option("data-races-check"))
-    spec = "G ! data-race";
-  else if (options.get_bool_option("termination"))
-    spec = "F end";
-  else
-    spec = "G ! call(reach_error())";
-
-  return spec;
 }
 
 void _create_yaml_metadata_emitter(
   const std::string &verifiedfile,
   const optionst &options,
-  YAML::Emitter &metadata)
+  YAML::Emitter &metadata,
+  const std::string &format_version = "2.1",
+  bool invalid_memory_access = false)
 {
   metadata << YAML::BeginMap;
   metadata << YAML::Key << "format_version" << YAML::Value << YAML::DoubleQuoted
-           << "2.1";
+           << format_version;
 
   std::string uuid =
     boost::uuids::to_string(boost::uuids::random_generator()());
   metadata << YAML::Key << "uuid" << YAML::Value << YAML::DoubleQuoted << uuid;
 
   // Creation_time ISO 8601
-  std::time_t t = std::time(nullptr);
-  std::tm local_tm = *std::localtime(&t);
-
-  char creation_time[64];
-  std::strftime(
-    creation_time, sizeof(creation_time), "%Y-%m-%dT%H:%M:%S%z", &local_tm);
-  std::string timestr(creation_time);
-
-  if (timestr.size() >= 5)
-    timestr.insert(timestr.size() - 2, ":");
   metadata << YAML::Key << "creation_time" << YAML::Value << YAML::DoubleQuoted
-           << timestr;
+           << iso8601_local_time();
 
   metadata << YAML::Key << "producer" << YAML::BeginMap;
   std::string producer_str = options.get_option("witness-producer");
@@ -892,10 +910,9 @@ void _create_yaml_metadata_emitter(
   }
   metadata << YAML::EndMap;
 
-  const std::string spec = yaml_specification(options);
-
   metadata << YAML::Key << "specification" << YAML::Value << YAML::DoubleQuoted
-           << spec;
+           << witness_specification(
+                options, invalid_memory_access, "reach_error()");
 
   metadata << YAML::Key << "data_model" << YAML::Value << YAML::DoubleQuoted
            << (config.ansi_c.word_size == 32 ? "ILP32" : "LP64");
@@ -909,9 +926,10 @@ void _create_yaml_metadata_emitter(
 void create_violation_graph_node(
   std::string &verifiedfile,
   optionst &options,
-  xmlnodet &graphnode)
+  xmlnodet &graphnode,
+  bool invalid_memory_access)
 {
-  _create_graph_node(verifiedfile, options, graphnode);
+  _create_graph_node(verifiedfile, options, graphnode, invalid_memory_access);
   xmlnodet pWitnessType;
   pWitnessType.add("<xmlattr>.key", "witness-type");
   pWitnessType.put_value("violation_witness");
@@ -947,7 +965,9 @@ void create_correctness_yaml_emitter(
 void create_violation_yaml_emitter(
   std::string &verifiedfile,
   optionst &options,
-  YAML::Emitter &root)
+  YAML::Emitter &root,
+  const std::string &format_version,
+  bool invalid_memory_access)
 {
   root << YAML::BeginSeq;
   root << YAML::BeginMap;
@@ -955,7 +975,8 @@ void create_violation_yaml_emitter(
        << "violation_sequence";
 
   root << YAML::Key << "metadata";
-  _create_yaml_metadata_emitter(verifiedfile, options, root);
+  _create_yaml_metadata_emitter(
+    verifiedfile, options, root, format_version, invalid_memory_access);
 }
 
 void check_replace_invalid_assignment(std::string &assignment)
@@ -990,13 +1011,14 @@ get_formated_assignment(const namespacet &ns, const goto_trace_stept &step)
   std::string assignment = "";
   if (
     !is_nil_expr(step.value) && is_constant_expr(step.value) &&
-    !is_constant_array2t(step.value) && !is_constant_struct2t(step.value) &&
-    !is_constant_union2t(step.value) && is_valid_witness_step(ns, step))
+    !is_constant_array2t(step.value) && !is_constant_array_of2t(step.value) &&
+    !is_constant_struct2t(step.value) && !is_constant_union2t(step.value) &&
+    is_valid_witness_step(ns, step))
   {
     assignment += from_expr(ns, "", step.lhs, presentationt::WITNESS);
     assignment += " == ";
     assignment += from_expr(ns, "", step.value, presentationt::WITNESS);
-    assignment += ";";
+    assignment += ';';
 
     std::replace(assignment.begin(), assignment.end(), '$', '_');
     check_replace_invalid_assignment(assignment);
@@ -1015,17 +1037,6 @@ bool is_valid_witness_step(const namespacet &ns, const goto_trace_stept &step)
     (location.find("built-in") & location.find("library") &
      lhsexpr.find("__ESBMC") & lhsexpr.find("stdin") & lhsexpr.find("stdout") &
      lhsexpr.find("stderr") & lhsexpr.find("sys_")) == std::string::npos);
-}
-
-bool is_valid_witness_expr(
-  const namespacet &ns,
-  const irep_container<expr2t> &exp)
-{
-  languagest languages(ns, configured_language());
-  std::string value;
-  languages.from_expr(migrate_expr_back(exp), value, presentationt::WITNESS);
-  return (value.find("__ESBMC") & value.find("stdin") & value.find("stdout") &
-          value.find("stderr") & value.find("sys_")) == std::string::npos;
 }
 
 BigInt get_line_number(
@@ -1066,15 +1077,18 @@ BigInt get_line_number(
   return line_count;
 }
 
-std::optional<locationt> nondet_call_rparen(const locationt &call)
+/* The source lines of @p call's file, with @p line and @p column set to where
+   @p call starts in them, 0-based; null when there is no such position. */
+static const std::vector<std::string> *
+source_at(const locationt &call, size_t &line, size_t &column)
 {
   // One cached copy per source file, never freed; witnesses read few files.
   static std::unordered_map<std::string, std::vector<std::string>> files;
   const std::string file = call.get_file().as_string();
-  const size_t line = std::atoi(call.get_line().c_str());
-  const size_t column = std::atoi(call.get_column().c_str());
+  line = std::atoi(call.get_line().c_str());
+  column = std::atoi(call.get_column().c_str());
   if (file.empty() || line == 0 || column == 0)
-    return std::nullopt;
+    return nullptr;
   auto [it, fresh] = files.try_emplace(file);
   if (fresh)
   {
@@ -1084,29 +1098,96 @@ std::optional<locationt> nondet_call_rparen(const locationt &call)
   }
   const std::vector<std::string> &lines = it->second;
   if (line > lines.size() || column > lines[line - 1].size())
+    return nullptr;
+  --line;
+  --column;
+  return &lines;
+}
+
+static locationt moved_to(const locationt &call, size_t line, size_t column)
+{
+  locationt l = call;
+  l.set_line(line + 1);
+  l.set_column(column + 1);
+  return l;
+}
+
+std::optional<locationt> nondet_call_rparen(const locationt &call)
+{
+  size_t line;
+  size_t column;
+  const std::vector<std::string> *lines = source_at(call, line, column);
+  if (lines == nullptr)
     return std::nullopt;
 
   static const std::regex head(R"(^\w*nondet\w*\s*\()");
   std::smatch m;
-  const std::string rest = lines[line - 1].substr(column - 1);
+  const std::string rest = (*lines)[line].substr(column);
   if (!std::regex_search(rest, m, head))
     return std::nullopt;
 
   // The calls take no arguments: the ')' is the next non-blank character.
-  size_t c = column - 1 + m.length(0);
-  for (size_t l = line - 1; l < lines.size(); ++l, c = 0)
+  size_t c = column + m.length(0);
+  for (size_t l = line; l < lines->size(); ++l, c = 0)
   {
-    const size_t p = lines[l].find_first_not_of(" \t", c);
+    const size_t p = (*lines)[l].find_first_not_of(" \t", c);
     if (p == std::string::npos)
       continue;
-    if (lines[l][p] != ')')
+    if ((*lines)[l][p] != ')')
       return std::nullopt;
-    locationt rparen = call;
-    rparen.set_line(l + 1);
-    rparen.set_column(p + 1);
-    return rparen;
+    return moved_to(call, l, p);
   }
   return std::nullopt;
+}
+
+/* The line and column of the ')' that closes a '(' just before @p column on
+   @p line, skipping literals. A comment could hold either, so give up on one.
+ */
+static std::optional<std::pair<size_t, size_t>>
+closing_paren(const std::vector<std::string> &lines, size_t line, size_t column)
+{
+  size_t depth = 1;
+  char quote = 0;
+  for (size_t l = line, c = column; l < lines.size(); ++l, c = 0)
+    for (; c < lines[l].size(); ++c)
+    {
+      const char ch = lines[l][c];
+      const char next = c + 1 < lines[l].size() ? lines[l][c + 1] : 0;
+      if (quote)
+      {
+        c += ch == '\\';
+        quote = ch == quote ? 0 : quote;
+      }
+      else if (ch == '"' || ch == '\'')
+        quote = ch;
+      else if (ch == '/' && (next == '/' || next == '*'))
+        return std::nullopt;
+      else if (ch == '(')
+        ++depth;
+      else if (ch == ')' && --depth == 0)
+        return std::make_pair(l, c);
+    }
+  return std::nullopt;
+}
+
+std::optional<locationt> call_rparen(const locationt &call)
+{
+  size_t line;
+  size_t column;
+  const std::vector<std::string> *lines = source_at(call, line, column);
+  if (lines == nullptr)
+    return std::nullopt;
+
+  static const std::regex head(R"(^(?:\(\s*void\s*\)\s*)?\w+\s*\()");
+  std::smatch m;
+  const std::string rest = (*lines)[line].substr(column);
+  if (!std::regex_search(rest, m, head))
+    return std::nullopt;
+
+  const auto rparen = closing_paren(*lines, line, column + m.length(0));
+  if (!rparen)
+    return std::nullopt;
+  return moved_to(call, rparen->first, rparen->second);
 }
 
 std::string read_line(std::string file, BigInt line_number)
@@ -1237,7 +1318,7 @@ get_invariant(std::string verified_file, BigInt line_number, optionst &options)
   }
   if (std::regex_match(line_code, regex_invariants))
   {
-    std::regex re("(\\([a-zA-Z(-?(0-9))\\[\\]_>=+/*<~.&! \\(\\)]+\\))");
+    std::regex re(R"((\([a-zA-Z(-?(0-9))\[\]_>=+/*<~.&! \(\)]+\)))");
     using reg_itr = std::regex_token_iterator<std::string::iterator>;
     for (reg_itr it{line_code.begin(), line_code.end(), re, 1}, end{};
          it != end;)
@@ -1291,7 +1372,7 @@ void generate_testcase_metadata()
     boost::posix_time::microsec_clock::universal_time();
 
   std::string tmp = boost::posix_time::to_iso_extended_string(creation_time);
-  std::string new_creation_time = tmp.substr(0, tmp.find(".", 0));
+  std::string new_creation_time = tmp.substr(0, tmp.find('.', 0));
   metadata.put("test-metadata.creationtime", new_creation_time);
 
   std::ofstream file("metadata.xml");
@@ -1305,8 +1386,7 @@ static bool is_nondet_symbol_name(const std::string &name)
   // Internal sideeffect::nondet assignments (e.g. from fscanf) are excluded:
   // those model I/O, not formal nondeterminism, and must not appear as
   // assumption waypoints in the witness.
-  return name.find("return_value$") != std::string::npos &&
-         name.find("nondet") != std::string::npos;
+  return name.contains("return_value$") && name.contains("nondet");
 }
 
 bool find_nondet_in_expr(const expr2tc &expr)
@@ -1333,12 +1413,279 @@ bool find_nondet_in_expr(const expr2tc &expr)
   return false;
 }
 
-#include <util/base/prefix.h>
 #include <util/lang/c_types.h>
+#include <util/expr/type_byte_size.h>
+#include <algorithm>
+#include <climits>
+#include <set>
+#include <unordered_set>
 #include <boost/property_tree/detail/xml_parser_writer_settings.hpp>
 #include <cassert>
 #include <goto-symex/equation/slice.h>
 #include <irep2/irep2_utils.h>
+
+static expr2tc zero_fill_aggregate(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv);
+
+/// row_stride if it is a constant, 0 otherwise.
+static uint64_t constant_stride(const type2tc &row)
+{
+  const expr2tc stride = row_stride(row);
+  return is_constant_int2t(stride) &&
+             to_constant_int2t(stride).value.is_uint64()
+           ? to_constant_int2t(stride).value.to_uint64()
+           : 0;
+}
+
+/// Whether the solver can read one element of the array `root`: it has no term
+/// for a struct in an array, whose value smt_convt::get would rebuild in full
+/// for each element.
+static bool can_read_element(expr2tc root)
+{
+  bool in_member = false;
+  for (;;)
+  {
+    if (is_member2t(root))
+    {
+      in_member = true;
+      root = to_member2t(root).source_value;
+    }
+    else if (is_index2t(root) && !in_member)
+      root = to_index2t(root).source_value;
+    else
+      return is_symbol2t(root);
+  }
+}
+
+/// The model's values for the elements of the array `root_expr`, whose `value`
+/// is a flat row of padded rows, cut short if it is large (#11249). An element
+/// `value` lacks is read on its own; a row it lacks is nil.
+static std::vector<expr2tc> read_flattened_elements(
+  const array_type2t &at,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  uint64_t stride,
+  smt_convt &smt_conv)
+{
+  std::vector<expr2tc> flat;
+  if (value && is_constant_array2t(value))
+    flat = to_constant_array2t(value).datatype_members;
+  std::vector<expr2tc> elems(
+    to_constant_int2t(at.array_size).value.to_uint64());
+  const size_t present = std::min<uint64_t>(elems.size(), flat.size() / stride);
+  const bool readable = can_read_element(root_expr);
+  if (present < elems.size() && !readable && !is_index2t(root_expr))
+    log_warning(
+      "the model value of {} is incomplete: the rest is shown as zero, and "
+      "witnesses that differ only there may repeat",
+      from_expr(root_expr));
+  // zero_fill_aggregate gives a row, as long as its stride here, its own size.
+  for (size_t i = 0; i < present; ++i)
+    elems[i] =
+      is_array_type(at.subtype)
+        ? constant_array2tc(
+            at.subtype,
+            std::vector<expr2tc>(
+              flat.begin() + i * stride, flat.begin() + (i + 1) * stride))
+        : flat[i];
+  if (!is_array_type(at.subtype) && readable)
+    for (size_t i = present; i < elems.size(); ++i)
+      elems[i] = smt_conv.get(
+        index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i)));
+  return elems;
+}
+
+static constexpr int max_witness_elements = 1 << 17;
+
+/// Whether a witness holds only the elements the trace reads of an array: it
+/// has too many to read them all from the model, let alone to print or block
+/// them (each costs several KB), or smt_convt::get cannot tell how many.
+static bool is_read_sparsely(const type2tc &type)
+{
+  if (!is_array_type(type))
+    return false;
+  for (type2tc t = type; is_array_type(t); t = to_array_type(t).subtype)
+  {
+    if (to_array_type(t).size_is_infinite)
+      return false;
+    if (!is_constant_int2t(to_array_type(t).array_size))
+      return true;
+  }
+  return to_constant_int2t(to_array_type(type).array_size).value >
+         max_witness_elements;
+}
+
+/// Whether two types are the same, taking a size that is not a constant to
+/// match any: a VLA's row can spell its size in more than one way.
+static bool may_be_same_type(const type2tc &a, const type2tc &b)
+{
+  if (a == b || !is_array_type(a) || !is_array_type(b))
+    return a == b;
+  const array_type2t &x = to_array_type(a);
+  const array_type2t &y = to_array_type(b);
+  if (x.size_is_infinite || y.size_is_infinite)
+    return false;
+  return (!is_constant_int2t(x.array_size) ||
+          !is_constant_int2t(y.array_size) || x.array_size == y.array_size) &&
+         may_be_same_type(x.subtype, y.subtype);
+}
+
+/// Whether `expr` reads an array of type `array_type`.
+static bool reads_array(
+  const expr2tc &expr,
+  const type2tc &array_type,
+  std::unordered_set<expr2tc, irep2_hash> &visited)
+{
+  if (!expr || !visited.insert(expr).second)
+    return false;
+  bool found =
+    is_index2t(expr) &&
+    may_be_same_type(to_index2t(expr).source_value->type, array_type);
+  expr->foreach_operand([&](const expr2tc &e) {
+    found = found || reads_array(e, array_type, visited);
+  });
+  return found;
+}
+
+/// Adds to `reads` the model's value of each index at which `expr` reads an
+/// array of type `array_type`. False if one has no single value: the model
+/// gives none, or it is under a quantifier.
+static bool collect_read_indices(
+  const expr2tc &expr,
+  const type2tc &array_type,
+  smt_convt &smt_conv,
+  std::unordered_set<expr2tc, irep2_hash> &visited,
+  std::set<BigInt> &reads)
+{
+  if (!expr || !visited.insert(expr).second)
+    return true;
+  if (is_forall2t(expr) || is_exists2t(expr))
+  {
+    std::unordered_set<expr2tc, irep2_hash> quantified;
+    return !reads_array(expr, array_type, quantified);
+  }
+  bool complete = true;
+  if (
+    is_index2t(expr) &&
+    may_be_same_type(to_index2t(expr).source_value->type, array_type))
+  {
+    const expr2tc index = smt_conv.get(to_index2t(expr).index);
+    if (index && is_constant_int2t(index))
+      reads.insert(to_constant_int2t(index).value);
+    else
+      complete = false;
+  }
+  expr->foreach_operand([&](const expr2tc &e) {
+    complete &= collect_read_indices(e, array_type, smt_conv, visited, reads);
+  });
+  return complete;
+}
+
+/// The value of an array read sparsely: zero, updated with the elements the
+/// trace reads. The program runs the same way whatever the others hold.
+static expr2tc read_sparse_array(
+  const type2tc &type,
+  const expr2tc &root_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  const array_type2t &at = to_array_type(type);
+  std::set<BigInt> reads;
+  std::unordered_set<expr2tc, irep2_hash> visited;
+  bool complete = true;
+  for (const auto &step : target.SSA_steps)
+  {
+    if (step.ignore || !smt_conv.l_get(step.guard).is_true())
+      continue;
+    complete &= collect_read_indices(
+      step.is_assignment() ? step.rhs : step.cond,
+      type,
+      smt_conv,
+      visited,
+      reads);
+  }
+
+  const expr2tc size = smt_conv.get(at.array_size);
+  if (!complete)
+  {
+    if (
+      size && is_constant_int2t(size) &&
+      to_constant_int2t(size).value <= max_witness_elements)
+      for (BigInt i = 0; i < to_constant_int2t(size).value; ++i)
+        reads.insert(i);
+    else
+      log_warning(
+        "cannot tell which elements of {} the program reads: the witnesses may "
+        "lack some, and more may exist",
+        from_expr(root_expr));
+  }
+  expr2tc value = gen_zero(type, true);
+  for (const BigInt &i : reads)
+  {
+    if (
+      i.is_negative() ||
+      (size && is_constant_int2t(size) && i >= to_constant_int2t(size).value))
+      continue;
+    const expr2tc index = constant_int2tc(index_type2(), i);
+    const expr2tc elem = index2tc(at.subtype, root_expr, index);
+    value = with2tc(
+      type,
+      value,
+      index,
+      zero_fill_aggregate(
+        at.subtype, smt_conv.get(elem), elem, target, smt_conv));
+  }
+  return value;
+}
+
+/// zero_fill_aggregate for an array; nil if the solver gives no value for it.
+static expr2tc zero_fill_array(
+  const type2tc &expected_type,
+  const expr2tc &value,
+  const expr2tc &root_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  if (is_read_sparsely(expected_type))
+    return read_sparse_array(expected_type, root_expr, target, smt_conv);
+
+  const array_type2t &at = to_array_type(expected_type);
+  std::vector<expr2tc> elems;
+  // An array that is an element of another is a row of a flattened array.
+  const bool flattened = (is_array_type(at.subtype) || is_index2t(root_expr)) &&
+                         !at.size_is_infinite &&
+                         is_constant_int2t(at.array_size);
+  const uint64_t stride = flattened ? constant_stride(at.subtype) : 0;
+  if (stride)
+    elems = read_flattened_elements(at, value, root_expr, stride, smt_conv);
+  else
+  {
+    expr2tc effective = value;
+    if (!effective || !is_constant_array2t(effective))
+      effective = smt_conv.get_by_ast(root_expr);
+    if (!effective || !is_constant_array2t(effective))
+      return expr2tc();
+    elems = to_constant_array2t(effective).datatype_members;
+    // smt_convt::get_array cuts a large array short.
+    if (
+      is_constant_int2t(at.array_size) &&
+      to_constant_int2t(at.array_size).value > elems.size())
+      elems = read_flattened_elements(at, effective, root_expr, 1, smt_conv);
+  }
+
+  for (size_t i = 0; i < elems.size(); ++i)
+  {
+    expr2tc idx_root =
+      index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
+    elems[i] =
+      zero_fill_aggregate(at.subtype, elems[i], idx_root, target, smt_conv);
+  }
+  return constant_array2tc(expected_type, elems);
+}
 
 // Replace nil and missing aggregate components with zero (and
 // re-query the solver for partially-resolved aggregates) so every
@@ -1368,6 +1715,7 @@ static expr2tc zero_fill_aggregate(
   const type2tc &expected_type,
   const expr2tc &value,
   const expr2tc &root_expr,
+  const symex_target_equationt &target,
   smt_convt &smt_conv)
 {
   if (is_struct_type(expected_type))
@@ -1388,8 +1736,8 @@ static expr2tc zero_fill_aggregate(
       expr2tc field_val = (cs && i < cs->datatype_members.size())
                             ? cs->datatype_members[i]
                             : expr2tc();
-      members.push_back(
-        zero_fill_aggregate(st.members[i], field_val, field_root, smt_conv));
+      members.push_back(zero_fill_aggregate(
+        st.members[i], field_val, field_root, target, smt_conv));
     }
     return constant_struct2tc(expected_type, members);
   }
@@ -1415,45 +1763,17 @@ static expr2tc zero_fill_aggregate(
         "constant_union2t::init_field not in union_type2t::member_names");
       expr2tc field_root = member2tc(ut.members[idx], root_expr, cu.init_field);
       std::vector<expr2tc> ops = {zero_fill_aggregate(
-        ut.members[idx], cu.datatype_members[0], field_root, smt_conv)};
+        ut.members[idx], cu.datatype_members[0], field_root, target, smt_conv)};
       return constant_union2tc(expected_type, cu.init_field, ops);
     }
   }
 
   if (is_array_type(expected_type))
   {
-    const array_type2t &at = to_array_type(expected_type);
-    expr2tc effective = value;
-    if (!effective || !is_constant_array2t(effective))
-      effective = smt_conv.get_by_ast(root_expr);
-    if (effective && is_constant_array2t(effective))
-    {
-      const constant_array2t &ca = to_constant_array2t(effective);
-      // For concrete-size arrays the SMT layer (smt_convt::get_array) and
-      // frontend migrators populate one element per declared index, so
-      // datatype_members.size() must match array_size. A shortfall is an
-      // upstream invariant violation and would silently truncate the
-      // witness; refuse to mis-render. Symbolic sizes (VLAs, flexible
-      // arrays) cannot be checked here.
-      if (is_constant_int2t(at.array_size))
-      {
-        [[maybe_unused]] const BigInt &n =
-          to_constant_int2t(at.array_size).value;
-        assert(
-          n == BigInt(ca.datatype_members.size()) &&
-          "constant_array2t element count != array_type2t::array_size");
-      }
-      std::vector<expr2tc> members;
-      members.reserve(ca.datatype_members.size());
-      for (size_t i = 0; i < ca.datatype_members.size(); ++i)
-      {
-        expr2tc idx_root =
-          index2tc(at.subtype, root_expr, constant_int2tc(index_type2(), i));
-        members.push_back(zero_fill_aggregate(
-          at.subtype, ca.datatype_members[i], idx_root, smt_conv));
-      }
-      return constant_array2tc(expected_type, members);
-    }
+    expr2tc filled =
+      zero_fill_array(expected_type, value, root_expr, target, smt_conv);
+    if (filled)
+      return filled;
   }
 
   // Primitive (or unhandled aggregate) leaf. A nil or non-constant value
@@ -1464,82 +1784,664 @@ static expr2tc zero_fill_aggregate(
   return value;
 }
 
+// Whether little_endian_bits lays out an object of `type` the way a C compiler
+// does: no complex or vector types, no long double (x87 extended, not the
+// IEEE format ESBMC models), and no nested arrays, whose model values may be
+// incomplete (read_flattened_elements).
+static bool has_known_byte_layout(const type2tc &type)
+{
+  auto all_known = [](const std::vector<type2tc> &members) {
+    return std::all_of(members.begin(), members.end(), has_known_byte_layout);
+  };
+
+  switch (type->type_id)
+  {
+  case type2t::bool_id:
+  case type2t::signedbv_id:
+  case type2t::unsignedbv_id:
+  case type2t::pointer_id:
+    return true;
+  case type2t::floatbv_id:
+  {
+    const unsigned width = type->get_width();
+    return width == 16 || width == 32 || width == 64;
+  }
+  case type2t::struct_id:
+    return all_known(to_struct_type(type).members);
+  case type2t::union_id:
+    return all_known(to_union_type(type).members);
+  case type2t::array_id:
+  {
+    const type2tc &element = to_array_type(type).subtype;
+    return !is_array_type(element) && has_known_byte_layout(element);
+  }
+  default:
+    return false;
+  }
+}
+
+static std::optional<BigInt> little_endian_array_bits(const expr2tc &value);
+
+// The bits of constant `value` in memory order on a little-endian target,
+// lowest address first; nullopt for a shape it cannot lay out. A pointer is
+// laid out as null: a test harness cannot reproduce an address.
+static std::optional<BigInt> little_endian_bits(const expr2tc &value)
+{
+  // The model may leave a member without a value, e.g. a pointer under
+  // Bitwuzla.
+  if (!value)
+    return std::nullopt;
+
+  if (is_pointer_type(value))
+    return BigInt(0);
+
+  if (is_constant_int2t(value))
+  {
+    BigInt bits = to_constant_int2t(value).value;
+    if (bits.is_negative())
+      bits += BigInt::power2(value->type->get_width());
+    return bits;
+  }
+
+  if (is_constant_bool2t(value))
+    return BigInt(to_constant_bool2t(value).value ? 1 : 0);
+
+  if (is_constant_floatbv2t(value))
+    return to_constant_floatbv2t(value).value.pack();
+
+  if (is_bitcast2t(value))
+    return little_endian_bits(to_bitcast2t(value).from);
+
+  if (is_constant_struct2t(value))
+  {
+    const struct_type2t &type = to_struct_type(value->type);
+    const auto &members = to_constant_struct2t(value).datatype_members;
+    BigInt bits = 0;
+    for (std::size_t i = 0; i < members.size(); ++i)
+    {
+      std::optional<BigInt> member = is_pointer_type(type.members[i])
+                                       ? BigInt(0)
+                                       : little_endian_bits(members[i]);
+      if (!member)
+        return std::nullopt;
+      bits +=
+        *member *
+        BigInt::power2(
+          member_offset_bits(value->type, type.member_names[i]).to_uint64());
+    }
+    return bits;
+  }
+
+  // The model gives every member, each a view of the same bits; the widest
+  // one covers them all.
+  if (is_constant_union2t(value))
+  {
+    const expr2tc *widest = nullptr;
+    for (const expr2tc &member : to_constant_union2t(value).datatype_members)
+      if (
+        member && (!widest || type_byte_size_bits(member->type) >
+                                type_byte_size_bits((*widest)->type)))
+        widest = &member;
+    return widest ? little_endian_bits(*widest) : std::nullopt;
+  }
+
+  if (is_array_type(value))
+    return little_endian_array_bits(value);
+
+  return std::nullopt;
+}
+
+// little_endian_bits for an array.
+static std::optional<BigInt> little_endian_array_bits(const expr2tc &value)
+{
+  if (is_read_sparsely(value->type))
+  {
+    const uint64_t width =
+      type_byte_size_bits(to_array_type(value->type).subtype).to_uint64();
+    BigInt bits = 0;
+    for (expr2tc v = value; is_with2t(v); v = to_with2t(v).source_value)
+    {
+      const with2t &with = to_with2t(v);
+      const std::optional<BigInt> element =
+        little_endian_bits(with.update_value);
+      if (!element)
+        return std::nullopt;
+      bits += *element *
+              BigInt::power2(
+                to_constant_int2t(with.update_field).value.to_uint64() * width);
+    }
+    return bits;
+  }
+
+  if (is_constant_array2t(value))
+  {
+    const type2tc &element_type = to_array_type(value->type).subtype;
+    const auto &elements = to_constant_array2t(value).datatype_members;
+    const uint64_t width = type_byte_size_bits(element_type).to_uint64();
+    BigInt bits = 0;
+    for (std::size_t i = 0; i < elements.size(); ++i)
+    {
+      std::optional<BigInt> element = is_pointer_type(element_type)
+                                        ? BigInt(0)
+                                        : little_endian_bits(elements[i]);
+      if (!element)
+        return std::nullopt;
+      bits += *element * BigInt::power2(i * width);
+    }
+    return bits;
+  }
+
+  return std::nullopt;
+}
+
+// testcov's harness implements __VERIFIER_nondet_memory as one
+// __VERIFIER_nondet_uchar() per byte, while ESBMC's model may havoc the whole
+// object in one step, so the object's model value is fed to it bytewise.
+// Leaves `results` unchanged for an object it cannot lay out.
+static void collect_nondet_bytes(
+  const expr2tc &nondet,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv,
+  std::vector<collected_nondet_value> &results)
+{
+  if (
+    config.ansi_c.endianess != configt::ansi_ct::IS_LITTLE_ENDIAN ||
+    !has_known_byte_layout(nondet->type))
+    return;
+
+  BigInt size;
+  try
+  {
+    size = type_byte_size(nondet->type);
+  }
+  catch (const array_type2t::dyn_sized_array_excp &)
+  {
+    return;
+  }
+
+  std::optional<BigInt> bits = little_endian_bits(zero_fill_aggregate(
+    nondet->type, smt_conv.get(nondet), nondet, target, smt_conv));
+  if (!bits || !size.is_uint64())
+    return;
+
+  const std::string &name = to_symbol2t(nondet).thename.as_string();
+  for (uint64_t i = 0; i < size.to_uint64(); ++i)
+  {
+    collected_nondet_value val;
+    val.symbol_name = fmt::format("{}[{}]", name, i);
+    val.symbol_expr =
+      byte_extract2tc(get_uint8_type(), nondet, gen_ulong(i), false);
+    val.value_expr = constant_int2tc(get_uint8_type(), *bits % 256);
+    val.type = val.value_expr->type;
+    results.push_back(val);
+    *bits /= 256;
+  }
+}
+
+using off_trace_mapt =
+  std::unordered_map<std::string, const goto_programt::instructiont *>;
+
+// A store through a pointer with several targets makes one step per target;
+// the one the trace takes is the input (#10315). A step at another instruction
+// that reads an off-trace nondet, e.g. the phi after an untaken branch, does
+// not emit it. Returns whether the step is on the trace.
+static bool track_on_trace(
+  const symex_target_equationt::SSA_stept &step,
+  const std::vector<expr2tc> &nondets,
+  smt_convt &smt_conv,
+  off_trace_mapt &off_trace,
+  std::unordered_set<std::string> &seen_nondets)
+{
+  const goto_programt::instructiont *const pc = &*step.source.pc;
+  const bool on_trace = smt_conv.l_get(step.guard).is_true();
+  for (const expr2tc &nondet_expr : nondets)
+  {
+    const std::string &name = to_symbol2t(nondet_expr).thename.as_string();
+    if (!on_trace)
+    {
+      off_trace.emplace(name, pc);
+      continue;
+    }
+    const auto it = off_trace.find(name);
+    if (it != off_trace.end() && it->second != pc)
+      seen_nondets.insert(name);
+  }
+  return on_trace;
+}
+
+static collected_nondet_value model_value(
+  const std::string &name,
+  const expr2tc &nondet_expr,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  // Get concrete value, model-completing unconstrained aggregate
+  // components to zero so witnesses render with all fields present
+  // and consistent across the witness set. `nondet_expr` is the live
+  // root for re-querying any nested aggregate the backend left
+  // unexpanded (e.g. Z3 returns `{ .c=N, .i=member(sym).i }` for a
+  // struct whose nested `.i` field is itself a struct).
+  collected_nondet_value val;
+  val.symbol_name = name;
+  val.symbol_expr = nondet_expr;
+  val.value_expr = zero_fill_aggregate(
+    nondet_expr->type,
+    smt_conv.get(nondet_expr),
+    nondet_expr,
+    target,
+    smt_conv);
+  val.type = val.value_expr->type;
+  return val;
+}
+
+static bool is_library_source(const std::string &file_path)
+{
+  // System library nondets (stdin, stdout, stderr, etc.), and likewise
+  // nondets from ESBMC's own library and operational models, e.g. the
+  // uninitialised `errno` global in libc/library/stdlib.c.
+  return has_prefix(file_path, "/usr/include/") ||
+         has_prefix(file_path, "/lib/") || has_prefix(file_path, "/opt/") ||
+         file_operations::is_bundled_source(file_path);
+}
+
+static std::vector<collected_nondet_value> collect_trace_nondets(
+  const symex_target_equationt &target,
+  smt_convt &smt_conv,
+  bool harness_inputs_only,
+  std::unordered_set<std::string> &off_trace_names)
+{
+  std::vector<collected_nondet_value> results;
+  std::unordered_set<std::string> seen_nondets;
+  off_trace_mapt off_trace;
+
+  for (auto const &SSA_step : target.SSA_steps)
+  {
+    if (SSA_step.ignore)
+      continue;
+
+    if (SSA_step.is_assignment())
+    {
+      std::vector<expr2tc> nondets =
+        symex_slicet::get_nondet_symbols(SSA_step.rhs);
+      if (nondets.empty())
+        continue;
+
+      if (!track_on_trace(SSA_step, nondets, smt_conv, off_trace, seen_nondets))
+        continue;
+
+      const std::string file_path =
+        SSA_step.source.pc->location.file().as_string();
+      if (
+        harness_inputs_only &&
+        SSA_step.source.pc->location.function() == "__VERIFIER_nondet_memory" &&
+        file_operations::is_bundled_source(file_path))
+      {
+        for (const expr2tc &nondet_expr : nondets)
+        {
+          const std::string name = to_symbol2t(nondet_expr).thename.as_string();
+          if (seen_nondets.insert(name).second)
+            collect_nondet_bytes(nondet_expr, target, smt_conv, results);
+        }
+        continue;
+      }
+
+      const bool is_input =
+        // Nondet initialisation of an uninitialised local (inserted by
+        // mark_decl_as_non_det) is not a program input: the test harness
+        // only feeds values to __VERIFIER_nondet_*() calls, so emitting it
+        // would shift every following input.
+        !(harness_inputs_only &&
+          SSA_step.source.pc->location.get_bool("#decl_nondet")) &&
+        !is_library_source(file_path);
+
+      // A skipped nondet stays seen: it can reappear in a later struct
+      // literal, e.g. a model-set member of a struct the program then writes.
+      if (!is_input)
+      {
+        for (const expr2tc &nondet_expr : nondets)
+          seen_nondets.insert(to_symbol2t(nondet_expr).thename.as_string());
+        continue;
+      }
+
+      for (const expr2tc &nondet_expr : nondets)
+      {
+        const std::string name = to_symbol2t(nondet_expr).thename.as_string();
+        if (!seen_nondets.insert(name).second)
+          continue;
+
+        results.push_back(model_value(name, nondet_expr, target, smt_conv));
+      }
+    }
+  }
+  for (const auto &[name, pc] : off_trace)
+    off_trace_names.insert(name);
+  return results;
+}
+
 // Shared nondet collection logic (used by both TestComp and CTest)
 std::vector<collected_nondet_value> collect_nondet_values(
   const symex_target_equationt &target,
   smt_convt &smt_conv,
   bool harness_inputs_only)
 {
-  std::vector<collected_nondet_value> results;
-  std::unordered_set<std::string> seen_nondets;
+  std::unordered_set<std::string> off_trace_names;
+  return collect_trace_nondets(
+    target, smt_conv, harness_inputs_only, off_trace_names);
+}
 
-  for (auto const &SSA_step : target.SSA_steps)
+// Symex numbers its nondets in creation order, i.e. in call order.
+static unsigned long nondet_number(const std::string &name)
+{
+  const size_t digits = name.find_last_not_of("0123456789") + 1;
+  return digits < name.size() ? std::stoul(name.substr(digits)) : ULONG_MAX;
+}
+
+static bool has_padding(const type2tc &type)
+{
+  if (is_array_type(type))
+    return has_padding(to_array_type(type).subtype);
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const auto &names = struct_union_member_names(type);
+  const auto &members = struct_union_members(type);
+  return std::any_of(
+           names.begin(),
+           names.end(),
+           [](const irep_idt &n) { return is_padding_name(n.as_string()); }) ||
+         std::any_of(members.begin(), members.end(), has_padding);
+}
+
+/// Whether `expr` depends on what padding holds: it reads a padding member, or
+/// a union that holds one, or gives an object with padding to an operation that
+/// does more than select from it or copy it, e.g. a cast to an integer.
+static bool reads_padding(
+  const expr2tc &expr,
+  std::unordered_set<expr2tc, irep2_hash> &visited)
+{
+  if (!expr || !visited.insert(expr).second)
+    return false;
+  bool moves = false;
+  switch (expr->expr_id)
   {
-    if (SSA_step.ignore || !smt_conv.l_get(SSA_step.guard).is_true())
-      continue;
-
-    if (SSA_step.is_assignment())
-    {
-      auto nondet_expr = symex_slicet::get_nondet_symbol(SSA_step.rhs);
-      if (!nondet_expr || !is_symbol2t(nondet_expr))
-        continue;
-
-      const symbol2t &sym = to_symbol2t(nondet_expr);
-      if (!has_prefix(sym.thename.as_string(), "nondet$"))
-        continue;
-
-      // Nondet initialisation of an uninitialised local (inserted by
-      // mark_decl_as_non_det) is not a program input: the test harness only
-      // feeds values to __VERIFIER_nondet_*() calls, so emitting it would
-      // shift every following input.
-      if (
-        harness_inputs_only &&
-        SSA_step.source.pc->location.get_bool("#decl_nondet"))
-        continue;
-
-      // Skip system library nondets (stdin, stdout, stderr, etc.)
-      // These are from /usr/include/ or other system paths
-      std::string file_path = SSA_step.source.pc->location.file().as_string();
-      if (
-        has_prefix(file_path, "/usr/include/") ||
-        has_prefix(file_path, "/lib/") || has_prefix(file_path, "/opt/"))
-      {
-        continue;
-      }
-
-      // Likewise for nondets from ESBMC's own library and operational
-      // models, e.g. the uninitialised `errno` global in libc/library/stdlib.c.
-      if (file_operations::is_bundled_source(file_path))
-        continue;
-
-      // Deduplicate by symbol name
-      if (seen_nondets.count(sym.thename.as_string()))
-      {
-        continue;
-      }
-
-      seen_nondets.insert(sym.thename.as_string());
-
-      // Get concrete value, model-completing unconstrained aggregate
-      // components to zero so witnesses render with all fields present
-      // and consistent across the witness set. `nondet_expr` is the live
-      // root for re-querying any nested aggregate the backend left
-      // unexpanded (e.g. Z3 returns `{ .c=N, .i=member(sym).i }` for a
-      // struct whose nested `.i` field is itself a struct).
-      auto concrete_value = zero_fill_aggregate(
-        nondet_expr->type, smt_conv.get(nondet_expr), nondet_expr, smt_conv);
-
-      // Store the collected value
-      collected_nondet_value val;
-      val.symbol_name = sym.thename.as_string();
-      val.symbol_expr = nondet_expr;
-      val.value_expr = concrete_value;
-      val.type = concrete_value->type;
-
-      results.push_back(val);
-    }
+  case expr2t::address_of_id:
+    return false;
+  case expr2t::member_id:
+  {
+    const member2t &m = to_member2t(expr);
+    if (
+      is_padding_name(m.member.as_string()) ||
+      (is_union_type(m.source_value) && has_padding(m.source_value->type)))
+      return true;
   }
+    [[fallthrough]];
+  case expr2t::index_id:
+  case expr2t::if_id:
+  case expr2t::with_id:
+  case expr2t::constant_struct_id:
+  case expr2t::constant_array_id:
+  case expr2t::constant_array_of_id:
+    moves = true;
+    break;
+  default:
+    break;
+  }
+  bool found = false;
+  expr->foreach_operand([&](const expr2tc &e) {
+    found = found || (e && !moves && has_padding(e->type)) ||
+            reads_padding(e, visited);
+  });
+  return found;
+}
+
+static void mark_padding_read(
+  std::vector<collected_nondet_value> &inputs,
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  if (
+    std::none_of(
+      inputs.begin(), inputs.end(), [](const collected_nondet_value &v) {
+        return has_padding(v.type);
+      }))
+    return;
+  std::unordered_set<expr2tc, irep2_hash> visited;
+  const bool read = std::any_of(
+    target.SSA_steps.begin(), target.SSA_steps.end(), [&](const auto &step) {
+      return !step.ignore && smt_conv.l_get(step.guard).is_true() &&
+             reads_padding(
+               step.is_assignment() ? step.rhs : step.cond, visited);
+    });
+  for (collected_nondet_value &v : inputs)
+    v.padding_read = read;
+}
+
+/// How a witness prints a pointer of type `type`, `offset` bytes into the
+/// object that `model`, the solver's value for it, points to. That value can
+/// name a whole member or element where the pointer is somewhere inside it.
+static expr2tc
+printed_pointer(const expr2tc &model, const BigInt &offset, const type2tc &type)
+{
+  expr2tc base = model;
+  BigInt printed = 0;
+  if (is_address_of2t(model))
+  {
+    expr2tc object = to_address_of2t(model).ptr_obj;
+    expr2tc inside = compute_pointer_offset(object);
+    simplify(inside);
+    if (is_constant_int2t(inside))
+      printed = to_constant_int2t(inside).value;
+    if (printed != offset)
+      while (is_index2t(object) || is_member2t(object))
+        object = is_index2t(object) ? to_index2t(object).source_value
+                                    : to_member2t(object).source_value;
+    base = address_of2tc(object->type, object);
+  }
+  if (printed == offset)
+    // pointer_logict types an address as a pointer to the pointer's own type.
+    return is_address_of2t(model)
+             ? address_of2tc(
+                 to_pointer_type(type).subtype, to_address_of2t(model).ptr_obj)
+             : model;
+  const type2tc bytes = pointer_type2tc(char_type2());
+  const expr2tc moved = add2tc(
+    bytes, typecast2tc(bytes, base), constant_int2tc(get_int64_type(), offset));
+  return type == bytes ? moved : typecast2tc(type, moved);
+}
+
+/// `value` with each pointer in it as the model has it; model_value leaves them
+/// NULL. Adds to `same` the conditions under which `root` holds these pointers:
+/// several addresses print alike, so they cannot be told from the value.
+static expr2tc read_pointers(
+  const expr2tc &root,
+  const expr2tc &value,
+  smt_convt &smt_conv,
+  std::vector<expr2tc> &same)
+{
+  if (is_pointer_type(root))
+  {
+    const type2tc part_type = get_int_type(ptraddr_type2()->get_width());
+    std::vector<expr2tc> parts = {
+      pointer_object2tc(part_type, root), pointer_offset2tc(part_type, root)};
+    if (config.ansi_c.cheri)
+      parts.push_back(pointer_capability2tc(part_type, root));
+    std::vector<expr2tc> held;
+    for (const expr2tc &part : parts)
+    {
+      held.push_back(smt_conv.get_by_ast(part));
+      if (!held.back() || !is_constant_int2t(held.back()))
+      {
+        // The model leaves it free.
+        same.push_back(equality2tc(root, value));
+        return value;
+      }
+    }
+    for (size_t i = 0; i < parts.size(); ++i)
+      same.push_back(equality2tc(parts[i], held[i]));
+    const expr2tc model =
+      is_index2t(root) ? smt_conv.get(root) : smt_conv.get_by_ast(root);
+    return printed_pointer(model, to_constant_int2t(held[1]).value, root->type);
+  }
+
+  if (is_constant_struct2t(value))
+  {
+    const struct_type2t &type = to_struct_type(value->type);
+    std::vector<expr2tc> members = to_constant_struct2t(value).datatype_members;
+    for (size_t i = 0; i < members.size(); ++i)
+      members[i] = read_pointers(
+        member2tc(type.members[i], root, type.member_names[i]),
+        members[i],
+        smt_conv,
+        same);
+    return constant_struct2tc(value->type, members);
+  }
+
+  if (
+    is_constant_array2t(value) &&
+    !is_number_type(to_array_type(value->type).subtype))
+  {
+    const type2tc &subtype = to_array_type(value->type).subtype;
+    std::vector<expr2tc> elems = to_constant_array2t(value).datatype_members;
+    for (size_t i = 0; i < elems.size(); ++i)
+      elems[i] = read_pointers(
+        index2tc(subtype, root, gen_ulong(i)), elems[i], smt_conv, same);
+    return constant_array2tc(value->type, elems);
+  }
+
+  if (is_with2t(value))
+  {
+    const with2t &with = to_with2t(value);
+    return with2tc(
+      value->type,
+      read_pointers(root, with.source_value, smt_conv, same),
+      with.update_field,
+      read_pointers(
+        index2tc(to_array_type(value->type).subtype, root, with.update_field),
+        with.update_value,
+        smt_conv,
+        same));
+  }
+
+  return value;
+}
+
+std::vector<collected_nondet_value> collect_enumeration_inputs(
+  const symex_target_equationt &target,
+  smt_convt &smt_conv)
+{
+  // A nondet the first pass skipped as a library input stays eligible: the
+  // program can pass its own input to an operational model, e.g. isdigit(c).
+  std::unordered_set<std::string> seen;
+  std::vector<collected_nondet_value> results =
+    collect_trace_nondets(target, smt_conv, false, seen);
+  for (const collected_nondet_value &v : results)
+    seen.insert(v.symbol_name);
+
+  // Symex can propagate a nondet call's result into the claim and slice away
+  // its only assignment, e.g. a store into an array that is never read whole
+  // (#10920); find such inputs where the formula uses them.
+  // A branch condition reaches the claim only through its guard symbol.
+  std::unordered_set<expr2tc, irep2_hash> symbols;
+  for (const auto &step : target.SSA_steps)
+  {
+    if (
+      step.ignore ||
+      is_library_source(step.source.pc->location.file().as_string()) ||
+      !smt_conv.l_get(step.guard).is_true())
+      continue;
+    if (step.is_assume() || step.is_assert())
+      get_symbols(step.cond, symbols);
+    else if (
+      step.is_assignment() &&
+      to_symbol2t(step.lhs).thename == "goto_symex::guard")
+      get_symbols(step.rhs, symbols);
+  }
+  for (const expr2tc &sym : symbols)
+  {
+    const std::string &name = to_symbol2t(sym).thename.as_string();
+    if (has_prefix(name, "nondet$") && seen.insert(name).second)
+      results.push_back(model_value(name, sym, target, smt_conv));
+  }
+  std::stable_sort(
+    results.begin(),
+    results.end(),
+    [](const collected_nondet_value &a, const collected_nondet_value &b) {
+      return nondet_number(a.symbol_name) < nondet_number(b.symbol_name);
+    });
+  for (const expr2tc &part : uninitialised_heap_reads(target, smt_conv))
+    results.push_back(model_value(from_expr(part), part, target, smt_conv));
+  mark_padding_read(results, target, smt_conv);
+  for (collected_nondet_value &v : results)
+    v.value_expr =
+      read_pointers(v.symbol_expr, v.value_expr, smt_conv, v.same_pointers);
   return results;
+}
+
+/// Whether `sym` holds `value`, leaving pointers out (read_pointers), and
+/// padding unless the run depends on it.
+static expr2tc
+same_value(const expr2tc &sym, const expr2tc &value, bool padding_read)
+{
+  if (is_floatbv_type(sym->type))
+  {
+    const constant_floatbv2t *fbv = try_to_constant_floatbv2t(value);
+    if (fbv && fbv->value.is_NaN())
+      return isnan2tc(sym);
+    type2tc bv_type = get_uint_type(sym->type->get_width());
+    return equality2tc(bitcast2tc(bv_type, sym), bitcast2tc(bv_type, value));
+  }
+
+  if (is_pointer_type(sym->type))
+    return gen_true_expr();
+
+  // read_sparse_array: two inputs that agree on the elements read are the same.
+  if (is_read_sparsely(sym->type))
+  {
+    const type2tc &subtype = to_array_type(sym->type).subtype;
+    expr2tc conj = gen_true_expr();
+    for (expr2tc v = value; is_with2t(v); v = to_with2t(v).source_value)
+      conj = and2tc(
+        conj,
+        same_value(
+          index2tc(subtype, sym, to_with2t(v).update_field),
+          to_with2t(v).update_value,
+          padding_read));
+    return conj;
+  }
+
+  // An SMT array has more indices than the C array, so a whole-array
+  // disequality can be met outside its bounds (#10920).
+  if (is_array_type(sym->type) && is_constant_array2t(value))
+  {
+    const type2tc &subtype = to_array_type(sym->type).subtype;
+    const std::vector<expr2tc> &elems =
+      to_constant_array2t(value).datatype_members;
+    expr2tc conj = gen_true_expr();
+    for (size_t i = 0; i < elems.size(); ++i)
+      conj = and2tc(
+        conj,
+        same_value(
+          index2tc(subtype, sym, gen_ulong(i)), elems[i], padding_read));
+    return conj;
+  }
+
+  if (is_struct_type(sym->type) && is_constant_struct2t(value))
+  {
+    const struct_type2t &st = to_struct_type(sym->type);
+    const std::vector<expr2tc> &members =
+      to_constant_struct2t(value).datatype_members;
+    expr2tc conj = gen_true_expr();
+    for (size_t i = 0; i < members.size(); ++i)
+      if (padding_read || !is_padding_name(st.member_names[i].as_string()))
+        conj = and2tc(
+          conj,
+          same_value(
+            member2tc(st.members[i], sym, st.member_names[i]),
+            members[i],
+            padding_read));
+    return conj;
+  }
+
+  return equality2tc(sym, value);
 }
 
 expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
@@ -1572,25 +2474,9 @@ expr2tc make_blocking_expr(const std::vector<collected_nondet_value> &nondets)
   expr2tc conj;
   for (const auto &n : nondets)
   {
-    expr2tc eq;
-    const constant_floatbv2t *value_fbv =
-      try_to_constant_floatbv2t(n.value_expr);
-    if (
-      is_floatbv_type(n.symbol_expr->type) && value_fbv &&
-      value_fbv->value.is_NaN())
-    {
-      eq = isnan2tc(n.symbol_expr);
-    }
-    else if (is_floatbv_type(n.symbol_expr->type))
-    {
-      type2tc bv_type = get_uint_type(n.symbol_expr->type->get_width());
-      eq = equality2tc(
-        bitcast2tc(bv_type, n.symbol_expr), bitcast2tc(bv_type, n.value_expr));
-    }
-    else
-    {
-      eq = equality2tc(n.symbol_expr, n.value_expr);
-    }
+    expr2tc eq = same_value(n.symbol_expr, n.value_expr, n.padding_read);
+    for (const expr2tc &pointer : n.same_pointers)
+      eq = and2tc(eq, pointer);
     conj = conj ? expr2tc(and2tc(conj, eq)) : eq;
   }
   return not2tc(conj);
@@ -1626,9 +2512,24 @@ void generate_testcase(
       test_case << fmt::format(
         "<input>{}</input>\n", to_constant_int2t(value_expr).value);
     else if (is_constant_floatbv2t(value_expr))
-      test_case << fmt::format(
-        "<input>{}</input>\n",
-        to_constant_floatbv2t(value_expr).value.to_ansi_c_string());
+    {
+      // Print enough digits to read back as the same value: fmt's shortest
+      // form for float and double, max_digits10 for other widths.
+      const ieee_floatt &fv = to_constant_floatbv2t(value_expr).value;
+      const bool finite = !fv.is_NaN() && !fv.is_infinity();
+      std::string text;
+      if (finite && fv.spec == ieee_float_spect::single_precision())
+        text = fmt::format("{}", fv.to_float());
+      else if (finite && fv.spec == ieee_float_spect::double_precision())
+        text = fmt::format("{}", fv.to_double());
+      else
+      {
+        format_spect spec;
+        spec.precision = ceil((fv.spec.f + 1) * log10(2.0));
+        text = fv.format(spec);
+      }
+      test_case << fmt::format("<input>{}</input>\n", text);
+    }
     else if (is_constant_bool2t(value_expr))
       test_case << fmt::format(
         "<input>{}</input>\n",

@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a thread result that may point to other than a global or a heap object yet, at file .*pthread_lib\.c line [0-9]+ column [0-9]+ function pthread_trampoline$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

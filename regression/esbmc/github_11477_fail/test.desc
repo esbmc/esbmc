@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^ *FAILED +\[main\.null-pointer-dereference\.1\] +line +13 +dereference failure: NULL pointer$
+^\*\* 1 of [0-9]+ properties failed
+^VERIFICATION FAILED$

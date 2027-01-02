@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: b.len\(\) == 5 && b\[4\] == 0x1e
+^VERIFICATION FAILED$

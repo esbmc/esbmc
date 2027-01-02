@@ -1,17 +1,21 @@
 """Raise UnboundLocalError where a function reads a local it may not have bound.
 
 A function-local read is checked against a definite-assignment analysis. A
-name some read may reach unbound gets a flag, set at each of its bindings and
-tested before that read. A name is left alone when the analysis cannot see all
-of its bindings (walrus, except-as, del, import, nested def, match capture,
-global/nonlocal) or when a nested scope references it.
+name some read may reach unbound gets a flag, set at each of its bindings,
+cleared by `del` and tested before that read. A name is left alone when the
+analysis cannot see all of its bindings (walrus, except-as, import, nested def,
+match capture, global/nonlocal) or when a nested scope references it.
 
-Module-level code gets the same check, raising NameError, for a name bound only
-by module-level defs, such as a call placed above the def of its function.
+Module-level code gets the same check, raising NameError, for a global bound
+only by module-level defs and assignments, such as a call placed above the def
+of its function or a read of a name bound in an `if` that was not taken.
 """
 
 import ast
 import builtins
+
+from preprocessor.binding_sites import names_in
+from preprocessor.module_call_reach import CallReach
 # pylint: disable=too-many-return-statements,too-few-public-methods
 
 _NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef, ast.ListComp,
@@ -52,9 +56,22 @@ def _binding_targets(stmt):
     return []
 
 
+def _tracked_targets(stmt):
+    """Return the targets a statement binds, or unbinds by `del`, that the
+    analysis tracks."""
+    return _binding_targets(stmt) + (stmt.targets if isinstance(stmt, ast.Delete) else [])
+
+
+def _deleted_ids(stmt):
+    """Return the names a `del` statement unbinds."""
+    if not isinstance(stmt, ast.Delete):
+        return set()
+    return {name.id for target in stmt.targets for name in _target_names(target)}
+
+
 def _bound_ids(stmt):
     """Return the names a statement binds (an AnnAssign without value binds none)."""
-    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         return {stmt.name}
     if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
         return set()
@@ -73,7 +90,7 @@ def _untracked_names(node):
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return {(a.asname or a.name).split(".")[0] for a in node.names}
     if isinstance(node, _NESTED_SCOPES):
-        names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        names = names_in(node)
         names.add(getattr(node, "name", None))
         return names
     return set()
@@ -85,12 +102,12 @@ def _candidates(func):
         return set()
     tracked, stores, excluded = set(), set(), set()
     for node in _own_scope_nodes(func):
-        for target in _binding_targets(node):
+        for target in _tracked_targets(node):
             tracked.update(id(name) for name in _target_names(target))
         excluded |= _untracked_names(node)
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             stores.add(node.id)
-            if id(node) not in tracked or isinstance(node.ctx, ast.Del):
+            if id(node) not in tracked:
                 excluded.add(node.id)
     args = func.args
     params = {a.arg for a in args.posonlyargs + args.args + args.kwonlyargs}
@@ -103,7 +120,7 @@ def _unconditional_reads(expr, out):
     if expr is None or isinstance(expr, _NESTED_SCOPES):
         return
     if isinstance(expr, ast.Name):
-        if isinstance(expr.ctx, ast.Load):
+        if isinstance(expr.ctx, (ast.Load, ast.Del)):
             out.add(expr.id)
         return
     if isinstance(expr, ast.BoolOp):
@@ -132,7 +149,16 @@ def _head_exprs(stmt):
         return [item.context_expr for item in stmt.items]
     if isinstance(stmt, ast.Raise):
         return [stmt.exc, stmt.cause]
+    if isinstance(stmt, ast.Delete):
+        return stmt.targets
     return []
+
+
+def _evaluated_parts(stmt):
+    """The parts of `stmt` that run on reaching it, before any nested block."""
+    if isinstance(stmt, (ast.If, ast.While, ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+        return [e for e in _head_exprs(stmt) if e]
+    return [] if isinstance(stmt, ast.Try) else [stmt]
 
 
 def _meet(states):
@@ -142,11 +168,12 @@ def _meet(states):
 
 
 class _Analysis:
-    """Definite assignment over one function body; bindings never unbind."""
+    """Definite assignment over one function body; only `del` unbinds."""
 
     def __init__(self, candidates):
         self.candidates = candidates
         self.unsafe_reads = {}
+        self.unbound_at = []
 
     def flow(self, stmts, bound):
         """Return the names bound after `stmts`, or None if the end is unreachable."""
@@ -161,6 +188,8 @@ class _Analysis:
             unsafe = (reads & self.candidates) - bound
             if unsafe:
                 self.unsafe_reads[id(stmt)] = unsafe
+            if self.candidates - bound:
+                self.unbound_at.append((stmt, self.candidates - bound))
             bound = self._effect(stmt, bound)
         return bound
 
@@ -185,7 +214,7 @@ class _Analysis:
             if try_end is None or final_end is None:
                 return None
             return try_end | final_end
-        return bound | _bound_ids(stmt)
+        return (bound | _bound_ids(stmt)) - _deleted_ids(stmt)
 
 
 def _flag_assign(name, value):
@@ -241,6 +270,8 @@ class _Rewriter:
             self._rewrite_children(stmt)
             bound = sorted(_bound_ids(stmt) & self.flagged)
             sets = _located([_flag_assign(name, True) for name in bound], stmt)
+            deleted = sorted(_deleted_ids(stmt) & self.flagged)
+            sets += _located([_flag_assign(name, False) for name in deleted], stmt)
             if isinstance(stmt, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
                 stmt.body[:0] = sets
             else:
@@ -275,24 +306,69 @@ def _guard_function(func):
     func.body = body
 
 
+def _deleted_classes(module):
+    """Return the module-level classes defined once, before any `del` of their
+    name, which a read after that `del` finds unbound (#12869)."""
+    classes, deleted = [], set()
+    for node in _own_scope_nodes(module):
+        if isinstance(node, ast.ClassDef):
+            classes.append(node.name)
+        deleted.update((name, name in classes) for name in _deleted_ids(node))
+    once = {name for name, defined in deleted if defined and classes.count(name) == 1}
+    return once - {name for name, defined in deleted if not defined}
+
+
 def _module_candidates(module):
-    """Return the globals bound only by module-level defs the analysis sees."""
+    """Return the globals bound only by module-level defs and assignments the
+    analysis sees."""
     if any(isinstance(node, ast.Match) for node in ast.walk(module)):
         return set()
-    defs, excluded = set(), set()
+    bound, tracked, excluded = set(), set(), set()
     for node in _own_scope_nodes(module):
+        for target in _tracked_targets(node):
+            tracked.update(id(name) for name in _target_names(target))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            defs.add(node.name)
+            bound.add(node.name)
         elif isinstance(node, ast.ClassDef):
             excluded.add(node.name)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
-            excluded.add(node.id)
+            bound.add(node.id)
+            if id(node) not in tracked:
+                excluded.add(node.id)
         elif not isinstance(node, _NESTED_SCOPES):
             excluded |= _untracked_names(node)
     hidden = _names_bound_elsewhere(module)
     if hidden is None:
         return set()
-    return {name for name in defs - excluded - hidden if not hasattr(builtins, name)}
+    classes = _deleted_classes(module)
+    bound |= classes
+    excluded -= classes
+    return {name for name in bound - excluded - hidden if not hasattr(builtins, name)}
+
+
+def _unguarded_parts(node):
+    """Return the parts of `node` that `_unconditional_reads` does not look into."""
+    if isinstance(node, ast.BoolOp):
+        return node.values[1:]
+    if isinstance(node, ast.IfExp):
+        return [node.body, node.orelse]
+    if isinstance(node, ast.ExceptHandler):
+        return [node.type]
+    if isinstance(node, ast.Assert):
+        return [node.msg]
+    return []
+
+
+def _unguarded_reads(module):
+    """Return the names a nested scope of `module` mentions, or its own code
+    may read where no guard is placed."""
+    names = set()
+    for node in _own_scope_nodes(module):
+        if isinstance(node, _NESTED_SCOPES):
+            names |= _untracked_names(node)
+        for part in filter(None, _unguarded_parts(node)):
+            names.update(n.id for n in ast.walk(part) if isinstance(n, ast.Name))
+    return names
 
 
 def _names_bound_elsewhere(module):
@@ -309,22 +385,66 @@ def _names_bound_elsewhere(module):
 
 
 def _guard_module(module):
+    """Return the globals each of whose reads raises NameError when unbound."""
     candidates = _module_candidates(module)
     if not candidates:
-        return
+        return set()
+    checked = candidates - _unguarded_reads(module)
     analysis = _Analysis(candidates)
     analysis.flow(module.body, set())
     flagged = set().union(*analysis.unsafe_reads.values())
+    flagged |= _guard_called_functions(module, analysis.unbound_at)
     if not flagged:
-        return
+        return checked
     body = _Rewriter(flagged, analysis.unsafe_reads, _global_error).rewrite(module.body)
     module.body = _located([_flag_assign(name, False) for name in sorted(flagged)], body[0]) + body
+    return checked
+
+
+def _globals_read(func, names):
+    """The `names` that `func` reads as globals."""
+    local = set()
+    for node in _own_scope_nodes(func):
+        local |= _untracked_names(node)
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            local.add(node.id)
+    args = func.args
+    local.update(a.arg for a in args.posonlyargs + args.args + args.kwonlyargs)
+    local.update(a.arg for a in (args.vararg, args.kwarg) if a)
+    return names - local
+
+
+def _guard_called_functions(module, unbound_at):
+    """Raise NameError where a function reads a global that a module-level
+    statement may call it before binding (#11588); return the globals guarded.
+    A function cannot bind them, so all its reads see one state."""
+    if not unbound_at:
+        return set()
+    reach = CallReach(module)
+    unbound_in = {}
+    for stmt, unbound in unbound_at:
+        for func in reach.reached(_evaluated_parts(stmt), stmt):
+            unbound_in.setdefault(func, set()).update(unbound)
+    guarded_all = set()
+    for func in reach.functions:
+        names = _globals_read(func, unbound_in.get(id(func), set()))
+        if not names:
+            continue
+        analysis = _Analysis(names)
+        analysis.flow(func.body, set())
+        guarded = set().union(*analysis.unsafe_reads.values())
+        if guarded:
+            func.body = _Rewriter(guarded, analysis.unsafe_reads, _global_error).rewrite(func.body)
+            guarded_all |= guarded
+    return guarded_all
 
 
 def guard_unbound_locals(module):
     """Make every function in `module` raise UnboundLocalError on an unbound read,
-    and its module-level code raise NameError on a read of a def not yet run."""
-    _guard_module(module)
+    and its module-level code raise NameError on a read of a global not yet bound.
+    Return the globals that only module-level code reads, so are all checked."""
+    checked = _guard_module(module)
     for node in ast.walk(module):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             _guard_function(node)
+    return checked

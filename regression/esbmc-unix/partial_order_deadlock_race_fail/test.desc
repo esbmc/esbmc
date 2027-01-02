@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --deadlock-check --data-races-check --multi-property
+^VERIFICATION FAILED$
+^ *FAILED +\[.*\] +line +[0-9]+ +W/W data race on c:@x$

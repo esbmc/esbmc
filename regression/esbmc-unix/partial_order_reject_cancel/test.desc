@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order
+^ERROR: --partial-order does not support a pthread_cancel on a thread id that is not a constant yet, at file .*main\.c line 15 column 3 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

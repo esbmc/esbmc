@@ -1,0 +1,3 @@
+regression/python/returned_dict_number_key
+regression/python/returned_dict_number_key_fail
+regression/python/nondet_dict_number_key_fail

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+attempt to multiply with overflow
+^VERIFICATION FAILED$

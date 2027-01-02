@@ -422,7 +422,7 @@ private:
     std::string to_html(size_t last) const;
   };
 
-  static inline const std::string
+  static const std::string
   tag_body_str(const std::string_view tag, const std::string_view body)
   {
     return fmt::format("<{0}>{1}</{0}>", tag, body);
@@ -626,7 +626,7 @@ void html_report::print_file_table(
       if (is_nil_expr(step.value))
         oss << " (assignment removed)";
       else
-        oss << " = " << from_expr(ns, "", step.value);
+        oss << " = " << trace_value_string(ns, step.value);
     }
     else if (step.pc->is_function_call())
     {
@@ -637,8 +637,8 @@ void html_report::print_file_table(
 
     auto &list = steps.insert({line, std::list<code_steps>()}).first->second;
 
-    list.push_back(
-      code_steps(++counter, oss.str(), step.is_assume() || step.is_assert()));
+    list.emplace_back(
+      ++counter, oss.str(), step.is_assume() || step.is_assert());
 
     // Is this step the violation?
     if (step.is_assert() && !step.guard)
@@ -768,7 +768,7 @@ std::string html_report::code_steps::to_html(size_t last) const
     return fmt::format(
       end_format,
       step,
-      margin * step + 1,
+      (margin * step) + 1,
       previous_step_str,
       msg,
       next_step_str);
@@ -777,7 +777,7 @@ std::string html_report::code_steps::to_html(size_t last) const
     return fmt::format(
       jump_format,
       step,
-      margin * step + 1,
+      (margin * step) + 1,
       previous_step_str,
       msg,
       next_step_str);
@@ -785,7 +785,7 @@ std::string html_report::code_steps::to_html(size_t last) const
   return fmt::format(
     step_format,
     step,
-    margin * step + 1,
+    (margin * step) + 1,
     previous_step_str,
     msg,
     next_step_str);

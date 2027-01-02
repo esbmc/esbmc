@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: std::str::pattern::simd_contains\("a", "bc"\)\.is_none\(\)$
+^VERIFICATION FAILED$

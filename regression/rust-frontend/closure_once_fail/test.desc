@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 7 function rust::main::\{closure#0\}$
+^\s+attempt to add with overflow$
+^VERIFICATION FAILED$

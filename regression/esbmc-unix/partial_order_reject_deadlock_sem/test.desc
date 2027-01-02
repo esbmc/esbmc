@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --deadlock-check
+^ERROR: --partial-order does not support checking deadlocks with a call to sem_init yet, at file .*main\.c line 15 column 3 function main$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

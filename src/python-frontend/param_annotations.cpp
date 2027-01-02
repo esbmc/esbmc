@@ -1,4 +1,5 @@
 #include <python-frontend/param_annotations.h>
+#include <python-frontend/dynamic_type/literal_divergence.h>
 #include <python-frontend/json_utils.h>
 
 #include <algorithm>
@@ -98,6 +99,14 @@ bool is_none_constant(const nlohmann::json &node)
          node["value"].is_null();
 }
 
+/// `int`, `float` or `str` for an annotation naming one of them, else "".
+std::string annotated_type_name(const nlohmann::json &annotation)
+{
+  const std::string type =
+    is_node(annotation, "Name") ? annotation["id"].get<std::string>() : "";
+  return type == "int" || type == "float" || type == "str" ? type : "";
+}
+
 /// The type a tuple element names: a constant's type, or the `int`, `float`
 /// or `str` annotation of a parameter or variable that @p scope (the innermost
 /// enclosing def or the module, or null) binds exactly once. "" otherwise.
@@ -119,16 +128,78 @@ element_type_name(const nlohmann::json &elt, const nlohmann::json *scope)
     (!decl.contains("arg") &&
      std::find(body.begin(), body.end(), decl) == body.end()))
     return "";
-  const nlohmann::json &annotation = decl.value("annotation", nlohmann::json());
-  const std::string type =
-    is_node(annotation, "Name") ? annotation["id"].get<std::string>() : "";
-  return type == "int" || type == "float" || type == "str" ? type : "";
+  return annotated_type_name(decl.value("annotation", nlohmann::json()));
 }
 
-/// A `tuple[T0, ...]` annotation for a tuple literal of constants or typed
-/// parameters of @p scope, so that the parameter is typed by the very code
-/// path a hand-written annotation takes. Null for a tuple this pass cannot
-/// type (empty, or an element element_type_name cannot type).
+nlohmann::json without_locations(nlohmann::json annotation);
+
+/// The value @p scope binds @p id to, when it binds it once and by a plain
+/// assignment. Null otherwise.
+nlohmann::json single_value(const std::string &id, const nlohmann::json &scope)
+{
+  if (json_utils::count_name_bindings(scope, id) != 1)
+    return nlohmann::json();
+  const nlohmann::json decl = json_utils::find_var_in_function(id, scope);
+  return decl.is_object() && !decl.contains("arg")
+           ? decl.value("value", nlohmann::json())
+           : nlohmann::json();
+}
+
+/// The `list[T]` annotation of @p node, a list parameter of @p scope or a
+/// slice of one, followed through names @p scope binds once. Null otherwise.
+nlohmann::json list_annotation_in(
+  const nlohmann::json &node,
+  const nlohmann::json &scope,
+  unsigned depth = 0)
+{
+  if (depth > 8)
+    return nlohmann::json();
+  if (is_node(node, "Subscript") && is_node(node["slice"], "Slice"))
+    return list_annotation_in(node["value"], scope, depth + 1);
+  if (!is_node(node, "Name"))
+    return nlohmann::json();
+
+  const std::string &id = node["id"].get<std::string>();
+  const nlohmann::json decl = json_utils::find_var_in_function(id, scope);
+  if (decl.is_object() && decl.contains("arg"))
+  {
+    const nlohmann::json annotation =
+      decl.value("annotation", nlohmann::json());
+    return json_utils::count_name_bindings(scope, id) == 1 &&
+               !list_elem_annotation(annotation).is_null()
+             ? annotation
+             : nlohmann::json();
+  }
+  return list_annotation_in(single_value(id, scope), scope, depth + 1);
+}
+
+/// The annotation of a tuple element: a constant's type, a typed parameter or
+/// variable as element_type_name reads it, or an element of a `list[T]`
+/// parameter, read directly (`l[0]`) or through a name bound once to one, as
+/// a lowered `for y in l[1:]` binds `y`. Null when this pass cannot type it.
+nlohmann::json element_annotation(
+  const nlohmann::json &elt,
+  const nlohmann::json *scope,
+  unsigned depth = 0)
+{
+  const std::string type_name = element_type_name(elt, scope);
+  if (!type_name.empty())
+    return nlohmann::json{{"_type", "Name"}, {"id", type_name}};
+  if (scope == nullptr || depth > 8)
+    return nlohmann::json();
+  if (is_node(elt, "Subscript") && !is_node(elt["slice"], "Slice"))
+    return without_locations(
+      list_elem_annotation(list_annotation_in(elt["value"], *scope)));
+  if (is_node(elt, "Name"))
+    return element_annotation(
+      single_value(elt["id"].get<std::string>(), *scope), scope, depth + 1);
+  return nlohmann::json();
+}
+
+/// A `tuple[T0, ...]` annotation for a tuple literal of elements
+/// element_annotation types, so that the parameter is typed by the very code
+/// path a hand-written annotation takes; `tuple[()]` for an empty tuple. Null
+/// for a tuple holding an element element_annotation cannot type.
 nlohmann::json tuple_annotation_of(
   const nlohmann::json &tuple_literal,
   const nlohmann::json *scope = nullptr)
@@ -136,14 +207,11 @@ nlohmann::json tuple_annotation_of(
   nlohmann::json elts = nlohmann::json::array();
   for (const auto &elt : tuple_literal["elts"])
   {
-    const std::string type_name = element_type_name(elt, scope);
-    if (type_name.empty())
+    nlohmann::json annotation = element_annotation(elt, scope);
+    if (annotation.is_null())
       return nlohmann::json();
-    elts.push_back({{"_type", "Name"}, {"id", type_name}});
+    elts.push_back(std::move(annotation));
   }
-
-  if (elts.empty())
-    return nlohmann::json();
 
   // A 1-tuple annotation carries the lone element node directly as its slice.
   nlohmann::json slice = elts.size() == 1
@@ -172,6 +240,20 @@ nlohmann::json tuple_annotation_of_list(const nlohmann::json &list_literal)
   return annotation;
 }
 
+/// @p annotation without source locations, so that call sites annotated on
+/// different lines compare equal.
+nlohmann::json without_locations(nlohmann::json annotation)
+{
+  if (annotation.is_object())
+    for (const char *field :
+         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      annotation.erase(field);
+  if (annotation.is_structured())
+    for (auto &child : annotation)
+      child = without_locations(std::move(child));
+  return annotation;
+}
+
 /// `list[<elem>]`, keeping the location fields the annotator reads off @p
 /// origin.
 nlohmann::json
@@ -182,10 +264,7 @@ list_annotation_of(const nlohmann::json &elem, const nlohmann::json &origin)
     {"value", {{"_type", "Name"}, {"id", "list"}}},
     {"slice", elem}};
 
-  for (const char *field :
-       {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-    if (origin.contains(field))
-      annotation[field] = origin[field];
+  json_utils::copy_location(origin, annotation);
 
   return annotation;
 }
@@ -259,6 +338,7 @@ protected:
   {
     for (const auto &module : modules_)
       collect_shadowing_names(module.read->at("body"), true);
+    index_imports();
   }
 
   const std::vector<python_param_annotations::module_ast> &modules_;
@@ -292,11 +372,35 @@ protected:
   /// module.
   bool resolves_classes_ = false;
 
+  /// Whether a name bound to a def, as `f` by `f = k`, resolves to the def.
+  bool resolves_def_aliases_ = false;
+
   bool defines(size_t module, const std::string &func) const
   {
     const nlohmann::json &body = modules_[module].read->at("body");
-    return find_function(body, func) != nullptr ||
+    return find_function(body, def_named(module, func)) != nullptr ||
            (resolves_classes_ && class_defined(body, func));
+  }
+
+  /// The def a call to @p name in @p module reaches: `k` when the module binds
+  /// @p name once, by `name = k`, and the def `k` once, else @p name. The
+  /// preprocessor reads such an alias as `k` in its own module only, so a call
+  /// from another module would miss `k` (#13182).
+  std::string def_named(size_t module, const std::string &name) const
+  {
+    if (!resolves_def_aliases_)
+      return name;
+    const nlohmann::json &ast = *modules_[module].read;
+    const nlohmann::json *value = json_utils::top_level_value(ast, name);
+    if (
+      !value || !is_node(*value, "Name") ||
+      json_utils::count_name_bindings(ast, name) != 1)
+      return name;
+    const std::string def = (*value)["id"];
+    return find_function(ast["body"], def) && !shadowing_names_.contains(def) &&
+               json_utils::count_name_bindings(ast, def) == 1
+             ? def
+             : name;
   }
 
   static bool class_defined(const nlohmann::json &body, const std::string &name)
@@ -307,12 +411,125 @@ protected:
     return false;
   }
 
+  /// The module @p id names in @p caller: `lib` after `import lib as id`, or
+  /// none when the caller also binds `id` otherwise.
+  std::optional<std::string>
+  module_named_by(const std::string &id, size_t caller) const
+  {
+    const nlohmann::json &ast = *modules_[caller].read;
+    for (const auto &stmt : ast["body"])
+      if (is_node(stmt, "Import"))
+        for (const auto &alias : stmt["names"])
+          if (alias["asname"] == id)
+          {
+            if (json_utils::count_name_bindings(ast, id) != 1)
+              return std::nullopt;
+            return alias["name"].get<std::string>();
+          }
+    return id;
+  }
+
+  struct imported_name
+  {
+    std::string module;
+    std::string name;
+
+    bool operator==(const imported_name &) const = default;
+  };
+  using import_map = std::map<std::string, std::vector<imported_name>>;
+
+  /// What `from m import f as g` in any scope binds each name to, per module.
+  std::vector<import_map> imports_;
+
+  static void collect_imports(const nlohmann::json &node, import_map &imports)
+  {
+    if (is_node(node, "ImportFrom"))
+    {
+      const nlohmann::json &module = node["module"];
+      for (const auto &alias : node["names"])
+        imports[alias[alias["asname"].is_null() ? "name" : "asname"]].push_back(
+          {module.is_null() ? "" : module.get<std::string>(), alias["name"]});
+    }
+    for (const auto &child : node)
+      if (child.is_structured())
+        collect_imports(child, imports);
+  }
+
+  void index_imports()
+  {
+    imports_.assign(modules_.size(), {});
+    for (size_t i = 0; i < modules_.size(); ++i)
+      collect_imports(modules_[i].read->at("body"), imports_[i]);
+  }
+
+  /// What @p id is in @p caller after `from module import name as id`, or none
+  /// when the caller does not import it so or also binds @p id otherwise.
+  std::optional<imported_name>
+  import_of(const std::string &id, size_t caller) const
+  {
+    const auto it = imports_[caller].find(id);
+    if (it == imports_[caller].end())
+      return std::nullopt;
+    const std::vector<imported_name> &found = it->second;
+    if (
+      std::count(found.begin(), found.end(), found[0]) !=
+      static_cast<ptrdiff_t>(
+        json_utils::count_name_bindings(*modules_[caller].read, id)))
+      return std::nullopt;
+    return found[0];
+  }
+
+  /// The module imported as @p name, when it defines @p func itself. The entry
+  /// module's name is empty, as is that of `from . import f`.
+  std::optional<size_t>
+  module_defining(const std::string &name, const std::string &func) const
+  {
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (!name.empty() && modules_[i].name == name && defines(i, func))
+        return i;
+    return std::nullopt;
+  }
+
+  static bool imports_name(const nlohmann::json &ast, const std::string &name)
+  {
+    for (const auto &stmt : ast["body"])
+      if (is_node(stmt, "ImportFrom"))
+        for (const auto &alias : stmt["names"])
+          if (alias["name"] == name && alias["asname"].is_null())
+            return true;
+    return false;
+  }
+
+  /// Whether the module imported as @p name binds @p func itself, if only on
+  /// some path, rather than passing on one it imports.
+  bool binds_itself(const std::string &name, const std::string &func) const
+  {
+    for (size_t i = 0; i < modules_.size(); ++i)
+      if (
+        modules_[i].name == name &&
+        (find_function(modules_[i].read->at("body"), func) ||
+         (json_utils::count_name_bindings(*modules_[i].read, func) &&
+          !imports_name(*modules_[i].read, func))))
+        return true;
+    return false;
+  }
+
+  /// The name of the function a call to @p func in @p caller reaches, seen
+  /// through an import alias (#10454).
+  std::string callee_key(const nlohmann::json &func, size_t caller) const
+  {
+    if (is_node(func, "Name"))
+      if (const auto import = import_of(func["id"], caller))
+        return import->name;
+    return callee_name(func);
+  }
+
   /// The module defining @p func, or none when it is unknown or ambiguous.
   std::optional<size_t>
   resolve_callee(const nlohmann::json &func, size_t caller) const
   {
-    const std::string name = callee_name(func);
-    if (name.empty() || shadowing_names_.count(name))
+    const std::string name = callee_key(func, caller);
+    if (name.empty() || shadowing_names_.contains(name))
       return std::nullopt;
 
     // m.f(...): only the named module can define the callee.
@@ -320,22 +537,22 @@ protected:
     {
       if (!is_node(func["value"], "Name"))
         return std::nullopt;
-      for (size_t i = 0; i < modules_.size(); ++i)
-        if (
-          modules_[i].name == func["value"]["id"].get<std::string>() &&
-          defines(i, name))
-          return i;
-      return std::nullopt;
+      const std::optional<std::string> module =
+        module_named_by(func["value"]["id"].get<std::string>(), caller);
+      return module_defining(module.value_or(""), name);
     }
 
-    if (defines(caller, name))
-      return caller;
+    // `from m import f as g` names m's f, whatever the caller or another
+    // module calls f (#12898).
+    const std::optional<imported_name> import = import_of(func["id"], caller);
+    if (import ? binds_itself(import->module, name) : defines(caller, name))
+      return import ? module_defining(import->module, name) : caller;
 
-    // `from m import f`: the callee lives in exactly one other module.
+    // m passes on a function that exactly one other module defines.
     std::optional<size_t> found;
     for (size_t i = 0; i < modules_.size(); ++i)
     {
-      if (!defines(i, name))
+      if ((import && i == caller) || !defines(i, name))
         continue;
       if (found)
         return std::nullopt;
@@ -409,10 +626,14 @@ private:
   nlohmann::json elem_annotation_of(
     const nlohmann::json &arg,
     const std::string &caller_func,
-    size_t caller) const
+    size_t caller,
+    unsigned depth = 0) const
   {
     if (is_node(arg, "List"))
       return tuple_annotation_of_list(arg);
+
+    if (is_node(arg, "Call"))
+      return returned_elem_annotation(arg["func"], caller);
 
     if (!is_node(arg, "Name"))
       return nlohmann::json();
@@ -428,7 +649,7 @@ private:
     {
       const nlohmann::json &elem = list_elem_annotation(decl["annotation"]);
       if (is_tuple_annotation(elem))
-        return elem;
+        return without_locations(elem);
     }
 
     if (decl.contains("value") && is_node(decl["value"], "List"))
@@ -436,7 +657,62 @@ private:
                ? stored_elem_annotation(arg["id"].get<std::string>(), caller)
                : tuple_annotation_of_list(decl["value"]);
 
+    if (decl.contains("value") && is_node(decl["value"], "Call"))
+      return returned_elem_annotation(decl["value"]["func"], caller);
+
+    // A copy of another name, as a default hoisted out of a signature is.
+    if (decl.contains("value") && is_node(decl["value"], "Name") && depth < 8)
+      return elem_annotation_of(decl["value"], caller_func, caller, depth + 1);
+
     return nlohmann::json();
+  }
+
+  /// The tuple element annotation of the list a call to @p func returns, when
+  /// the callee returns only a list it declares empty and fills by `append`
+  /// (#8917). Null otherwise.
+  nlohmann::json
+  returned_elem_annotation(const nlohmann::json &func, size_t caller) const
+  {
+    const std::optional<size_t> callee = resolve_callee(func, caller);
+    if (!callee)
+      return nlohmann::json();
+    const nlohmann::json *def = find_function(
+      modules_[*callee].read->at("body"), callee_key(func, caller));
+    if (def == nullptr)
+      return nlohmann::json();
+
+    std::set<std::string> returned;
+    collect_returned_names((*def)["body"], returned);
+    if (returned.size() != 1)
+      return nlohmann::json();
+    const std::string &var = *returned.begin();
+    const nlohmann::json value = single_value(var, *def);
+    return is_node(value, "List") && value["elts"].empty()
+             ? stored_elem_annotation(var, *callee)
+             : nlohmann::json();
+  }
+
+  /// The names the returns of a function body give back, with "" for a
+  /// return of anything else. Nested defs and lambdas are not entered.
+  static void
+  collect_returned_names(const nlohmann::json &node, std::set<std::string> &out)
+  {
+    if (node.is_array())
+    {
+      for (const auto &elem : node)
+        collect_returned_names(elem, out);
+      return;
+    }
+    if (
+      !node.is_object() || is_node(node, "FunctionDef") ||
+      is_node(node, "Lambda") || is_node(node, "ClassDef"))
+      return;
+    if (is_node(node, "Return"))
+      out.insert(
+        is_node(node["value"], "Name") ? node["value"]["id"].get<std::string>()
+                                       : "");
+    for (const auto &child : node)
+      collect_returned_names(child, out);
   }
 
   /// The tuple annotation of every item stored into the list variable @p var,
@@ -487,7 +763,7 @@ private:
       scope = nullptr;
 
     if (is_untyped_store(node, var))
-      items.push_back(nlohmann::json());
+      items.emplace_back();
     else if (is_node(node, "Call"))
     {
       const std::optional<nlohmann::json> item = stored_item(node, var, module);
@@ -538,7 +814,9 @@ private:
 
     const nlohmann::json &body = modules_[*callee].read->at("body");
     const nlohmann::json &params =
-      find_function(body, callee_name(call["func"]))->at("args").at("args");
+      find_function(body, callee_key(call["func"], caller))
+        ->at("args")
+        .at("args");
     if (list_pos >= params.size())
       return std::nullopt;
 
@@ -595,7 +873,7 @@ private:
     if (!callee)
       return;
 
-    const std::string name = callee_name(call["func"]);
+    const std::string name = callee_key(call["func"], caller);
     const nlohmann::json &params =
       find_function(modules_[*callee].read->at("body"), name)
         ->at("args")
@@ -603,7 +881,11 @@ private:
 
     for (size_t i = 0; i < params.size() && i < call["args"].size(); ++i)
     {
-      if (!is_list_annotation(params[i].value("annotation", nlohmann::json())))
+      // An unannotated parameter is bound only when every call site passes a
+      // list of tuples, so it is retyped exactly as a bare `list` would be.
+      const nlohmann::json annotation =
+        params[i].value("annotation", nlohmann::json());
+      if (!annotation.is_null() && !is_list_annotation(annotation))
         continue;
 
       const nlohmann::json elem =
@@ -640,7 +922,7 @@ private:
     if (is_node(node, "FunctionDef"))
     {
       const std::string &name = node["name"].get<std::string>();
-      if (live_names_.count(name))
+      if (live_names_.contains(name))
         visit(
           node["body"],
           func.empty() ? name : func + "@F@" + name,
@@ -667,7 +949,8 @@ private:
 
       nlohmann::json &body = modules_[module].write->at("body");
       nlohmann::json &def = *find_function(body, func);
-      nlohmann::json &annotation = def["args"]["args"][param]["annotation"];
+      nlohmann::json &arg = def["args"]["args"][param];
+      nlohmann::json &annotation = arg["annotation"];
 
       // Write once. A binding is only produced in the round where every call
       // site of the parameter is typable, and each site's type then comes from
@@ -682,7 +965,8 @@ private:
       if (names_alias(body, placeholder))
         retype_placeholder(def, placeholder, *elem);
 
-      annotation = list_annotation_of(*elem, annotation);
+      annotation =
+        list_annotation_of(*elem, annotation.is_null() ? arg : annotation);
       changed = true;
     }
     return changed;
@@ -703,7 +987,7 @@ std::string arithmetic_type(const nlohmann::json &node)
   const auto numeric = [](const std::string &t) {
     return t == "int" || t == "float";
   };
-  if (!arithmetic.count(op) || !numeric(lhs) || !numeric(rhs))
+  if (!arithmetic.contains(op) || !numeric(lhs) || !numeric(rhs))
     return "";
   return op == "Div" || lhs == "float" || rhs == "float" ? "float" : "int";
 }
@@ -741,18 +1025,17 @@ std::string literal_scalar_type(const nlohmann::json &node)
   return constant_type_name(node);
 }
 
-/// The value of the `name = ...` or `name: T = ...` statement under @p node,
-/// in whatever block it sits.
+/// The `name = ...` or `name: T = ...` statement under @p node, in whatever
+/// block it sits.
 const nlohmann::json *
-plain_assignment_value(const nlohmann::json &node, const std::string &name)
+plain_assignment(const nlohmann::json &node, const std::string &name)
 {
-  if (
-    const nlohmann::json *value = json_utils::plain_assigned_value(node, name))
-    return value;
+  if (json_utils::plain_assigned_value(node, name))
+    return &node;
   if (node.is_structured())
     for (const auto &child : node)
-      if (const nlohmann::json *value = plain_assignment_value(child, name))
-        return value;
+      if (const nlohmann::json *stmt = plain_assignment(child, name))
+        return stmt;
   return nullptr;
 }
 
@@ -770,8 +1053,9 @@ bool has_star_import(const nlohmann::json &body)
 /// their call sites. Each module is annotated on its own and sees only its own
 /// calls, so `lib.f(2.5)` left `f`'s parameter as Any and the value was
 /// reinterpreted as a pointer (GitHub #8501). A parameter is annotated only
-/// when every call site passes the same type; any site this pass cannot type,
-/// or any use of the function's name other than as a callee, leaves it alone.
+/// when every call site passes the same type, and specialised when the sites
+/// pass two; any site this pass cannot type, or any use of the function's name
+/// other than as a callee, leaves it alone.
 class scalar_propagator : call_resolver
 {
 public:
@@ -780,15 +1064,26 @@ public:
     : call_resolver(modules)
   {
     resolves_classes_ = true;
+    resolves_def_aliases_ = true;
     for (const auto &module : modules_)
       collect_base_names(module.read->at("body"));
   }
 
+  /// A parameter annotated in one round types the calls its function passes
+  /// it to in the next (#10431). Each round annotates a parameter or points
+  /// the calls of one at copies that annotate it, so fewer calls pass an
+  /// unannotated parameter and the rounds end.
   void run()
   {
-    for (size_t module = 0; module < modules_.size(); ++module)
-      visit(modules_[module].read->at("body"), module, false);
-    apply();
+    do
+    {
+      bound_.clear();
+      poisoned_.clear();
+      calls_.clear();
+      index_imports();
+      for (size_t module = 0; module < modules_.size(); ++module)
+        visit(modules_[module].read->at("body"), module, nullptr, false);
+    } while (apply());
   }
 
 private:
@@ -837,16 +1132,6 @@ private:
     const nlohmann::json *ctor;
     size_t module;
   };
-
-  static bool imports_name(const nlohmann::json &ast, const std::string &name)
-  {
-    for (const auto &stmt : ast["body"])
-      if (is_node(stmt, "ImportFrom"))
-        for (const auto &alias : stmt["names"])
-          if (alias["name"] == name && alias["asname"].is_null())
-            return true;
-    return false;
-  }
 
   /// The `Cls(...)` a method receiver is: the call itself, or a name one module
   /// binds once, at top level, to it that the caller is or imports.
@@ -904,7 +1189,7 @@ private:
     if (!receiver || !is_node((*receiver->ctor)["func"], "Name"))
       return std::nullopt;
     const nlohmann::json &ctor_func = (*receiver->ctor)["func"];
-    const std::string cls = ctor_func["id"];
+    const std::string cls = callee_key(ctor_func, receiver->module);
     const std::optional<size_t> cls_module =
       resolve_callee(ctor_func, receiver->module);
     if (
@@ -926,12 +1211,13 @@ private:
   {
     if (std::optional<call_target> method = resolve_method(func, caller))
       return method;
-    const std::string name = callee_name(func);
     const std::optional<size_t> callee = resolve_callee(func, caller);
     if (
-      !callee || (is_node(func, "Name") && json_utils::count_name_bindings(
-                                             *modules_[caller].read, name) > 1))
+      !callee || (is_node(func, "Name") && !import_of(func["id"], caller) &&
+                  json_utils::count_name_bindings(
+                    *modules_[caller].read, func["id"].get<std::string>()) > 1))
       return std::nullopt;
+    const std::string name = def_named(*callee, callee_key(func, caller));
     const nlohmann::json &body = modules_[*callee].read->at("body");
     const bool plain = find_function(body, name) != nullptr;
     return call_target{
@@ -960,43 +1246,74 @@ private:
     return nullptr;
   }
 
+  struct site
+  {
+    const nlohmann::json *call;
+    size_t caller;
+    std::string type;
+  };
   struct binding
   {
     std::optional<std::string> type;
     bool from_other_module;
     std::set<std::string> kinds;
+    std::vector<site> sites;
   };
   std::map<param_key, binding> bound_;
   std::set<std::string> poisoned_;
+  /// The calls of each function (module, name) that bind by position.
+  std::map<std::pair<size_t, std::string>, size_t> calls_;
 
-  /// A Name argument is typed only when its module binds it exactly once, by a
-  /// plain assignment, to a value literal_scalar_type can type.
-  std::string name_type(const std::string &id, size_t module) const
+  /// A Name argument is typed only when it is a parameter of @p scope, by the
+  /// annotation element_type_name reads (#10431), or when its module binds it
+  /// exactly once, by a plain assignment, to a value literal_scalar_type can
+  /// type or with an annotation naming its type. A name whose type depends on
+  /// the path, as `s = a if c else 1` gives, is left to the converter.
+  std::string name_type(
+    const nlohmann::json &name,
+    size_t module,
+    const nlohmann::json *scope) const
   {
+    const std::string id = name["id"];
+    if (scope && json_utils::count_name_bindings((*scope)["args"], id))
+      return element_type_name(name, scope);
     const nlohmann::json &ast = *modules_[module].read;
     if (
       has_star_import(ast["body"]) ||
-      json_utils::count_name_bindings(ast, id) != 1)
+      json_utils::count_name_bindings(ast, id) != 1 ||
+      dynamic_type_detail::scope_assigns_divergent_literal_types(
+        id, ast["body"]))
       return "";
-    const nlohmann::json *value = plain_assignment_value(ast, id);
-    return value ? literal_scalar_type(*value) : "";
+    const nlohmann::json *stmt = plain_assignment(ast, id);
+    if (!stmt)
+      return "";
+    const std::string annotated =
+      annotated_type_name(stmt->value("annotation", nlohmann::json()));
+    return annotated.empty()
+             ? literal_scalar_type(*json_utils::plain_assigned_value(*stmt, id))
+             : annotated;
   }
 
-  std::string arg_type(const nlohmann::json &arg, size_t module) const
+  std::string arg_type(
+    const nlohmann::json &arg,
+    size_t module,
+    const nlohmann::json *scope) const
   {
-    return is_node(arg, "Name") ? name_type(arg["id"], module)
+    return is_node(arg, "Name") ? name_type(arg, module, scope)
                                 : literal_scalar_type(arg);
   }
 
-  void bind(const param_key &key, const std::string &type, bool other_module)
+  void bind(const param_key &key, const site &at, bool other_module)
   {
+    const std::string &type = at.type;
     std::optional<std::string> inferred;
     if (!type.empty())
       inferred = type;
     auto [entry, inserted] =
-      bound_.emplace(key, binding{inferred, other_module, {}});
+      bound_.emplace(key, binding{inferred, other_module, {}, {}});
     if (!type.empty())
       entry->second.kinds.insert(type);
+    entry->second.sites.push_back(at);
     if (inserted)
       return;
     if (entry->second.type != inferred)
@@ -1030,26 +1347,46 @@ private:
            is_none_constant(defaults[i - required]);
   }
 
-  void visit_call(const nlohmann::json &call, size_t caller)
+  /// Whether @p func names an import whose module only binds it where this pass
+  /// types no def, as under an `if`: no def of that name elsewhere is called.
+  bool reaches_untyped_def(const nlohmann::json &func, size_t caller) const
   {
-    const std::string name = callee_name(call["func"]);
+    const std::optional<imported_name> import =
+      is_node(func, "Name") ? import_of(func["id"], caller) : std::nullopt;
+    for (size_t i = 0; import && i < modules_.size(); ++i)
+      if (modules_[i].name == import->module)
+        return !defines(i, import->name) &&
+               !imports_[i].contains(import->name) &&
+               !has_star_import(modules_[i].read->at("body")) &&
+               json_utils::count_name_bindings(*modules_[i].read, import->name);
+    return false;
+  }
+
+  /// @p scope is the function or lambda the call is made in, or null.
+  void visit_call(
+    const nlohmann::json &call,
+    size_t caller,
+    const nlohmann::json *scope)
+  {
+    const std::string name = callee_key(call["func"], caller);
     const std::optional<call_target> target =
       resolve_target(call["func"], caller);
     if (!target)
     {
-      poisoned_.insert(name);
+      if (!reaches_untyped_def(call["func"], caller))
+        poison(name);
       return;
     }
-    if (modules_[target->module].write == nullptr || !target->def)
+    if (modules_[target->module].name.empty() || !target->def)
       return;
 
     const nlohmann::json *def = target->def;
     const size_t skipped = target->skipped;
     if (
       !binds_by_position_only(call, *def) ||
-      (target->constructor && base_names_.count(name)))
+      (target->constructor && base_names_.contains(name)))
     {
-      poisoned_.insert(name);
+      poison(name);
       return;
     }
 
@@ -1057,9 +1394,10 @@ private:
     const size_t required = params.size() - (*def)["args"]["defaults"].size();
     if (call["args"].size() + skipped < required)
     {
-      poisoned_.insert(name);
+      poison(name);
       return;
     }
+    ++calls_[{target->module, target->key}];
     // A parameter the call leaves out takes its default, typed in the
     // callee's module (#8968).
     const nlohmann::json &defaults = (*def)["args"]["defaults"];
@@ -1075,22 +1413,67 @@ private:
         continue;
       bind(
         param_key{target->module, target->key, i},
-        arg_type(arg, passed ? caller : target->module),
+        {&call,
+         caller,
+         passed ? arg_type(arg, caller, scope)
+                : arg_type(arg, target->module, nullptr)},
         target->module != caller);
     }
   }
 
   /// The function name @p node may carry outside callee position: a Name or
-  /// Attribute value, or an import that rebinds it (`from lib import f as g`).
+  /// Attribute value.
   static std::string escaped_name(const nlohmann::json &node)
   {
     if (is_node(node, "Name") || is_node(node, "Attribute"))
       return callee_name(node);
-    if (
-      is_node(node, "alias") && !node["asname"].is_null() &&
-      node["asname"] != node["name"])
-      return node["name"].get<std::string>();
     return "";
+  }
+
+  /// Poison @p name and the def it names in any module, as `k` after
+  /// `name = k`.
+  void poison_def(const std::string &name)
+  {
+    poisoned_.insert(name);
+    for (size_t module = 0; module < modules_.size(); ++module)
+      poisoned_.insert(def_named(module, name));
+  }
+
+  /// Poison @p name and every function some module imports as @p name, whose
+  /// calls through that alias this pass may not see.
+  void poison(const std::string &name)
+  {
+    if (name.empty())
+      return;
+    poison_def(name);
+    for (const auto &module : modules_)
+      for (const auto &stmt : module.read->at("body"))
+        if (is_node(stmt, "ImportFrom"))
+          for (const auto &alias : stmt["names"])
+            if (alias["asname"] == name)
+              poison_def(alias["name"].get<std::string>());
+  }
+
+  /// Whether @p node is the `f = k` def_named reads `f` through. It passes `k`
+  /// on to the calls of `f` alone, which reach `k`.
+  bool binds_def_alias(const nlohmann::json &node, size_t module) const
+  {
+    const bool assign = is_node(node, "Assign") && node["targets"].size() == 1;
+    if (!assign && !is_node(node, "AnnAssign"))
+      return false;
+    const nlohmann::json &target = assign ? node["targets"][0] : node["target"];
+    if (!is_node(target, "Name"))
+      return false;
+    const std::string name = target["id"];
+    return json_utils::top_level_value(*modules_[module].read, name) ==
+             &node["value"] &&
+           def_named(module, name) != name;
+  }
+
+  static bool opens_scope(const nlohmann::json &node)
+  {
+    return is_node(node, "FunctionDef") || is_node(node, "AsyncFunctionDef") ||
+           is_node(node, "Lambda");
   }
 
   /// Walk every node, class and function bodies included. A Name or Attribute
@@ -1099,29 +1482,32 @@ private:
   void visit(
     const nlohmann::json &node,
     size_t module,
+    const nlohmann::json *scope,
     bool is_callee,
     bool in_annotation = false)
   {
     if (node.is_array())
     {
       for (const auto &elem : node)
-        visit(elem, module, false, in_annotation);
+        visit(elem, module, scope, false, in_annotation);
       return;
     }
-    if (!node.is_object())
+    if (!node.is_object() || binds_def_alias(node, module))
       return;
 
     if (!is_callee && !in_annotation)
-      poisoned_.insert(escaped_name(node));
+      poison(escaped_name(node));
 
     const bool is_call = is_node(node, "Call");
     if (is_call)
-      visit_call(node, module);
+      visit_call(node, module, scope);
 
+    const nlohmann::json *inner = opens_scope(node) ? &node : scope;
     for (auto it = node.begin(); it != node.end(); ++it)
       visit(
         it.value(),
         module,
+        inner,
         is_call && it.key() == "func",
         in_annotation || it.key() == "annotation" || it.key() == "returns");
   }
@@ -1167,9 +1553,9 @@ private:
     const std::string &param,
     const std::set<std::string> &kinds)
   {
-    const bool has_float = kinds.count("float") != 0;
+    const bool has_float = kinds.contains("float");
     if (
-      kinds.size() < 2 || (!has_float && !kinds.count("str")) ||
+      kinds.size() < 2 || (!has_float && !kinds.contains("str")) ||
       read_only_opaquely(def["body"], param, !has_float))
       return;
     std::string spelled;
@@ -1180,15 +1566,196 @@ private:
       "' is passed values of different types (" + spelled + ")");
   }
 
-  void apply() const
+  static void annotate(nlohmann::json &arg, const std::string &type)
   {
+    nlohmann::json annotation{{"_type", "Name"}, {"id", type}};
+    json_utils::copy_location(arg, annotation);
+    arg["annotation"] = annotation;
+  }
+
+  static bool reads_name(const nlohmann::json &node, const std::string &name)
+  {
+    if (is_node(node, "Name") && node["id"] == name)
+      return true;
+    return node.is_structured() &&
+           std::any_of(node.begin(), node.end(), [&](const auto &child) {
+             return reads_name(child, name);
+           });
+  }
+
+  /// Import @p copies beside the `from ... import name` of @p module.
+  void import_copies(
+    size_t module,
+    const std::string &name,
+    const std::map<std::string, std::string> &copies) const
+  {
+    for (auto &stmt : modules_[module].write->at("body"))
+    {
+      if (!is_node(stmt, "ImportFrom"))
+        continue;
+      nlohmann::json &aliases = stmt["names"];
+      const auto it =
+        std::find_if(aliases.begin(), aliases.end(), [&](const auto &alias) {
+          return alias["name"] == name && alias["asname"].is_null();
+        });
+      if (it == aliases.end())
+        continue;
+      const nlohmann::json original = *it;
+      for (const auto &[kind, copy] : copies)
+      {
+        nlohmann::json alias = original;
+        alias["name"] = copy;
+        aliases.push_back(std::move(alias));
+      }
+      return;
+    }
+  }
+
+  /// Whether @p node, an AnnAssign, annotates the variable it assigns
+  /// @p call to with the class @p call constructs.
+  static bool
+  annotates_instance(const nlohmann::json &node, const nlohmann::json &call)
+  {
+    return &node["value"] == &call &&
+           callee_name(node["annotation"]) == callee_name(call["func"]);
+  }
+
+  /// Point each call in @p node that @p copies maps at its copy, and the
+  /// annotation naming the class such a call constructs at the copy.
+  static void redirect(
+    nlohmann::json &node,
+    const std::map<const nlohmann::json *, std::string> &copies)
+  {
+    if (!node.is_structured())
+      return;
+    if (const auto it = copies.find(&node); it != copies.end())
+      node["func"][is_node(node["func"], "Name") ? "id" : "attr"] = it->second;
+    else if (is_node(node, "AnnAssign"))
+    {
+      const auto call = copies.find(&node["value"]);
+      if (call != copies.end() && annotates_instance(node, *call->first))
+        node["annotation"]
+            [is_node(node["annotation"], "Name") ? "id" : "attr"] =
+              call->second;
+    }
+    for (auto &child : node)
+      redirect(child, copies);
+  }
+
+  /// Whether the variable @p node may assign the instance @p call makes to is
+  /// bound once in @p module: one variable cannot hold two copies of a class.
+  static bool holds_one_instance(
+    const nlohmann::json &node,
+    const nlohmann::json &module,
+    const nlohmann::json &call)
+  {
+    if (!node.is_structured())
+      return true;
+    if (is_node(node, "AnnAssign") && annotates_instance(node, call))
+      return is_node(node["target"], "Name") &&
+             json_utils::count_name_bindings(module, node["target"]["id"]) == 1;
+    return std::all_of(node.begin(), node.end(), [&](const auto &child) {
+      return holds_one_instance(child, module, call);
+    });
+  }
+
+  /// Whether each call of @p entry can be pointed at its type's copy in
+  /// @p names: a call this pass typed, to a copy @p module does not define yet,
+  /// that is a bare name made in @p module or in one that imports its @p name
+  /// by name, or `m.name` with `m` a module name, which the resolver has
+  /// already tied to @p module.
+  bool redirectable(
+    const binding &entry,
+    size_t module,
+    const std::string &name,
+    const std::map<std::string, std::string> &names) const
+  {
+    const nlohmann::json &body = modules_[module].read->at("body");
+    const nlohmann::json bare_name{{"_type", "Name"}, {"id", name}};
+    return std::all_of(
+      entry.sites.begin(), entry.sites.end(), [&](const site &at) {
+        const nlohmann::json &func = (*at.call)["func"];
+        const bool by_name = is_node(func, "Name") &&
+                             (at.caller == module ||
+                              (imports_name(*modules_[at.caller].read, name) &&
+                               resolve_callee(bare_name, at.caller) == module));
+        const bool by_module =
+          is_node(func, "Attribute") && is_node(func["value"], "Name");
+        const nlohmann::json &caller = *modules_[at.caller].read;
+        return !at.type.empty() && (by_name || by_module) &&
+               modules_[at.caller].write &&
+               !json_utils::count_name_bindings(body, names.at(at.type)) &&
+               holds_one_instance(caller, caller, *at.call);
+      });
+  }
+
+  /// Copy the function @p key names once per type its parameter is passed,
+  /// and point each call at the copy for its argument's type, as the
+  /// annotator does for the calls a module makes to its own functions
+  /// (#10431). Nothing changes unless every call is redirectable, the
+  /// function does not name itself, and @p entry is its only parameter whose
+  /// calls disagree.
+  bool specialise(const param_key &key, const binding &entry) const
+  {
+    const auto &[module, name, param] = key;
+    nlohmann::json &body = modules_[module].write->at("body");
+    // A class is copied whole, with the parameter of its `__init__` annotated.
+    const nlohmann::json *def = find_function(body, name);
+    const bool is_class = !def && find_init(body, name);
+    if (is_class)
+      def = &*std::find_if(body.begin(), body.end(), [&](const auto &elem) {
+        return is_node(elem, "ClassDef") && elem["name"] == name;
+      });
+    const auto disagrees = [&](const auto &other) {
+      return std::get<0>(other.first) == module &&
+             std::get<1>(other.first) == name && !other.second.type;
+    };
+    std::map<std::string, std::string> names;
+    for (const std::string &kind : entry.kinds)
+      names[kind] = name + "__esbmc_poly_" + kind;
+    if (
+      !def || names.size() < 2 || poisoned_.contains(name) ||
+      entry.sites.size() != calls_.at({module, name}) ||
+      reads_name((*def)["body"], name) ||
+      std::count_if(bound_.begin(), bound_.end(), disagrees) != 1 ||
+      !redirectable(entry, module, name, names))
+      return false;
+
+    std::map<size_t, std::map<const nlohmann::json *, std::string>> copies;
+    for (const site &at : entry.sites)
+      copies[at.caller][at.call] = names[at.type];
+    for (const auto &[caller, calls] : copies)
+    {
+      redirect(*modules_[caller].write, calls);
+      if (caller != module)
+        import_copies(caller, name, names);
+    }
+    const ptrdiff_t at = def - &body[0];
+    for (auto it = names.rbegin(); it != names.rend(); ++it)
+    {
+      nlohmann::json copy = body[at];
+      copy["name"] = it->second;
+      nlohmann::json &args =
+        is_class ? (*find_function(copy["body"], "__init__"))["args"]["args"]
+                 : copy["args"]["args"];
+      annotate(args[param], it->first);
+      body.insert(body.begin() + at + 1, std::move(copy));
+    }
+    return true;
+  }
+
+  /// Whether the ASTs changed: a parameter was annotated or a function
+  /// specialised.
+  bool apply() const
+  {
+    bool annotated = false;
     for (const auto &[key, entry] : bound_)
     {
       const auto &[module, key_name, param] = key;
       // A function its module binds again (a second def in an `if`) is not
       // the one find_function returns.
       if (
-        !entry.from_other_module || poisoned_.count(key_member(key_name)) ||
+        !entry.from_other_module ||
         json_utils::count_name_bindings(
           *modules_[module].read, key_owner(key_name)) != 1)
         continue;
@@ -1196,18 +1763,22 @@ private:
       nlohmann::json &def =
         *key_def(modules_[module].write->at("body"), key_name);
       nlohmann::json &arg = def["args"]["args"][param];
+      // A use of the name outside a call only adds call sites, so the kinds
+      // already seen still disagree (#9828).
       if (!entry.type)
       {
+        // One copy per round: the next round sees the calls it redirected.
+        if (specialise(key, entry))
+          return true;
         refuse_mixed_kinds(key_name, def, arg["arg"], entry.kinds);
         continue;
       }
-      nlohmann::json annotation{{"_type", "Name"}, {"id", *entry.type}};
-      for (const char *field :
-           {"lineno", "col_offset", "end_lineno", "end_col_offset"})
-        if (arg.contains(field))
-          annotation[field] = arg[field];
-      arg["annotation"] = annotation;
+      if (poisoned_.contains(key_member(key_name)))
+        continue;
+      annotate(arg, *entry.type);
+      annotated = true;
     }
+    return annotated;
   }
 };
 } // namespace

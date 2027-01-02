@@ -10,9 +10,11 @@
 #include <goto-symex/witness/witnesses.h>
 #include <goto-symex/testgen/pytest.h>
 #include <goto-symex/testgen/ctest.h>
+#include <goto-symex/trace/sarif.h>
 #include <langapi/language_ui.h>
 #include <list>
 #include <map>
+#include <mutex>
 #include <set>
 #include <solvers/smt/smt_result.h>
 #include <solvers/solve.h>
@@ -24,6 +26,9 @@
 class bmct
 {
 public:
+  /// Loop invariants (loop head, C expression) for a correctness witness.
+  std::vector<std::pair<locationt, std::string>> loop_invariants;
+
   bmct(goto_functionst &funcs, optionst &opts, contextt &_context);
 
   optionst &options;
@@ -37,6 +42,10 @@ public:
   // its own document — so start_bmc() does not write a second one. There is a
   // single SARIF output path, so a second write would truncate the first.
   bool dead_store_sarif_written = false;
+  // Violations of every claim a --multi-property run solved, written to SARIF
+  // as one document by start_bmc().
+  std::vector<sarif_violation_t> sarif_violation_list;
+  std::mutex sarif_violation_mutex;
   enum ltl_res
   {
     ltl_res_good,
@@ -60,6 +69,16 @@ public:
   BigInt interleaving_number;
   BigInt interleaving_failed;
 
+  /// The comment of the claim the last counterexample violated.
+  std::string violated_claim;
+
+  /// Whether a formula was solved with a quotient or a remainder abstracted
+  /// (#13763).
+  mutable std::atomic<bool> abstracted_division{false};
+
+  /// Whether the run stopped on std::bad_alloc.
+  bool ran_out_of_memory = false;
+
   /** Mirrors reachability_treet::cs_bound_pruned; valid after start_bmc(). */
   bool cs_bound_pruned = false;
 
@@ -70,6 +89,11 @@ public:
   /// Whether every violation found refutes only the --loop-invariant-check
   /// abstraction, so the run neither refutes nor proves the program (#7480).
   bool violates_only_the_abstraction() const;
+
+  /// Whether this phase's UNSAT may be reported as a proof of the program: no
+  /// claim discharged vacuously, the LTL monitor instrumented, and, under a
+  /// k-step strategy, every row of the run's table Passed.
+  bool proves_the_program() const;
 
 protected:
   const contextt &context;
@@ -91,23 +115,65 @@ protected:
   // discharge was vacuous: the path assumptions alone are unsatisfiable.
   smt_resultt check_vacuity(symex_target_equationt &local_eq) const;
 
-  /// Whether the kept claim can hold at all on a feasible path.
-  smt_resultt check_claim_unsatisfiable(symex_target_equationt &local_eq) const;
+  /// Whether some feasible execution avoids violating the kept claim.
+  smt_resultt check_claim_unsatisfiable(const symex_target_equationt &eq) const;
 
-  /// Whether the invariant leaves one claim no way to hold (issue #7585).
+  /// A model violating a claim of \p eq from the state each invariant-havoc'd
+  /// loop is entered in, or null when there is none (#11027).
+  std::unique_ptr<smt_convt>
+  solve_from_loop_entry(symex_target_equationt &eq) const;
+
+  /// Whether the invariant leaves one claim no way to be avoided (#10642).
   bool invariant_refutes(const symex_target_equationt &eq, size_t claim_index);
 
-  // Set by the vacuity probe when at least one kept claim discharged
-  // vacuously; consulted by report_result to map the final verdict from
-  // SUCCESSFUL to UNKNOWN. Atomic because multi_property_check writes from
-  // parallel job threads.
-  std::atomic<bool> vacuity_detected{false};
+  /// What the vacuity probes found for one execution of a claim. An
+  /// interleaving may be an infeasible schedule, so an execution is vacuous
+  /// only if no interleaving reached it (#11330).
+  struct vacuity_probet
+  {
+    std::string claim;
+    property_locationt loc;
+    bool warn = false;
+    bool vacuous = false;
+    bool reached = false;
+  };
+  /// Keyed by claim key and SSA_stept::instance.
+  std::map<std::pair<std::string, irep_idt>, vacuity_probet> vacuity_probes;
+
+  /// Claims that a model of this phase violates in some interleaving, which
+  /// therefore no other interleaving makes vacuous.
+  std::set<std::string> violated_claims;
+  /// Claims symex emitted on a live path in some equation of the run, probed
+  /// or not: each overrules the claim's dead-path copies.
+  std::set<std::string> live_claims;
+  void note_live_claims(const symex_target_equationt &eq);
+  /// A copy symex kept on a dead path: unreachable by construction.
+  bool is_dead_copy(const claim_slicer &claim) const;
+  std::mutex vacuity_mutex;
+
+  /// Probes the discharged claim kept in \p eq; returns whether it is vacuous.
+  /// Safe to call from multi_property_check's parallel job threads.
+  bool probe_vacuity(
+    symex_target_equationt &eq,
+    const claim_slicer &claim,
+    bool warn);
+
+  /// Reports the claims with an execution no interleaving reached.
+  void report_vacuous_claims();
+
+  // Set by report_vacuous_claims(); consulted by report_result to map the
+  // final verdict from SUCCESSFUL to UNKNOWN.
+  bool vacuity_detected = false;
 
   // Set when a violated claim was only violated downstream of a
   // --loop-invariant-check havoc; consulted by report_result to map a verdict
   // with no concrete violation from FAILED to UNKNOWN (issue #7480). Atomic
   // because multi_property_check writes from parallel job threads.
   std::atomic<bool> weak_invariant_detected{false};
+
+  // Set when this phase found a violation of the program itself that no
+  // earlier k step had settled.
+  std::atomic<bool> program_refuted{false};
 
   virtual void show_program(const symex_target_equationt &eq);
   virtual void report_success();
@@ -146,8 +212,7 @@ protected:
   int ltl_run_thread(symex_target_equationt &equation);
 
   /// \param truncated_loops how many loops exploration cut off at the
-  ///   unwinding bound, carried in from the symex result rather than read back
-  ///   from live state, which --schedule has already invalidated (#6423).
+  ///   unwinding bound, carried in from the symex result.
   smt_resultt multi_property_check(
     const symex_target_equationt &eq,
     size_t remaining_claims,
@@ -218,6 +283,11 @@ private:
   /// silent, leaving the report to the phase that does.
   void report_property_verdicts(smt_resultt res) const;
 
+  /// Kani's #[kani::should_panic] verdict (kani-driver
+  /// verification_outcome_from_properties): the harness holds when a panic is
+  /// reachable and no other assertion fails.
+  smt_resultt should_panic_result(smt_resultt res) const;
+
   /// Render the verdict table as coverage goals rather than properties.
   void report_coverage_goal_verdicts(
     const std::map<std::string, property_resultt> &verdicts) const;
@@ -226,17 +296,32 @@ private:
   /// the report covers the whole program rather than only those properties
   /// some phase happened to reach a verdict on (discussion #7023).
   void seed_property_verdicts(const symex_target_equationt &eq) const;
-  /// Records each assertion of the program that no step of \p eq raised.
+  /// Records each assertion of the program that no step of \p eq raised: a
+  /// reported check always, any other under --report-unreached-claims.
   void seed_unreached_claims(const symex_target_equationt &eq) const;
+
+  /// Whether a satisfiable answer settles a claim. One that refutes only the
+  /// loop-invariant abstraction leaves it open, for the first time or again.
+  enum class sat_answert
+  {
+    settles,
+    leaves_open,
+    still_open
+  };
 
   /// Record the verdict a satisfiable answer earns for one claim: Failed, or
   /// Unknown when the model witnesses only the invariant abstraction rather
-  /// than a reachable state (issue #7480).
-  void record_satisfiable_claim(
+  /// than a reachable state (issue #7480). When only a model from the loop's
+  /// entry state refutes the program, \p smt_conv is set to its solver, then
+  /// owned by \p entry_solver (#11027). A claim \p already_violated keeps that
+  /// verdict.
+  sat_answert record_satisfiable_claim(
     const claim_slicer &claim,
     const property_locationt &loc,
-    bool inductive_step,
-    symex_target_equationt &local_eq);
+    bool already_violated,
+    symex_target_equationt &local_eq,
+    smt_convt *&smt_conv,
+    std::unique_ptr<smt_convt> &entry_solver);
 
   /// Record a verdict for every assertion in \p eq that \p smt_conv's model
   /// falsifies, so the report names them even when the counterexample itself
@@ -244,10 +329,31 @@ private:
   /// a loop-invariant havoc, whose witness is the abstraction rather than a
   /// reachable state (issue #7480). Call only where a SAT result can witness a
   /// real violation at all: an inductive-step or forward-condition model
-  /// cannot.
+  /// cannot. A model from solve_from_loop_entry witnesses only real ones.
   void record_violated_properties(
     smt_convt &smt_conv,
-    const symex_target_equationt &eq);
+    const symex_target_equationt &eq,
+    bool from_loop_entry = false);
+
+  /// A model that refutes only the loop-invariant abstraction can hide a real
+  /// violation of another claim. After a satisfiable \p result, set its claims
+  /// aside and solve again until a model refutes the program or none is left;
+  /// runtime_solver then holds the last satisfying model.
+  void
+  solve_past_the_abstraction(smt_resultt result, symex_target_equationt &eq);
+  void set_aside_abstraction_violations(symex_target_equationt &eq);
+
+  /// Print goto_functionst::reported_verdicts in a section of their own.
+  void report_reported_properties() const;
+  // Writes the SARIF document start_bmc() owes when no trace path wrote one.
+  void write_pending_sarif();
+  // Adds a --multi-property witness's violations to the SARIF document.
+  void record_sarif_violations(const goto_tracet &trace, bool is_goto_cov);
+
+  /// Whether the run left paths unexplored: it stopped before deciding every
+  /// claim, cut a loop at its bound, or failed or never decided an unwinding
+  /// assertion.
+  bool search_stopped_short() const;
 
   /// Source files whose assertions come from ESBMC's own operational models,
   /// so the report can sort them after the user's code. Empty for Python,
@@ -260,16 +366,17 @@ private:
   /// not emit one table per k.
   bool reports_final_verdict(smt_resultt res) const;
 
-  /// Set when exploration cut a loop short at the unwinding bound while
-  /// unwinding assertions were disabled, so the paths past the bound were
+  /// Set when exploration cut a loop or recursion short at the unwinding bound
+  /// while unwinding assertions were disabled, so the paths past the bound were
   /// assumed away rather than checked. Read by report_success(), which is
   /// otherwise the only place a user learns the run proved anything.
   bool saw_bounded_loop_truncation = false;
 
-  /// Whether this phase's UNSAT may be reported as a proof of the program: no
-  /// claim discharged vacuously, the LTL monitor instrumented, and, under a
-  /// k-step strategy, every row of the run's table Passed.
-  bool proves_the_program() const;
+  /// Whether a run that did not stop here would explore more: another schedule,
+  /// or what a bound cut, where the strategy goes on to a larger bound.
+  bool has_more_to_explore() const;
+
+  bool proves_loop_invariants() const;
 
   /// Whether \p res establishes that *every* property holds, as opposed to a
   /// merely bounded round such as a k-induction base case. Must agree with the
@@ -282,6 +389,25 @@ private:
   /// new before exploration stops after a violation
   /// (--multi-property-interleavings). Aborts on a non-positive value.
   size_t barren_interleaving_budget() const;
+
+  /// Whether the run explores later interleavings after a violated one: for
+  /// other properties, or because this one refuted only the loop-invariant
+  /// abstraction and a later one may refute the program (#14735).
+  bool goes_on_past_violation() const;
+
+  /// When the run goes on past a failing interleaving, a later one replaces the
+  /// solver, so the first one's solver and equation are kept for its trace.
+  std::unique_ptr<smt_convt> failed_solver;
+  std::shared_ptr<symex_target_equationt> failed_eq;
+  void keep_failed_interleaving(
+    std::shared_ptr<symex_target_equationt> &eq,
+    smt_resultt result);
+  void restore_failed_interleaving(
+    std::shared_ptr<symex_target_equationt> &eq,
+    smt_resultt last_result);
+  /// The SMT probes share one solver between all interleavings, so there the
+  /// model of a failing interleaving is gone once a later one is solved.
+  bool failed_model_lost = false;
 
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.

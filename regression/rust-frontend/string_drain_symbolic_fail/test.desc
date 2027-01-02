@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: from == to \|\| s\.is_empty\(\) \|\| s\.as_bytes\(\)\[0\] == b.a.$
+^VERIFICATION FAILED$

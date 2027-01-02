@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <functional>
 #include <string>
+#include <vector>
 
 class python_converter;
 class type_handler;
@@ -91,10 +92,29 @@ public:
     const nlohmann::json &type_node,
     codet &block);
 
+  // The symbol a handler binds its exception to, of @p exception_type.
+  symbolt *bind_handler_target(
+    const nlohmann::json &element,
+    const typet &exception_type);
+
   // Class named by a raise's exception expression read at @p use, or "" when
   // unknown.
   std::string
   raised_class_name(const nlohmann::json &exc, const nlohmann::json &use) const;
+
+  /// type(@p operand) when @p operand is the variable of an enclosing except
+  /// clause whose class has subclasses: the class of the exception it caught,
+  /// chosen at run time. Nil otherwise.
+  exprt caught_class(const exprt &operand) const;
+
+  /// Whether @p value is a class caught_class chose.
+  bool is_caught_class(const exprt &value) const;
+
+  /// @p text of the class caught_class chooses, as a str. Nil when it chooses
+  /// none.
+  exprt caught_class_text(
+    const exprt &operand,
+    const std::function<std::string(const std::string &)> &text) const;
 
   // -----------------------------------------------------------------------
   // Assertion helpers (previously python_converter private methods)
@@ -153,6 +173,11 @@ public:
   exprt
   gen_exception_raise(const std::string &exc, const std::string &message) const;
 
+  /// The one argument whose str() is the message of a builtin exception built
+  /// from @p args: their text when all are constants, the lone argument
+  /// itself, else `"(" + repr(a) + ", " + ... + ")"` (#12711).
+  nlohmann::json message_argument(const nlohmann::json &args) const;
+
 private:
   python_converter &converter_;
   type_handler &type_handler_;
@@ -198,6 +223,65 @@ private:
 
   /// Names the spill temporaries inject_finally_before_escapes introduces.
   unsigned finally_spill_count_ = 0;
+
+  // The exception an enclosing handler is handling, saved on entry to it. A
+  // bare `raise` restores it: by then a nested handler may have overwritten
+  // the in-flight state.
+  struct handled_exceptiont
+  {
+    std::string function;
+    std::string var; // the variable a `raise var` re-raises it from, or ""
+    std::vector<exprt> saved; // copies of the exception-state globals
+  };
+  std::vector<handled_exceptiont> handled_;
+  /// The handlers being converted belong to a try whose body rebinds a
+  /// number to a list on the spine: each handler may see the number.
+  bool refuse_handlers_ = false;
+
+  // Pushes onto @p handled_stack the state that a handler re-raising with a
+  // bare `raise` saves on entry, and returns the statements saving it.
+  code_blockt save_handled_exception(
+    const nlohmann::json &element,
+    std::vector<handled_exceptiont> &handled_stack);
+
+  // Copies the exception-state globals into fresh temporaries, recorded in
+  // @p handled, and returns the statements doing so.
+  code_blockt
+  save_exception_state(const locationt &location, handled_exceptiont &handled);
+
+  // The saved state a `raise` of @p exc restores: the innermost for a bare
+  // `raise`, the handler binding the variable for `raise var`.
+  const handled_exceptiont *handled_by(const nlohmann::json &exc) const;
+  bool reraises_handled(const nlohmann::json &exc) const;
+
+  // The variable of an enclosing handler whose body reads its class, and the
+  // class of the exception it caught, saved on entry: the variable holds a
+  // copy cast to the handler's class, which no longer tells a subclass apart.
+  struct caught_exceptiont
+  {
+    std::string function;
+    irep_idt var;
+    std::string cls;                  // the handler's class
+    std::vector<std::string> derived; // the classes derived from it
+    exprt class_id; // the caught exception's runtime class value id
+  };
+  std::vector<caught_exceptiont> caught_;
+
+  // Pushes onto @p caught_stack the variable @p var of handler @p element of
+  // class @p cls when its body reads the variable's class, and returns the
+  // statements saving the caught exception's class.
+  code_blockt save_caught_exception(
+    const nlohmann::json &element,
+    const symbolt *var,
+    const std::string &cls,
+    std::vector<caught_exceptiont> &caught_stack);
+  const caught_exceptiont *caught_by(const exprt &operand) const;
+  // The classes derived from @p cls, each after every class it derives from.
+  std::vector<std::string> derived_classes(const std::string &cls) const;
+  void restore_handled_exception(
+    const nlohmann::json &exc,
+    const locationt &location,
+    codet &block) const;
 
   exprt make_finally_rethrow_handler(const nlohmann::json &element);
 

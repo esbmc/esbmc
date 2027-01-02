@@ -80,16 +80,6 @@ static irep_idt quantifier_bound_var_id(const exprt &arg)
   return sym ? sym->identifier() : irep_idt();
 }
 
-static bool mentions_symbol(const exprt &e, const std::set<irep_idt> &ids)
-{
-  if (e.is_symbol())
-    return ids.count(e.identifier()) != 0;
-  forall_operands (it, e)
-    if (mentions_symbol(*it, ids))
-      return true;
-  return false;
-}
-
 /// `__ESBMC_old(base[j])` with `j` bound by the enclosing quantifier takes the
 /// address of one element, which has no value outside the quantifier and so
 /// cannot be hoisted. Snapshot the array instead — `__ESBMC_old(base)[j]` —
@@ -253,7 +243,7 @@ static void lift_old_over_bound_index(
     snapshotted_ptr.copy_to_operands(snapshot_ptr_cast);
 
     plus_exprt offset_ptr(snapshotted_ptr, index);
-    offset_ptr.type() = elem_ptr_type;
+    offset_ptr.type() = std::move(elem_ptr_type);
 
     exprt element("dereference", elem_type);
     element.copy_to_operands(offset_ptr);
@@ -288,13 +278,21 @@ static bool is_braced_list(const exprt &e)
   return e.id() == "struct" || e.id() == "array" || e.id() == "constant";
 }
 
-/// x=f(...), and a mem-initializer from a braced list, which initialises the
-/// member in place: convert_assign lowers both without removing the rhs first.
+static bool is_class_temporary(const exprt &e)
+{
+  return e.id() == "sideeffect" && e.statement() == "temporary_object";
+}
+
+/// x=f(...), and a mem-initializer from a braced list or a class temporary,
+/// which initialises the member in place: convert_assign lowers these without
+/// removing the rhs first.
 static bool is_assigned_whole(const exprt &assign)
 {
   const exprt &rhs = assign.op1();
-  return (rhs.id() == "sideeffect" && rhs.statement() == "function_call") ||
-         (assign.op0().get_bool("#member_init") && is_braced_list(rhs));
+  if (rhs.id() == "sideeffect" && rhs.statement() == "function_call")
+    return true;
+  return assign.op0().get_bool("#member_init") &&
+         (is_braced_list(rhs) || is_class_temporary(rhs));
 }
 
 /// A class temporary initialised from a braced list, whose class elements
@@ -422,7 +420,7 @@ bool goto_convertt::try_inline_pure_call(
   exprt &out)
 {
   const exprt &value = fsym.get_value();
-  if (!value.is_code() || fsym.get_type().id() != "code")
+  if (!value.is_code() || !is_code_type(migrate_symbol_type(fsym)))
     return false;
 
   std::vector<const codet *> stmts;
@@ -466,8 +464,8 @@ bool goto_convertt::try_inline_pure_call(
     // end up evaluated exactly once, before every side effect sequenced
     // after it.
     if (
-      has_sideeffect(init) && (count_symbol_occurrences(result, id) != 1 ||
-                               !substitutes_in_eval_order(result, id)))
+      has_side_effect(init) && (count_symbol_occurrences(result, id) != 1 ||
+                                !substitutes_in_eval_order(result, id)))
       return false;
     if (param_under_address_of(result, {id}))
       return false;
@@ -496,8 +494,8 @@ bool goto_convertt::try_inline_pure_call(
     // than once).  It is also sequenced before the callee body, so its
     // occurrence must precede every side effect already in the body.
     if (
-      has_sideeffect(arg) && (count_symbol_occurrences(result, id) != 1 ||
-                              !substitutes_in_eval_order(result, id)))
+      has_side_effect(arg) && (count_symbol_occurrences(result, id) != 1 ||
+                               !substitutes_in_eval_order(result, id)))
       return false;
     if (arg.type() != params[i].type())
       arg.make_typecast(params[i].type());
@@ -543,16 +541,6 @@ bool summary_reject(summary_statet &st, std::string reason)
 {
   if (st.reject.empty())
     st.reject = std::move(reason);
-  return false;
-}
-
-bool summary_has_sideeffect(const exprt &e)
-{
-  if (e.id() == "sideeffect")
-    return true;
-  forall_operands (it, e)
-    if (summary_has_sideeffect(*it))
-      return true;
   return false;
 }
 
@@ -611,7 +599,7 @@ bool summary_mux_pushable(const irep_idt &id)
     "bitand",
     "bitor",
     "bitxor"};
-  return ids.count(id) != 0;
+  return ids.contains(id);
 }
 
 /// Identity element of @p id over integer bitvector type @p t, or nil.
@@ -655,13 +643,15 @@ exprt summary_mux(const exprt &cond, const exprt &tv, const exprt &ev)
   if (tv == ev)
     return tv;
 
-  const exprt t = summary_normalize_sub(tv), e = summary_normalize_sub(ev);
+  const exprt t = summary_normalize_sub(tv);
+  const exprt e = summary_normalize_sub(ev);
 
   if (
     t.id() == e.id() && t.type() == e.type() && !t.operands().empty() &&
     t.operands().size() == e.operands().size() && summary_mux_pushable(t.id()))
   {
-    std::size_t diff = 0, ndiff = 0;
+    std::size_t diff = 0;
+    std::size_t ndiff = 0;
     for (std::size_t i = 0; i < t.operands().size(); i++)
       if (!(t.operands()[i] == e.operands()[i]))
       {
@@ -737,7 +727,7 @@ std::size_t summary_size(const summary_statet &st)
   return n;
 }
 
-static constexpr std::size_t max_summary_nodes = 20000;
+constexpr std::size_t max_summary_nodes = 20000;
 } // namespace
 
 /// Substitute tracked locals in @p e with their env values.  Fails when @p e
@@ -746,7 +736,7 @@ static constexpr std::size_t max_summary_nodes = 20000;
 /// summarizer cannot model).
 static bool summary_eval(const exprt &e, const summary_statet &st, exprt &out)
 {
-  if (summary_has_sideeffect(e) || param_under_address_of(e, st.locals))
+  if (has_side_effect(e) || param_under_address_of(e, st.locals))
     return false;
   exprt r = e;
   replace_symbols_in_expr(r, st.env);
@@ -764,13 +754,13 @@ static bool summary_eval(const exprt &e, const summary_statet &st, exprt &out)
 /// than a code_assignt, which is why this is the only assignment form handled.
 static bool summary_apply_effect(const exprt &e, summary_statet &st)
 {
-  if (!summary_has_sideeffect(e))
+  if (!has_side_effect(e))
     return true;
   // A `nondet' side effect carries no operands, so check before reaching op0().
   if (e.id() != "sideeffect" || e.operands().empty() || !e.op0().is_symbol())
     return false;
   const irep_idt &id = e.op0().identifier();
-  if (!st.locals.count(id))
+  if (!st.locals.contains(id))
     return false;
   const typet &t = e.op0().type();
   const irep_idt &s = e.statement();
@@ -801,7 +791,7 @@ static bool summary_apply_effect(const exprt &e, summary_statet &st)
   summary_coerce(cur, t);
   exprt val(inc ? "+" : "-", t);
   val.copy_to_operands(cur, from_integer(1, t));
-  it->second = val;
+  it->second = std::move(val);
   return true;
 }
 
@@ -908,14 +898,16 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
     // declared inside a branch drop out of scope with the restore above.
     std::set<irep_idt> keys;
     for (const auto &kv : then_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const auto &kv : else_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const irep_idt &k : keys)
     {
-      auto ti = then_env.find(k), ei = else_env.find(k), bi = base.find(k);
+      auto ti = then_env.find(k);
+      auto ei = else_env.find(k);
+      auto bi = base.find(k);
       const exprt *tv = ti != then_env.end() ? &ti->second
                         : bi != base.end()   ? &bi->second
                                              : nullptr;
@@ -931,7 +923,9 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
 
   if (s == "for" || s == "while" || s == "dowhile")
   {
-    const exprt *cond, *init = nullptr, *iter = nullptr;
+    const exprt *cond;
+    const exprt *init = nullptr;
+    const exprt *iter = nullptr;
     const codet *body;
     if (s == "for")
     {
@@ -1030,7 +1024,7 @@ bool goto_convertt::summarize_pure_call(
   summary_reject_reasons.erase(site);
 
   const exprt &value = fsym.get_value();
-  if (!value.is_code() || fsym.get_type().id() != "code")
+  if (!value.is_code() || !is_code_type(migrate_symbol_type(fsym)))
     return false;
 
   const code_typet &ftype = to_code_type(fsym.get_type());
@@ -1059,7 +1053,7 @@ bool goto_convertt::summarize_pure_call(
   for (std::size_t i = 0; i < params.size(); i++)
   {
     const irep_idt &id = params[i].get_identifier();
-    if (id.empty() || summary_has_sideeffect(args[i]))
+    if (id.empty() || has_side_effect(args[i]))
       return false;
     exprt arg = args[i];
     summary_coerce(arg, params[i].type());
@@ -1191,7 +1185,7 @@ void goto_convertt::skolemize_asserted_foralls(exprt &expr, goto_programt &dest)
   if (!fsym || fsym->name != "__ESBMC_forall")
     return;
   exprt::operandst &args = expr.op1().operands();
-  if (args.size() != 2 || !has_sideeffect(args[1]))
+  if (args.size() != 2 || !has_side_effect(args[1]))
     return;
   const exprt *bvar = quantifier_bound_var(args[0]);
   if (!bvar)
@@ -1232,7 +1226,7 @@ void goto_convertt::convert_quantifier_calls(exprt &expr)
       if (!bound.empty())
         lift_old_over_bound_index(args[1], {bound}, ns);
       inline_calls_in_quantifier_body(args[1], max_quantifier_inline_depth);
-      if (!has_sideeffect(args[1]))
+      if (!has_side_effect(args[1]))
       {
         exprt quant(
           fsym->name == "__ESBMC_forall" ? "forall" : "exists", typet("bool"));
@@ -1253,7 +1247,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
   const std::set<irep_idt> &bound_vars,
   goto_programt &dest)
 {
-  if (!has_sideeffect(body))
+  if (!has_side_effect(body))
     return;
 
   // Look through any implicit typecasts that Clang may insert (e.g. an
@@ -1274,6 +1268,18 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
     return;
   }
 
+  // Likewise through ?: and !, or a hoisted leaf would read the bound
+  // variable at its pre-quantifier value (#11997). The same holds under any
+  // other operator that is not itself sequenced, such as the == in
+  // `r[k] == (c ? x[k] : __ESBMC_old(r)[k])`.
+  if (
+    expr->id() != "sideeffect" && expr->id() != "comma" && expr->has_operands())
+  {
+    for (auto &op : expr->operands())
+      remove_sideeffects_for_quantifier_body(op, bound_vars, dest);
+    return;
+  }
+
   // If the leaf is a nested quantifier call, convert it to a quantifier
   // expression inline instead of creating a temp variable.  This keeps the
   // full expression tree intact so that goto_check's guard propagation from
@@ -1286,7 +1292,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
     exprt::operandst &args = expr->op1().operands();
     if (args.size() == 2)
     {
-      if (has_sideeffect(args[1]))
+      if (has_side_effect(args[1]))
       {
         std::set<irep_idt> inner_vars = bound_vars;
         const irep_idt inner_id = quantifier_bound_var_id(args[0]);
@@ -1300,7 +1306,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
       quant.copy_to_operands(args[0]);
       quant.copy_to_operands(args[1]);
       quant.location() = expr->find_location();
-      body = quant;
+      body = std::move(quant);
       return;
     }
   }
@@ -1311,7 +1317,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
   if (const exprt *se = find_sideeffect_on_bound_var(body, bound_vars))
   {
     const bool is_call = se->statement() == "function_call" &&
-                         se->operands().size() >= 1 && se->op0().is_symbol();
+                         !se->operands().empty() && se->op0().is_symbol();
     std::string why;
     if (is_call)
     {
@@ -1398,18 +1404,6 @@ void goto_convertt::remove_condition_sideeffects(
   stack.insert(stack.end(), cond_entries.begin(), cond_entries.end());
 }
 
-bool goto_convertt::has_sideeffect(const exprt &expr)
-{
-  forall_operands (it, expr)
-    if (has_sideeffect(*it))
-      return true;
-
-  if (expr.id() == "sideeffect")
-    return true;
-
-  return false;
-}
-
 bool goto_convertt::has_sideeffect(const expr2tc &expr)
 {
   if (is_nil_expr(expr))
@@ -1418,7 +1412,7 @@ bool goto_convertt::has_sideeffect(const expr2tc &expr)
   // A legacy "sideeffect" exprt migrates to sideeffect2t (function_call,
   // malloc,
   // ++/--, …) OR sideeffect_assign2t (assignment / compound-assignment used as
-  // an expression); the legacy has_sideeffect treats both as side effects.
+  // an expression); the legacy has_side_effect treats both as side effects.
   if (is_sideeffect2t(expr) || is_sideeffect_assign2t(expr))
     return true;
 
@@ -1440,7 +1434,11 @@ bool goto_convertt::has_sideeffect(const expr2tc &expr)
 /// nested && at once and silently dropped its leading conjuncts (#6298).
 /// Recursing so remove_sideeffects() only ever sees a leaf keeps every conjunct
 /// and still snapshots __ESBMC_old() unconditionally at function entry.
-void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
+void goto_convertt::flatten_contract_clause(
+  exprt &clause,
+  goto_programt &dest,
+  const exprt &skip_if,
+  bool guard_effects)
 {
   // Look through an implicit typecast Clang inserts around a boolean && / ||.
   exprt *inner = &clause;
@@ -1449,26 +1447,68 @@ void goto_convertt::flatten_contract_clause(exprt &clause, goto_programt &dest)
     (inner->op0().is_and() || inner->op0().id() == "or"))
     inner = &inner->op0();
 
-  if (inner->is_and())
+  const bool is_and = inner->is_and();
+  if (is_and || inner->id() == "or")
   {
     exprt::operandst parts;
-    collect_and_conjuncts(*inner, parts);
+    if (is_and)
+      collect_and_conjuncts(*inner, parts);
+    else
+      collect_or_disjuncts(*inner, parts);
+
+    // A later operand is evaluated only if no earlier one short-circuited.
+    exprt skip = skip_if;
     for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_and_chain(parts, 0);
-    return;
-  }
-  if (inner->id() == "or")
-  {
-    exprt::operandst parts;
-    collect_or_disjuncts(*inner, parts);
-    for (auto &p : parts)
-      flatten_contract_clause(p, dest);
-    clause = rebuild_or_chain(parts, 0);
+    {
+      flatten_contract_clause(p, dest, skip, guard_effects);
+      exprt cond = p.type().is_bool() ? p : typecast_exprt(p, bool_type());
+      if (is_and)
+      {
+        exprt negated("not", bool_type());
+        negated.copy_to_operands(cond);
+        cond = negated;
+      }
+      if (skip.is_nil())
+        skip = cond;
+      else
+      {
+        exprt either("or", bool_type());
+        either.copy_to_operands(skip, cond);
+        skip = either;
+      }
+    }
+    clause = is_and ? rebuild_and_chain(parts, 0) : rebuild_or_chain(parts, 0);
     return;
   }
 
-  remove_sideeffects(clause, dest);
+  if (!guard_effects || skip_if.is_nil())
+  {
+    remove_sideeffects(clause, dest);
+    return;
+  }
+
+  // Run the operand's side effects only when it is evaluated, so a callee's
+  // own checks do not fire on a state its guard excludes (#12290). The
+  // declarations stay outside the branch.
+  goto_programt effects;
+  remove_sideeffects(clause, effects);
+  if (effects.instructions.empty())
+    return;
+
+  goto_programt body;
+  for (auto &i : effects.instructions)
+    if (i.is_decl())
+      dest.add_instruction(i);
+    else
+      body.add_instruction(i);
+
+  goto_programt::targett jump = dest.add_instruction(GOTO);
+  migrate_expr(skip_if, jump->guard);
+  jump->location.comment(guarded_effects_marker);
+  dest.destructive_append(body);
+  goto_programt::targett end = dest.add_instruction(SKIP);
+  end->location.comment(guarded_effects_marker);
+  jump->targets.push_back(end);
 }
 
 /// Lower a value-discarding `A && B` as `if (A) B;`, `A || B` as `if (!A) B;`.
@@ -1509,7 +1549,7 @@ bool goto_convertt::lower_discarded_short_circuit(
     tail.location() = expr.location();
   }
 
-  if (!has_sideeffect(tail))
+  if (!has_side_effect(tail))
     return false;
 
   const locationt location = expr.location();
@@ -1555,7 +1595,7 @@ void goto_convertt::rewrite_short_circuit_as_ternary(exprt &expr)
 
     // This is a hack for now. We need to solve this properly by
     // correctly tracking all locations through all GOTO transformations
-    op.location() = expr.location();
+    op.location() = short_circuit_operand(expr.location());
 
     if (!op.is_boolean())
     {
@@ -1584,7 +1624,6 @@ void goto_convertt::rewrite_short_circuit_as_ternary(exprt &expr)
   }
 
   expr.swap(tmp);
-  expr.location() = tmp.location();
 }
 
 void goto_convertt::remove_sideeffects(
@@ -1595,7 +1634,7 @@ void goto_convertt::remove_sideeffects(
   // Always enter for ternary (if_exprt) so that --validate-violation-witness
   // can lower sideeffect-free ternaries to IF/GOTO with the ? column recorded
   // on expr.location(), enabling column-accurate branching waypoint matching.
-  if (!has_sideeffect(expr) && expr.id() != "if")
+  if (!has_side_effect(expr) && expr.id() != "if")
     return;
 
   // Turn quantifier intrinsic calls into forall/exists expressions before the
@@ -1637,8 +1676,8 @@ void goto_convertt::remove_sideeffects(
     // IF instruction carries the ? column from expr.location(), which
     // symex_goto uses for column-accurate branching waypoint matching.
     if (
-      !has_sideeffect(to_if_expr(expr).true_case()) &&
-      !has_sideeffect(to_if_expr(expr).false_case()) &&
+      !has_side_effect(to_if_expr(expr).true_case()) &&
+      !has_side_effect(to_if_expr(expr).false_case()) &&
       !options.get_bool_option("validate-violation-witness"))
       return;
 
@@ -1809,54 +1848,32 @@ void goto_convertt::remove_sideeffects(
     {
       const symbolt *fsym = ns.lookup(expr.op0().identifier());
 
-      // In non-contract mode, drop all contract annotation calls entirely so
-      // they have zero effect on the GOTO program (no FUNCTION_CALL step, no
-      // side-effect processing of the argument).  The declarations remain in
-      // the unconditional intrinsics section so annotated files still compile.
-      if (fsym && !options.contracts_enabled())
+      if (fsym && is_unread_annotation(*fsym, expr.op1().operands()))
       {
-        const std::string &fname = id2string(fsym->name);
-        if (
-          fname == "__ESBMC_requires" || fname == "__ESBMC_ensures" ||
-          fname == "__ESBMC_assigns_impl")
-        {
-          expr.make_nil();
-          return;
-        }
+        expr.make_nil();
+        return;
       }
       if (fsym && fsym->name == "__ESBMC_loop_invariant")
       {
         exprt::operandst &args = expr.op1().operands();
-        exprt *and_expr = nullptr;
-        if (args.size() == 1 && has_sideeffect(args.front()))
+        if (args.size() == 1 && has_side_effect(args.front()))
         {
-          // Locate the && expression, looking through any implicit typecast
-          // that Clang inserts when converting the && result to _Bool.
-          if (args.front().is_and())
-            and_expr = &args.front();
-          else if (
-            args.front().id() == "typecast" &&
-            args.front().operands().size() == 1 && args.front().op0().is_and())
-            and_expr = &args.front().op0();
+          // Look through the typecast Clang inserts when converting the
+          // && / || result to _Bool.
+          const exprt &inner = args.front().id() == "typecast" &&
+                                   args.front().operands().size() == 1
+                                 ? args.front().op0()
+                                 : args.front();
 
-          if (and_expr)
+          // Keep the chain a plain and/or over temporaries; the default path
+          // lowers it to branches and the invariant would read a stale
+          // pre-loop temporary.
+          if (inner.is_and() || inner.id() == "or")
           {
-            exprt::operandst conjuncts;
-            collect_and_conjuncts(*and_expr, conjuncts);
-            for (auto &c : conjuncts)
-              remove_sideeffects(c, dest);
-            // Replace the argument with the rebuilt and-chain; drop any
-            // surrounding typecast since and(...) is already boolean.
-            args.front() = rebuild_and_chain(conjuncts, 0);
+            flatten_contract_clause(args.front(), dest, nil_exprt(), true);
+            remove_function_call(expr, dest, result_is_used);
+            return;
           }
-        }
-        // Only bypass Forall_operands when we actually rewrote the && chain;
-        // otherwise (e.g. single foo(x) or foo(x)==0) fall through to normal
-        // path.
-        if (and_expr)
-        {
-          remove_function_call(expr, dest, result_is_used);
-          return;
         }
       }
 
@@ -1867,7 +1884,7 @@ void goto_convertt::remove_sideeffects(
         (fsym->name == "__ESBMC_ensures" || fsym->name == "__ESBMC_requires"))
       {
         exprt::operandst &args = expr.op1().operands();
-        if (args.size() == 1 && has_sideeffect(args.front()))
+        if (args.size() == 1 && has_side_effect(args.front()))
         {
           exprt *inner = &args.front();
           if (
@@ -1905,7 +1922,7 @@ void goto_convertt::remove_sideeffects(
         (fsym->name == "__ESBMC_forall" || fsym->name == "__ESBMC_exists"))
       {
         exprt::operandst &args = expr.op1().operands();
-        if (args.size() == 2 && has_sideeffect(args[1]))
+        if (args.size() == 2 && has_side_effect(args[1]))
         {
           inline_calls_in_quantifier_body(args[1], max_quantifier_inline_depth);
           std::set<irep_idt> bound_vars;
@@ -2083,11 +2100,15 @@ void goto_convertt::guard_arm_destructors(
   cond = flag_expr;
 }
 
-/// clang_c_adjust promotes E1 of a compound assignment narrower than int, so
-/// it arrives as (int)x.
-static const exprt &skip_promotion(const exprt &lhs)
+/// clang_c_adjust promotes E1 of a compound assignment to the type the
+/// operation runs in, so it arrives as (int)x. Returns E1 in its own type,
+/// which is that of the assignment (C11 6.5.16p3).
+static const exprt &skip_promotion(const exprt &lhs, const typet &type)
 {
-  return lhs.is_typecast() ? lhs.op0() : lhs;
+  const exprt *object = &lhs;
+  while (object->is_typecast() && object->type() != type)
+    object = &object->op0();
+  return *object;
 }
 
 // A _Bool bit-field has the semantics of a _Bool (C11 6.7.2.1p10), but
@@ -2123,6 +2144,14 @@ static void convert_bool_bitfield_store(const exprt &lhs, exprt &rhs)
   const typet rhs_type = rhs.type();
   rhs.make_typecast(bool_type());
   rhs.make_typecast(rhs_type);
+}
+
+/// \p value is what an expression of type \p type was reduced to. A bit-field
+/// has a type of its own width, but the expression has the declared one.
+static void widen_bitfield_value(exprt &value, const typet &type)
+{
+  if (is_narrower_integer(value.type(), type))
+    value.make_typecast(type);
 }
 
 void goto_convertt::remove_assignment(
@@ -2188,7 +2217,7 @@ void goto_convertt::remove_assignment(
     // C11 compound assignments on _Atomic are RMW: the read and write must
     // happen in a single indivisible atomic section (no context-switch window
     // between the load and the store, unlike plain "x = x op y").
-    if (is_atomic_symbol(skip_promotion(lhs), ns))
+    if (is_atomic_lvalue(skip_promotion(lhs, expr.type()), ns))
       convert_assign_rmw_atomic(lhs, rhs, expr.location(), dest);
     else
     {
@@ -2201,8 +2230,8 @@ void goto_convertt::remove_assignment(
   // revert assignment in the expression to its LHS
   if (result_is_used)
   {
-    exprt lhs;
-    lhs.swap(expr.op0());
+    exprt lhs = skip_promotion(expr.op0(), expr.type());
+    widen_bitfield_value(lhs, expr.type());
     expr.swap(lhs);
   }
   else
@@ -2225,6 +2254,48 @@ static bool is_promoted_to_int(const typet &type)
   if (type.cpp_type().empty())
     return false;
   return bv_width(type) < bv_width(int_type());
+}
+
+// Fills the operands and type of the +/- step `rhs` for `expr`, a pre/post
+// increment or decrement.
+static void step_incdec_rhs(exprt &rhs, const exprt &expr, const namespacet &ns)
+{
+  const typet &op_type = ns.follow(expr.op0().type());
+
+  if (op_type.is_bool() || is_bool_bitfield(op_type))
+    make_bool_step(rhs, expr.op0(), op_type);
+  else if (
+    op_type.id() == "c_enum" || op_type.id() == "incomplete_c_enum" ||
+    is_promoted_to_int(op_type))
+  {
+    rhs.copy_to_operands(expr.op0(), gen_one(int_type()));
+    rhs.op0().make_typecast(int_type());
+    rhs.type() = int_type();
+    rhs.make_typecast(op_type);
+  }
+  else
+  {
+    typet constant_type;
+
+    if (op_type.is_pointer())
+      constant_type = index_type();
+    else if (is_number(op_type))
+      constant_type = op_type;
+    else
+    {
+      log_error(
+        "no constant one of type {}\nLocation: {}",
+        op_type.to_string(),
+        expr.location());
+      abort();
+    }
+
+    exprt constant = gen_one(constant_type);
+
+    rhs.copy_to_operands(expr.op0());
+    rhs.move_to_operands(constant);
+    rhs.type() = expr.op0().type();
+  }
 }
 
 void goto_convertt::remove_pre(
@@ -2263,46 +2334,11 @@ void goto_convertt::remove_pre(
       rhs.id("-");
   }
 
-  const typet &op_type = ns.follow(expr.op0().type());
-
-  if (op_type.is_bool() || is_bool_bitfield(op_type))
-    make_bool_step(rhs, expr.op0(), op_type);
-  else if (
-    op_type.id() == "c_enum" || op_type.id() == "incomplete_c_enum" ||
-    is_promoted_to_int(op_type))
-  {
-    rhs.copy_to_operands(expr.op0(), gen_one(int_type()));
-    rhs.op0().make_typecast(int_type());
-    rhs.type() = int_type();
-    rhs.make_typecast(op_type);
-  }
-  else
-  {
-    typet constant_type;
-
-    if (op_type.is_pointer())
-      constant_type = index_type();
-    else if (is_number(op_type))
-      constant_type = op_type;
-    else
-    {
-      log_error(
-        "no constant one of type {}\nLocation: {}",
-        op_type.to_string(),
-        expr.location());
-      abort();
-    }
-
-    exprt constant = gen_one(constant_type);
-
-    rhs.copy_to_operands(expr.op0());
-    rhs.move_to_operands(constant);
-    rhs.type() = expr.op0().type();
-  }
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 pre-increment/decrement on _Atomic is a sequentially-consistent RMW:
   // the load and store must be indivisible.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
     convert_assign_rmw_atomic(expr.op0(), rhs, expr.location(), dest);
   else
   {
@@ -2315,6 +2351,7 @@ void goto_convertt::remove_pre(
   {
     // revert to argument of pre-inc/pre-dec
     exprt tmp = expr.op0();
+    widen_bitfield_value(tmp, expr.type());
     expr.swap(tmp);
   }
   else
@@ -2344,47 +2381,12 @@ void goto_convertt::remove_post(
     expr.type().is_floatbv()));
   rhs.location() = expr.location();
 
-  const typet &op_type = ns.follow(expr.op0().type());
-
-  if (op_type.is_bool() || is_bool_bitfield(op_type))
-    make_bool_step(rhs, expr.op0(), op_type);
-  else if (
-    op_type.id() == "c_enum" || op_type.id() == "incomplete_c_enum" ||
-    is_promoted_to_int(op_type))
-  {
-    rhs.copy_to_operands(expr.op0(), gen_one(int_type()));
-    rhs.op0().make_typecast(int_type());
-    rhs.type() = int_type();
-    rhs.make_typecast(op_type);
-  }
-  else
-  {
-    typet constant_type;
-
-    if (op_type.is_pointer())
-      constant_type = index_type();
-    else if (is_number(op_type))
-      constant_type = op_type;
-    else
-    {
-      log_error(
-        "no constant one of type {}\nLocation: {}",
-        op_type.to_string(),
-        expr.location());
-      abort();
-    }
-
-    exprt constant = gen_one(constant_type);
-
-    rhs.copy_to_operands(expr.op0());
-    rhs.move_to_operands(constant);
-    rhs.type() = expr.op0().type();
-  }
+  step_incdec_rhs(rhs, expr, ns);
 
   // C11 post-increment/decrement on _Atomic is a sequentially-consistent RMW.
   // The old value and the store must be captured inside a single atomic section
   // so no other thread can observe an intermediate state.
-  if (is_atomic_symbol(expr.op0(), ns))
+  if (is_atomic_lvalue(expr.op0(), ns))
   {
     if (result_is_used)
     {
@@ -2463,8 +2465,11 @@ void goto_convertt::remove_function_call(
   // If the result of the function call is never used
   // or the return type of the invoked function is "void",
   // we can just call the above function without any
-  // further modifications.
-  if (!result_is_used || expr.type().id() == "empty")
+  // further modifications. A discarded va_arg still moves the cursor
+  // (C11 7.16.1.1p2), which only its assignment form does.
+  const bool is_va_arg = !expr.operands().empty() && expr.op0().is_symbol() &&
+                         expr.op0().identifier() == "__ESBMC_va_arg";
+  if ((!result_is_used && !is_va_arg) || expr.type().id() == "empty")
   {
     assert(expr.operands().size() == 2);
     code_function_callt call;
@@ -2573,13 +2578,37 @@ void goto_convertt::remove_function_call(
   expr = symbol_expr(new_symbol);
 }
 
-void goto_convertt::replace_new_object(const exprt &object, exprt &dest)
+/// Replace the reads of \p object in the initializer of a temporary that is
+/// part of its own initializer, as in `struct S { int a = 1; T t{a}; }`. The
+/// placeholders of another type name the temporary, or one inside it.
+static void
+replace_outer_object(const exprt &object, exprt &dest, const namespacet &ns)
+{
+  if (
+    dest.id() == "new_object" &&
+    ns.follow(dest.type()) == ns.follow(object.type()))
+    dest = object;
+  Forall_operands (it, dest)
+    replace_outer_object(object, *it, ns);
+  if (dest.id() == "sideeffect" && dest.initializer().is_not_nil())
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
+}
+
+void goto_convertt::replace_new_object(const exprt &object, exprt &dest) const
 {
   if (dest.id() == "new_object")
+  {
     dest = object;
-  else
-    Forall_operands (it, dest)
-      replace_new_object(object, *it);
+    return;
+  }
+  Forall_operands (it, dest)
+    replace_new_object(object, *it);
+  if (
+    is_class_temporary(dest) && dest.initializer().is_not_nil() &&
+    ns.follow(dest.type()) != ns.follow(object.type()))
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
 }
 
 void goto_convertt::remove_cpp_new(
@@ -2639,6 +2668,7 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
 {
   const bool aggregate =
     expr.id() == "struct" || (expr.is_constant() && expr.type().is_array());
+  const std::size_t stack_size = targets.destructor_stack.size();
 
   // TODO: evaluation order
   Forall_operands (it, expr)
@@ -2650,6 +2680,9 @@ void goto_convertt::remove_operand_sideeffects(exprt &expr, goto_programt &dest)
     if (element_temporary && it->is_symbol())
       drop_destructor(to_symbol_expr(*it), pushed);
   }
+
+  if (expr.id() == "sideeffect" && expr.statement() == "function_call")
+    note_call_temporaries(stack_size);
 }
 
 /// Unschedule the destructor call on \p object among the scope-exit entries
@@ -2676,7 +2709,7 @@ void goto_convertt::drop_destructor(
 
 void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
 {
-  if (expr.operands().size() != 1 && expr.operands().size() != 0)
+  if (expr.operands().size() != 1 && !expr.operands().empty())
     throw "temporary_object takes 0 or 1 operands";
 
   // A temporary whose value is already materialized in a symbol (e.g. the
@@ -2696,9 +2729,18 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
   new_symbol.mode = expr.mode();
 
   // declare this symbol first
+  destructor_stackt &stack = targets.destructor_stack;
+  const std::size_t stack_size = stack.size();
   code_declt decl(symbol_expr(new_symbol));
   decl.location() = expr.location();
   convert_decl(decl, dest);
+
+  // An exception that leaves the initializer finds no object to destroy, so
+  // its destructor calls have to wait until it is there ([except.ctor]/3).
+  const auto own =
+    std::find_if(stack.begin() + stack_size, stack.end(), is_destructor_entry);
+  const destructor_stackt destructors(own, stack.end());
+  stack.erase(own, stack.end());
 
   if (expr.operands().size() == 1)
   {
@@ -2725,6 +2767,8 @@ void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
     convert(to_code(initializer), tmp_program);
     dest.destructive_append(tmp_program);
   }
+
+  stack.insert(stack.end(), destructors.begin(), destructors.end());
 
   const locationt loc = expr.location();
   expr = symbol_expr(new_symbol);
@@ -2776,13 +2820,13 @@ void goto_convertt::remove_statement_expression(
     // we turn this into an assignment
     exprt e = to_code_expression(to_code(last)).expression();
     last = code_assignt(tmp_symbol_expr, e);
-    last.location() = location;
+    last.location() = std::move(location);
   }
   else if (last.statement() == "assign")
   {
     exprt e = to_code_assign(to_code(last)).lhs();
     code_assignt assignment(tmp_symbol_expr, e);
-    assignment.location() = location;
+    assignment.location() = std::move(location);
     code.operands().push_back(assignment);
   }
   else
@@ -2794,7 +2838,7 @@ void goto_convertt::remove_statement_expression(
     dest.destructive_append(tmp);
   }
 
-  expr = tmp_symbol_expr;
+  expr = std::move(tmp_symbol_expr);
 }
 
 void goto_convertt::remove_gcc_conditional_expression(

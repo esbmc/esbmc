@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: \(&raw const a\) as usize % 16 == 0
+^VERIFICATION FAILED$

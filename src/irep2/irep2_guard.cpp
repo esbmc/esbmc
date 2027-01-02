@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 #include <irep2/irep2_guard.h>
@@ -14,10 +15,9 @@ const expr2t *expr_ptr(const expr2tc &expr)
   return expr.get();
 }
 
-// Pointer-keyed membership set over a guard's divergent suffix [from, size).
-// Used by both operator-= and operator|= to test conjunct identity against
-// the other guard's suffix; node identity (the hash-consed pointer) is the
-// cheap key, matching common_pointer_prefix_size's same_pointer semantics.
+// Node pointers of the conjuncts in g's divergent suffix [from, size), for
+// operator-= and operator|=. A pointer match is a cheap sufficient test for
+// equality only: nodes are not interned, so equal conjuncts may be distinct.
 std::unordered_set<const expr2t *>
 suffix_pointer_set(const guard2tc &g, std::size_t from)
 {
@@ -28,10 +28,114 @@ suffix_pointer_set(const guard2tc &g, std::size_t from)
   return s;
 }
 
+// A guard of at most this many conjuncts is probed against the other guard's
+// membership index; longer ones fall through to the prefix walks.
+constexpr std::size_t disjoint_probe_limit = 8;
+
+// True when `small` has few conjuncts and none is structurally equal to a
+// conjunct of `big`.
+// Costs O(|small| log |big|) however long `big` is. At a loop-exit merge the
+// parked guard is long and the folded one is a single disjunction, so the
+// prefix walks and hash sets below would otherwise cost O(|big|) per merge.
+bool disjoint_from(const guard2tc &small, const guard2tc &big)
+{
+  if (small.guard_list.size() > disjoint_probe_limit)
+    return false;
+  for (const auto &c : small.guard_list)
+    if (big.guard_list.may_contain(c))
+      return false;
+  return true;
+}
+
+// g1 -= g2 leaves g1 as it is, nodes included, when either side is true or no
+// conjunct of g2 occurs in g1.
+bool nothing_to_subtract(const guard2tc &g1, const guard2tc &g2)
+{
+  return g1.is_true() || g2.is_true() || disjoint_from(g2, g1);
+}
+
+// Splits g1 and g2 into their common conjuncts and the residual of each,
+// comparing conjuncts by node pointer.
+void partition_by_pointer(
+  const guard2tc &g1,
+  const guard2tc &g2,
+  guard2tc &common,
+  guard2tc &new_g1,
+  guard2tc &new_g2)
+{
+  if (g2.guard_list.size() <= g1.guard_list.size())
+  {
+    std::unordered_set<const expr2t *> g2_remaining;
+    g2_remaining.reserve(g2.guard_list.size());
+    for (const auto &c : g2.guard_list)
+      g2_remaining.insert(expr_ptr(c));
+
+    for (const auto &c : g1.guard_list)
+    {
+      if (g2_remaining.erase(expr_ptr(c)))
+        common.guard_list.push_back(c);
+      else
+        new_g1.guard_list.push_back(c);
+    }
+
+    for (const auto &c : g2.guard_list)
+      if (g2_remaining.contains(expr_ptr(c)))
+        new_g2.guard_list.push_back(c);
+  }
+  else
+  {
+    std::unordered_set<const expr2t *> g1_remaining;
+    g1_remaining.reserve(g1.guard_list.size());
+    for (const auto &c : g1.guard_list)
+      g1_remaining.insert(expr_ptr(c));
+
+    for (const auto &c : g2.guard_list)
+      if (!g1_remaining.erase(expr_ptr(c)))
+        new_g2.guard_list.push_back(c);
+
+    for (const auto &c : g1.guard_list)
+    {
+      if (g1_remaining.contains(expr_ptr(c)))
+        new_g1.guard_list.push_back(c);
+      else
+        common.guard_list.push_back(c);
+    }
+  }
+}
+
+// Pointer identity is the fast path for symex guards; when it finds nothing in
+// common, redo the split by value to keep the historical set semantics.
+void partition_by_value_if_disjoint(
+  const guard2tc &g1,
+  const guard2tc &g2,
+  guard2tc &common,
+  guard2tc &new_g1,
+  guard2tc &new_g2)
+{
+  if (common.is_true())
+  {
+    std::unordered_set<expr2tc, irep2_hash> g2_set(
+      g2.guard_list.begin(), g2.guard_list.end());
+
+    new_g1.guard_list.clear();
+    new_g2.guard_list.clear();
+    for (const auto &c : g1.guard_list)
+    {
+      if (g2_set.erase(c))
+        common.guard_list.push_back(c);
+      else
+        new_g1.guard_list.push_back(c);
+    }
+
+    for (const auto &c : g2.guard_list)
+      if (g2_set.contains(c))
+        new_g2.guard_list.push_back(c);
+  }
+}
+
 #ifndef NDEBUG
-// Reference O(N) element scan of the shared conjunct prefix. Kept only to
-// assert the O(Δ) cached-base version below stays in lock-step with it; the
-// fast version replaces it in release builds.
+// O(N) element scan of the shared conjunct prefix. Debug-only: a cross-check
+// for the O(Δ) version below.
 std::size_t
 common_pointer_prefix_size_scan(const guard2tc &g1, const guard2tc &g2)
 {
@@ -50,17 +154,15 @@ common_pointer_prefix_size_scan(const guard2tc &g1, const guard2tc &g2)
 }
 #endif
 
-// Length of the shared conjunct prefix of g1 and g2, found in O(Δ) (Δ = the
-// divergent suffix lengths) via the cached left-leaning and-chain rather than
-// an O(N) element scan. g1 and g2 are typically siblings — a long shared
-// prefix P (the deeply-nested side_1 sub-chain, hash-consed and shared between
-// both bases) plus short divergent suffixes at the top. We descend the deeper
-// base by the depth difference, then lockstep down side_1 until the two nodes
-// are the same pointer. Returning the count ONLY when same_pointer confirms
-// convergence makes the result identical to the element scan in every case
-// (single-conjunct leaves, strict prefix, no common prefix, empty guards):
-// a non-converged exit means no confirmed shared conjunct, so the answer is
-// the prefix up to that point.
+// Length of a shared conjunct prefix of g1 and g2, found in O(Δ) (Δ = the
+// divergent suffix lengths) from the cached left-leaning and-chains. Sibling
+// guards share the and-chain nodes of their common prefix, so we descend the
+// deeper base by the depth difference, then both in lockstep down side_1 until
+// they reach the same node. Only that proves a shared prefix; otherwise the
+// result is 0.
+//
+// The result never exceeds the element scan's. It can be shorter when the
+// guards hold the same conjuncts in separately built chains.
 std::size_t common_pointer_prefix_size(const guard2tc &g1, const guard2tc &g2)
 {
   std::size_t n1 = g1.guard_list.size();
@@ -74,49 +176,42 @@ std::size_t common_pointer_prefix_size(const guard2tc &g1, const guard2tc &g2)
     // The bases are the canonical and-chains; descend side_1 (older conjuncts).
     expr2tc a = g1;
     expr2tc b = g2;
-    std::size_t da = n1, db = n2;
+    std::size_t da = n1;
+    std::size_t db = n2;
     while (da > db && is_and2t(a))
     {
-      a = to_and2t(a).side_1;
+      a = to_and2t(std::as_const(a)).side_1;
       --da;
     }
     while (db > da && is_and2t(b))
     {
-      b = to_and2t(b).side_1;
+      b = to_and2t(std::as_const(b)).side_1;
       --db;
     }
     // da == db now (the common depth). Lockstep until the nodes coincide.
     while (!same_pointer(a, b) && is_and2t(a) && is_and2t(b))
     {
-      a = to_and2t(a).side_1;
-      b = to_and2t(b).side_1;
+      a = to_and2t(std::as_const(a)).side_1;
+      b = to_and2t(std::as_const(b)).side_1;
       --da;
     }
-    // Only a same_pointer convergence confirms a shared conjunct prefix; a
-    // walk that bottomed out at non-matching leaves means the prefix ends
-    // before them (the element scan would stop there too).
+    // Only reaching the same node confirms a shared conjunct prefix.
     result = same_pointer(a, b) ? da : 0;
   }
 
-  // The O(Δ) walk must agree with the reference O(N) scan; assert it in debug
-  // builds (validated equal across single-threaded, deep-unwind and concurrent
-  // runs — tens of thousands of calls, zero divergence). Kept for a release
-  // cycle before deleting the scan, since the base/guard_list invariant the
-  // walk relies on is observed but not statically enforced.
+  // The walk is expected to agree with the O(N) scan. It does for guards that
+  // share chain nodes, but not for equal conjuncts in separately built chains
+  // (see above), where this assert fires although the shorter prefix is valid.
   assert(result == common_pointer_prefix_size_scan(g1, g2));
   return result;
 }
 
 #ifndef NDEBUG
-// cached_prefix_expr decides the prefix relationship from the cached
-// and-chain base alone (a pointer walk down side_1). That is sound only
-// because build_guard_expr produces a canonical left-leaning chain, so
-// base equality implies the flattened conjunct sequences match
-// element-wise. This predicate makes that implicit invariant explicit:
-// callers that slice guard_list at prefix.size() on the strength of a
-// cached_prefix_expr hit assert it, turning a hypothetical hash-cons
-// aliasing corruption into a loud test failure instead of a silently
-// wrong path condition. Debug-only; compiled out of release builds.
+// cached_prefix_expr decides the prefix relation from the and-chain base alone.
+// That is sound only because the chain is always left-leaning and in list
+// order, so equal base nodes imply element-wise equal conjunct lists. Callers
+// that slice guard_list at prefix.size() after a hit assert that here, because
+// a violation would silently give a wrong path condition. Debug-only.
 bool guard_list_prefix_matches(const guard2tc &prefix, const guard2tc &guard)
 {
   if (prefix.guard_list.size() > guard.guard_list.size())
@@ -155,7 +250,7 @@ bool cached_prefix_expr(
   {
     if (!is_and2t(cur))
       return false;
-    cur = to_and2t(cur).side_1;
+    cur = to_and2t(std::as_const(cur)).side_1;
   }
 
   if (!same_pointer(cur, prefix))
@@ -192,7 +287,7 @@ bool cached_prefix_expr_at(
   {
     if (!is_and2t(cur))
       return false;
-    cur = to_and2t(cur).side_1;
+    cur = to_and2t(std::as_const(cur)).side_1;
   }
 
   prefix_expr = cur;
@@ -202,10 +297,9 @@ bool cached_prefix_expr_at(
 
 expr2tc guard2tc::as_expr() const
 {
-  // Mutators maintain the expr2tc base so it already matches the
-  // current chain for size >= 1: single conjunct → that conjunct,
-  // multi → and-chain. Only the empty-list case needs a translation
-  // (base stays nil so default-constructed guards don't allocate).
+  // Mutators keep the expr2tc base equal to the and-chain of the conjuncts.
+  // Only the empty list needs translating: its base stays nil so that
+  // default-constructed guards don't allocate.
   if (is_true())
     return gen_true_expr();
   return *this;
@@ -213,22 +307,16 @@ expr2tc guard2tc::as_expr() const
 
 void guard2tc::add(const expr2tc &expr)
 {
-  // Fast path: the input is a non-and2t leaf. No worklist needed —
-  // skip straight to the single-conjunct insertion. This is the
-  // overwhelmingly common case (typical add() call in symex passes
-  // a freshly-computed branch condition that's a symbol, equality,
-  // or other non-and leaf).
+  // Fast path for the common case: a non-and2t leaf needs no worklist.
   if (!is_and2t(expr))
   {
     add_leaf(expr);
     return;
   }
 
-  // Slow path: input has nested and2ts to unfold. Use a heap
-  // worklist instead of recursion so a deep left-leaning chain
-  // (which symex can build) doesn't blow the thread stack at ~10k+
-  // levels. Depth-first, left-side first, so leaf order matches
-  // the historic recursive version.
+  // Unfold nested and2ts with a heap worklist: symex can build left-leaning
+  // chains deep enough (~10k+ levels) to overflow the stack under recursion.
+  // Depth-first, side_1 before side_2, to keep the conjuncts in order.
   std::vector<expr2tc> worklist;
   worklist.push_back(expr);
   while (!worklist.empty())
@@ -333,7 +421,7 @@ void guard2tc::append(const guard2tc &other)
 
 guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
 {
-  if (g1.is_true() || g2.is_true())
+  if (nothing_to_subtract(g1, g2))
     return g1;
 
   // O(Δ) shared-prefix length via the cached and-chain (see
@@ -366,7 +454,7 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
     for (std::size_t i = prefix_size; i < g1.guard_list.size(); ++i)
     {
       const expr2tc &c = g1.guard_list[i];
-      if (g2_suffix.find(expr_ptr(c)) != g2_suffix.end())
+      if (g2_suffix.contains(expr_ptr(c)))
         continue;
 
       if (!built_g2_suffix_exprs)
@@ -377,7 +465,7 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
         built_g2_suffix_exprs = true;
       }
 
-      if (g2_suffix_exprs.find(c) == g2_suffix_exprs.end())
+      if (!g2_suffix_exprs.contains(c))
         diff.push_back(c);
     }
 
@@ -385,12 +473,11 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
     return g1;
   }
 
-  // Hot symex phi path: tmp_guard is commonly a guard that was copied
-  // from cur_state->guard and then extended by one branch conjunct. The
-  // cached and-chain preserves that copy/append relation structurally:
+  // Hot symex phi path: tmp_guard is commonly a copy of cur_state->guard
+  // extended by one branch conjunct, so
   //   extended.base == and2tc(prefix.base, new_conjunct)
-  // Detect it before the hash-set fallback so g1 -= prefix builds only
-  // the small suffix instead of scanning and rebuilding the whole guard.
+  // Detecting this lets g1 -= prefix build only the small suffix instead of
+  // scanning and rebuilding the whole guard.
   expr2tc prefix_expr;
   if (cached_prefix_expr(g2, g1, prefix_expr))
   {
@@ -404,8 +491,6 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
       return g1;
     }
 
-    // g2's conjuncts occupy g1's first |g2| positions: the shared suffix
-    // is the difference.
     g1.set_guard_list_and_rebuild(g1.guard_list.suffix(g2.guard_list.size()));
     return g1;
   }
@@ -416,17 +501,15 @@ guard2tc &operator-=(guard2tc &g1, const guard2tc &g2)
     return g1;
   }
 
-  // Set difference by hashed membership: result is conjuncts in g1
-  // not in g2. Order-independent, so it stays correct regardless of
-  // how the two guards' lists were built up (which std::set_difference
-  // is NOT — it requires sorted ranges, and guard_list is in
-  // insertion order).
+  // Set difference (g1 minus g2) by hashed membership. std::set_difference
+  // does not apply: it needs sorted ranges, and guard_list is in insertion
+  // order.
   std::unordered_set<expr2tc, irep2_hash> g2_set(
     g2.guard_list.begin(), g2.guard_list.end());
 
   guard_seq diff;
   for (const auto &c : g1.guard_list)
-    if (g2_set.find(c) == g2_set.end())
+    if (!g2_set.contains(c))
       diff.push_back(c);
 
   g1.set_guard_list_and_rebuild(std::move(diff));
@@ -444,21 +527,29 @@ guard2tc &operator|=(guard2tc &g1, const guard2tc &g2)
     return g1;
   }
 
-  // Fast structural subsumption before the set-algebra fallback. Guards
-  // grown by copy-then-add share the old cached and-chain as the left
-  // operand of the new chain, so ordered prefix cases can be detected by
-  // walking only the appended suffix.
+  // No common conjunct: the disjunction has nothing to factor out.
+  const bool g1_smaller = g1.guard_list.size() <= g2.guard_list.size();
+  if (g1_smaller ? disjoint_from(g1, g2) : disjoint_from(g2, g1))
+  {
+    expr2tc or_expr = or2tc(g1.as_expr(), g2.as_expr());
+    if (g1.is_single_symbol() && g2.is_single_symbol())
+      simplify(or_expr);
+    g1.make_true();
+    g1.add(or_expr);
+    return g1;
+  }
+
+  // Subsumption by a cached prefix: a guard grown by copy-then-add keeps the
+  // old and-chain as the left operand of the new one, so only the appended
+  // suffix needs walking.
   expr2tc prefix_expr;
   if (cached_prefix_expr(g1, g2, prefix_expr))
     return g1;
 
   if (cached_prefix_expr(g2, g1, prefix_expr))
   {
-    // g2 ⊆ g1 (g2 is a cached prefix), so g1 ⇒ g2 and g1 || g2 ≡ g2.
-    // cached_prefix_expr already walked g1's chain to the node spanning
-    // g2's conjuncts, so prefix_expr *is* the correct base for the result
-    // — install it directly instead of rebuilding the and-chain from the
-    // copied list (mirrors the set_guard_list_and_base path below).
+    // g2 is a cached prefix of g1, so g1 ⇒ g2 and g1 || g2 ≡ g2. prefix_expr
+    // is already the and-chain of g2's conjuncts; install it, don't rebuild.
     assert(guard_list_prefix_matches(g2, g1));
     guard_seq prefix_list(g2.guard_list);
     g1.set_guard_list_and_base(std::move(prefix_list), prefix_expr);
@@ -505,7 +596,7 @@ guard2tc &operator|=(guard2tc &g1, const guard2tc &g2)
 
       std::vector<expr2tc> new_g2_list;
       for (std::size_t i = prefix_size; i < g2.guard_list.size(); ++i)
-        if (g2_suffix.count(expr_ptr(g2.guard_list[i])))
+        if (g2_suffix.contains(expr_ptr(g2.guard_list[i])))
           new_g2_list.push_back(g2.guard_list[i]);
 
       g1.set_guard_list_and_base(
@@ -533,90 +624,30 @@ guard2tc &operator|=(guard2tc &g1, const guard2tc &g2)
     }
   }
 
+  return guard2tc::or_by_common_conjuncts(g1, g2);
+}
+
+guard2tc &guard2tc::or_by_common_conjuncts(guard2tc &g1, const guard2tc &g2)
+{
   // g1 || g2 == common && (g1' || g2'), where common is the conjunct
-  // intersection and g1'/g2' are the residuals. Guard conjuncts are
-  // hash-consed, so pointer identity is the cheap membership key here:
-  // it avoids re-hashing long expression trees on every loop-back merge.
+  // intersection and g1'/g2' are the residuals. Pointer comparison avoids
+  // re-hashing long expression trees on every loop-back merge. It can miss
+  // equal conjuncts held in distinct nodes, which only factors out less;
+  // partition_by_value_if_disjoint retries by value when it finds none.
   guard2tc common;
   guard2tc new_g1;
   guard2tc new_g2;
 
-  if (g2.guard_list.size() <= g1.guard_list.size())
-  {
-    std::unordered_set<const expr2t *> g2_remaining;
-    g2_remaining.reserve(g2.guard_list.size());
-    for (const auto &c : g2.guard_list)
-      g2_remaining.insert(expr_ptr(c));
+  partition_by_pointer(g1, g2, common, new_g1, new_g2);
+  partition_by_value_if_disjoint(g1, g2, common, new_g1, new_g2);
 
-    for (const auto &c : g1.guard_list)
-    {
-      if (g2_remaining.erase(expr_ptr(c)))
-        common.guard_list.push_back(c);
-      else
-        new_g1.guard_list.push_back(c);
-    }
-
-    for (const auto &c : g2.guard_list)
-      if (g2_remaining.count(expr_ptr(c)))
-        new_g2.guard_list.push_back(c);
-  }
-  else
-  {
-    std::unordered_set<const expr2t *> g1_remaining;
-    g1_remaining.reserve(g1.guard_list.size());
-    for (const auto &c : g1.guard_list)
-      g1_remaining.insert(expr_ptr(c));
-
-    for (const auto &c : g2.guard_list)
-      if (!g1_remaining.erase(expr_ptr(c)))
-        new_g2.guard_list.push_back(c);
-
-    for (const auto &c : g1.guard_list)
-    {
-      if (g1_remaining.count(expr_ptr(c)))
-        new_g1.guard_list.push_back(c);
-      else
-        common.guard_list.push_back(c);
-    }
-  }
-
-  if (common.is_true())
-  {
-    // Pointer identity is the fast path for symex guards, but preserve the
-    // historical set semantics for independently-created equal expressions.
-    std::unordered_set<expr2tc, irep2_hash> g2_set(
-      g2.guard_list.begin(), g2.guard_list.end());
-
-    new_g1.guard_list.clear();
-    new_g2.guard_list.clear();
-    for (const auto &c : g1.guard_list)
-    {
-      if (g2_set.erase(c))
-        common.guard_list.push_back(c);
-      else
-        new_g1.guard_list.push_back(c);
-    }
-
-    for (const auto &c : g2.guard_list)
-      if (g2_set.count(c))
-        new_g2.guard_list.push_back(c);
-  }
-
-  // If either residual is empty, that side equals `common` itself, so
-  // the disjunction reduces to `common || (common && other) ≡ common`.
-  // Skip the or2tc construction and chain-extend entirely. Covers the
-  // pathological case where one guard is a prefix of the other (a
-  // common pattern at branch joins where one side adds extra
-  // conjuncts), and the identical-set case. This is the hot path at
-  // loop-back merges: one guard is the other plus a fresh branch
-  // conjunct, so exactly one residual is empty.
+  // An empty residual means that side equals `common`, so the disjunction is
+  // `common || (common && other) ≡ common`. This is the hot path at loop-back
+  // merges, where one guard is the other plus a fresh branch conjunct.
   //
-  // The whole point of this branch is to avoid an O(N) rebuild. When
-  // `common` has the same conjuncts as `g1` (i.e. nothing went into
-  // new_g1), g1's cached and-chain is already correct — keep it instead
-  // of rebuilding common's chain from scratch. That turns the dominant
-  // merge case from O(N) to O(1) on the base, which is what makes deep
-  // unwinding scale linearly rather than quadratically.
+  // When nothing went into new_g1, common == g1 and g1's cached and-chain is
+  // already correct. Keeping it makes the dominant merge O(1) instead of O(N)
+  // on the base, so deep unwinding scales linearly, not quadratically.
   if (new_g1.is_true())
     return g1; // common == g1, base unchanged
 
@@ -638,7 +669,7 @@ guard2tc &operator|=(guard2tc &g1, const guard2tc &g2)
   // (e.g. `a || !a` → true); ask the simplifier.
   expr2tc or_expr = or2tc(new_g1.as_expr(), new_g2.as_expr());
   if (new_g1.is_single_symbol() && new_g2.is_single_symbol())
-    simplify(or_expr);
+    ::simplify(or_expr);
 
   // common already has its and-chain materialised; move it into g1
   // (transfers vector + cached chain without per-element refcount
@@ -656,20 +687,14 @@ void guard2tc::dump() const
 
 bool operator==(const guard2tc &g1, const guard2tc &g2)
 {
-  // Fast equality #1: same underlying node. Copy of the same guard or
-  // a self-compare hits this — extremely cheap, two pointer reads.
-  // Both nil also matches (two empty/true guards). The cached chain
-  // is deterministic in guard_list, so shared base ⇒ matching list
-  // under our mutator invariants.
+  // Same base node (or both nil: two true guards). The base determines the
+  // conjunct list under the mutator invariants, so the lists match too.
   if (same_pointer(g1, g2))
     return true;
 
-  // Fast inequality: if both guards have a cached crc and they differ,
-  // the underlying and-chains differ, so the conjuncts must too. This
-  // turns repeated comparisons of long guards (e.g. in symex state
-  // dedup) into an O(1) atomic load instead of a vector walk. The crc
-  // is computed lazily, so we only get the shortcut when something
-  // else has already hashed the guard.
+  // Differing cached crcs prove the guards differ without walking the lists
+  // (e.g. in symex state dedup). The crc is computed lazily, so this applies
+  // only when something has already hashed both guards.
   if (!is_nil_expr(g1) && !is_nil_expr(g2))
   {
     size_t c1 = g1->crc_val.load(std::memory_order_acquire);

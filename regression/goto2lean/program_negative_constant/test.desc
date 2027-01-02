@@ -1,0 +1,5 @@
+CORE
+main.c
+--goto2lean --goto2lean-program
+\(\.lit \(BitVec\.ofInt 32 \(-3\)\)\)
+^    \.goto \(\.not \(\.cmp \.eq x0 \(\.neg \(\.lit 1#32\)\)\)\) 9, -- 7$

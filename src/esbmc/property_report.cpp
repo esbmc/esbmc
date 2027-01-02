@@ -82,11 +82,16 @@ collect_library_assertion_files(const goto_functionst &goto_functions)
   return files;
 }
 
+static bool same_position(const property_rowt &a, const property_rowt &b)
+{
+  return std::tie(a.file, a.function, a.line, a.column) ==
+         std::tie(b.file, b.function, b.line, b.column);
+}
+
 static bool
 same_position_and_text(const property_rowt &a, const property_rowt &b)
 {
-  return std::tie(a.file, a.function, a.line, a.column, a.description) ==
-         std::tie(b.file, b.function, b.line, b.column, b.description);
+  return same_position(a, b) && a.description == b.description;
 }
 
 // Assertions that share a description and a position would otherwise print as
@@ -106,6 +111,27 @@ static void label_by_condition(
       first[k].description += " [" + text[k] + "]";
 }
 
+// `*p + *q` raises checks about two pointers at one position. A check raised
+// for only one of them has a unique description but still has to say which
+// (#13099). So does one that reads like a check about no pointer in particular.
+static void label_by_pointer(
+  std::vector<property_rowt>::iterator first,
+  std::vector<property_rowt>::iterator last,
+  const std::function<std::string(const expr2tc &)> &render)
+{
+  std::set<expr2tc> pointers;
+  for (auto it = first; it != last; ++it)
+    if (!is_nil_expr(it->pointer))
+      pointers.insert(it->pointer);
+  if (
+    pointers.size() < 2 &&
+    std::adjacent_find(first, last, same_position_and_text) == last)
+    return;
+  for (auto it = first; it != last; ++it)
+    if (!is_nil_expr(it->pointer))
+      it->description += " [" + render(it->pointer) + "]";
+}
+
 std::vector<property_rowt> build_property_rows(
   const std::map<std::string, property_resultt> &verdicts,
   const std::set<std::string> &library_files,
@@ -117,7 +143,7 @@ std::vector<property_rowt> build_property_rows(
   for (const auto &[key, result] : verdicts)
   {
     property_rowt row;
-    row.library = library_files.count(result.loc.file) != 0;
+    row.library = library_files.contains(result.loc.file);
     row.file = result.loc.file;
     row.function = result.loc.function;
     row.line = result.loc.line;
@@ -126,6 +152,8 @@ std::vector<property_rowt> build_property_rows(
     row.verdict = result.verdict;
     row.instruction = result.loc.instruction;
     row.condition = result.loc.condition;
+    row.pointer = result.loc.pointer;
+    row.property_class = result.loc.property_class;
     // A property recorded before this ran carries no structured location; the
     // key still describes it, so fall back to that rather than dropping a row.
     row.description =
@@ -141,6 +169,24 @@ std::vector<property_rowt> build_property_rows(
     rows.push_back(std::move(row));
   }
 
+  for (const auto &[key, result] : goto_functionst::unselected_claims)
+  {
+    if (verdicts.contains(key))
+      continue;
+    property_rowt row;
+    row.unselected = true;
+    row.library = library_files.contains(result.loc.file);
+    row.file = result.loc.file;
+    row.function = result.loc.function;
+    row.line = result.loc.line;
+    row.column = result.loc.column;
+    row.instruction = result.loc.instruction;
+    row.condition = result.loc.condition;
+    row.pointer = result.loc.pointer;
+    row.description = result.loc.description;
+    rows.push_back(std::move(row));
+  }
+
   std::sort(
     rows.begin(),
     rows.end(),
@@ -152,7 +198,8 @@ std::vector<property_rowt> build_property_rows(
                a.line,
                a.column,
                a.description,
-               a.instruction) <
+               a.instruction,
+               a.pointer) <
              std::tie(
                b.library,
                b.file,
@@ -160,7 +207,8 @@ std::vector<property_rowt> build_property_rows(
                b.line,
                b.column,
                b.description,
-               b.instruction);
+               b.instruction,
+               b.pointer);
     });
 
   std::unordered_map<std::string, unsigned> counters;
@@ -170,19 +218,35 @@ std::vector<property_rowt> build_property_rows(
     // would point the reader at code they are not in.
     const std::string stem =
       (row.function.empty() ? std::string("global") : row.function) + "." +
-      property_class(row.description);
+      (row.property_class.empty() ? property_class(row.description)
+                                  : row.property_class);
     row.id = stem + "." + std::to_string(++counters[stem]);
   }
 
-  for (size_t i = 0; i < rows.size();)
-  {
-    size_t j = i + 1;
-    while (j < rows.size() && same_position_and_text(rows[i], rows[j]))
-      ++j;
-    if (j - i > 1 && render_condition)
-      label_by_condition(rows.begin() + i, rows.begin() + j, render_condition);
-    i = j;
-  }
+  rows.erase(
+    std::remove_if(
+      rows.begin(),
+      rows.end(),
+      [](const property_rowt &r) { return r.unselected; }),
+    rows.end());
+
+  if (!render_condition)
+    return rows;
+
+  const auto label_groups = [&](const auto &same_group, const auto &label) {
+    for (auto first = rows.begin(); first != rows.end();)
+    {
+      const auto last =
+        std::find_if_not(first, rows.end(), [&](const property_rowt &row) {
+          return same_group(*first, row);
+        });
+      if (last - first > 1)
+        label(first, last, render_condition);
+      first = last;
+    }
+  };
+  label_groups(same_position_and_text, label_by_condition);
+  label_groups(same_position, label_by_pointer);
 
   return rows;
 }

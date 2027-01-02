@@ -1,6 +1,5 @@
-// esbmc/esbmc#7025 residual: Mid keeps the nested "@base@" layout while D is
-// flattened, so no member name is shared between the two and the upcast to
-// Mid is left unadjusted.
+// esbmc/esbmc#7025 residual: Mid is a non-first base with a base of its own,
+// and the upcast to Mid must reach Mid's members.
 #include <cassert>
 
 struct V

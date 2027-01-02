@@ -97,6 +97,13 @@ public:
   // the rest). Static for the same reason reached_claims is: goto_symext holds
   // goto_functionst by const reference. Cleared at the start of each run.
   static property_verdict_tablet property_verdicts;
+  // The answers of the checks --report-property-class keeps out of the
+  // verdict, filled the same two ways.
+  static property_verdict_tablet reported_verdicts;
+  // The assertions --claim removed from the program, keyed as a verdict is.
+  // The report numbers a property among all of them, so a selected claim keeps
+  // the id it has in a full run.
+  static std::map<std::string, property_resultt> unselected_claims;
 
   // Serialises clear_verified_claims_in_goto across parallel multi-property
   // claims, which may concurrently make_skip() the same assert instruction.
@@ -136,7 +143,28 @@ public:
 
 void get_local_identifiers(const goto_functiont &, std::set<irep_idt> &dest);
 
+/// Every function whose address the program takes, whether in a function
+/// body or in a static initialiser -- a virtual table is the latter. A call
+/// through a pointer can only land on one of these.
+std::set<irep_idt>
+collect_address_taken(const goto_functionst &gf, const contextt &context);
+
 bool spawns_threads(const goto_functionst &goto_functions);
+
+/// Whether \p ins calls a library function that does not return.
+bool ends_program(const goto_programt::instructiont &ins);
+
+/// Whether \p call returns or ends the program, and assigns nothing, as calling
+/// `void f(int c) { if (!c) abort(); }` does.
+bool call_has_no_effect(
+  const goto_programt::instructiont &call,
+  const goto_functionst &goto_functions);
+
+/// Whether the whole effect of \p call, `f(c);`, is to fail an assertion when c
+/// is zero, whether or not it then ends the program.
+bool asserts_argument(
+  const expr2tc &call,
+  const goto_functionst &goto_functions);
 
 /// The functions the entry point may reach, calls through function pointers
 /// included: every function named in a reachable body.

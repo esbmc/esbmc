@@ -1,0 +1,3 @@
+regression/ir-ra/ra-nearbyint-constant
+regression/python/ir_ieee_float_mod_constant
+regression/python/ir_ieee_float_mod_constant_fail

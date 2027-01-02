@@ -1,0 +1,5 @@
+CORE
+main.py
+
+^VERIFICATION FAILED$
+^  FAILED .*  the truth value of a prediction is not modelled by ESBMC$

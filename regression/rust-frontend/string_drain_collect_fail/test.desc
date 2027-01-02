@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  assertion failed: taken == "ad"$
+^VERIFICATION FAILED$

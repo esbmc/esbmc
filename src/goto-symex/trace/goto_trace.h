@@ -2,10 +2,11 @@
 #define CPROVER_GOTO_SYMEX_GOTO_TRACE_H
 
 #include <fstream>
-#include <goto-programs/goto_program.h>
+#include <goto-programs/goto_functions.h>
 #include <goto-symex/equation/symex_target.h>
 
 #include <map>
+#include <optional>
 #include <irep2/irep2.h>
 #include <util/irep/migrate.h>
 #include <util/config/cmdline.h>
@@ -63,6 +64,10 @@ public:
    * symbol no earlier step computed from constants. */
   bool nondet_dependent = true;
 
+  /* For a branching step: whether it tests one operand of a && or ||
+   * condition, whose own direction is not the condition's. */
+  bool condition_operand = false;
+
   // for assert
   std::string comment;
 
@@ -81,11 +86,38 @@ public:
    * else to record them from (#7858). */
   std::list<std::pair<expr2tc, expr2tc>> nondet_reads;
 
+  /* For a violated data race assert: the access by another thread that set the
+   * race flag slot the assert reads, i.e. the other half of the race. */
+  struct accesst
+  {
+    goto_programt::const_targett pc;
+    std::vector<stack_framet> stack_trace;
+  };
+  std::optional<accesst> racing_access;
+
+  /* The threads spawned since the previous step, in creation order: each
+   * thread's number, the spawning thread's, the spawning call, and how many
+   * of nondet_returns came before it. */
+  struct spawnt
+  {
+    unsigned thread_nr;
+    unsigned parent_nr;
+    accesst call;
+    size_t nondet_returns_before;
+  };
+  std::list<spawnt> spawns;
+
   /* The nondet calls made since the previous step, this one included: each
-   * call's ')' paired with the value it returned. A call nested in an
-   * expression returns into a hidden temporary with no step of its own, so a
-   * witness has nothing else to record it from (#9881). */
-  std::list<std::pair<locationt, expr2tc>> nondet_returns;
+   * call's ')', the value it returned and the thread that made it. A call
+   * nested in an expression returns into a hidden temporary with no step of
+   * its own, so a witness has nothing else to record it from (#9881). */
+  struct nondet_returnt
+  {
+    locationt rparen;
+    expr2tc value;
+    unsigned thread_nr;
+  };
+  std::list<nondet_returnt> nondet_returns;
 
   // for OUTPUT
   std::string format_string;
@@ -103,7 +135,7 @@ class goto_tracet
 {
 public:
   typedef std::list<goto_trace_stept> stepst;
-  typedef std::map<std::string, std::string, std::less<std::string>> mid;
+  typedef std::map<std::string, std::string, std::less<>> mid;
   stepst steps;
   std::string mode;
 
@@ -115,11 +147,6 @@ public:
 
   void output(const class namespacet &ns, std::ostream &out) const;
 };
-
-void show_goto_trace_gui(
-  std::ostream &out,
-  const namespacet &ns,
-  const goto_tracet &goto_trace);
 
 /// \param reachability_trace when true the closing ASSERT step is rendered as
 ///   a reached location rather than a violated property. Coverage runs use
@@ -153,6 +180,7 @@ void violation_yaml_goto_trace(
   optionst &options,
   const namespacet &ns,
   const goto_tracet &goto_trace,
+  const goto_functionst &goto_functions,
   const std::string &output_path_override = "");
 
 /// Write a YAML violation witness for a non-terminating execution: one cycle
@@ -164,14 +192,16 @@ void correctness_graphml_goto_trace(
   const namespacet &ns,
   const goto_tracet &goto_trace);
 
-/// @p transition_invariants are (loop head, C expression) pairs written as
-/// loop_transition_invariant entries.
+/// @p transition_invariants and @p loop_invariants are (loop head, C
+/// expression) pairs written as loop_transition_invariant and loop_invariant
+/// entries.
 void correctness_yaml_goto_trace(
   optionst &options,
   const namespacet &ns,
   const goto_tracet &goto_trace,
   const std::vector<std::pair<locationt, std::string>> &transition_invariants =
-    {});
+    {},
+  const std::vector<std::pair<locationt, std::string>> &loop_invariants = {});
 
 /// Write the correctness witnesses (GraphML and/or YAML) the options request.
 void write_correctness_witnesses(
@@ -179,14 +209,12 @@ void write_correctness_witnesses(
   const namespacet &ns,
   const goto_tracet &goto_trace,
   const std::vector<std::pair<locationt, std::string>> &transition_invariants =
-    {});
+    {},
+  const std::vector<std::pair<locationt, std::string>> &loop_invariants = {});
 
-void generate_goto_trace_in_correctness_graphml_format(
-  std::string &witness_output,
-  bool is_detailed_mode,
-  int &specification,
-  const namespacet &ns,
-  const goto_tracet &goto_trace);
+/// A trace value as text. Under --ir a bit-vector is not bounded by its width,
+/// so it is printed as the model's integer rather than wrapped by from_expr.
+std::string trace_value_string(const namespacet &ns, const expr2tc &value);
 
 void counterexample_value(
   std::ostream &out,
@@ -195,13 +223,13 @@ void counterexample_value(
   const expr2tc &value);
 
 void generate_html_report(
-  const std::string_view uuid,
+  std::string_view uuid,
   const namespacet &ns,
   const goto_tracet &goto_trace,
   const optionst &options);
 
 void generate_json_report(
-  const std::string_view uuid,
+  std::string_view uuid,
   const namespacet &ns,
   const goto_tracet &goto_trace);
 

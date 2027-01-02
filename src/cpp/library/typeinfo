@@ -8,7 +8,7 @@
 // By providing our own model with a concrete char* field, we ensure:
 //   - The struct layout matches the two operands emitted by CXXTypeidExprClass:
 //       op0 = address_of(type_name_string)   → const char* __name
-//       op1 = gen_zero(pointer_type())        → void* __impl (zero placeholder)
+//       op1 = a null or vtable pointer          → const void* __impl
 //   - operator==() compares string pointers directly (no strcmp needed).
 //   - name() returns a concrete, dereferenceable char*.
 //
@@ -31,7 +31,7 @@ class type_info
   const char *__name;
 
   // Field 1: ABI placeholder (vtable pointer in real implementations).
-  // CXXTypeidExprClass fills this with gen_zero(pointer_type()) = null.
+  // CXXTypeidExprClass fills this with a null pointer of this type.
   const void *__impl;
 
   type_info(const type_info &) = delete;

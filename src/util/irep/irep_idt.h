@@ -17,12 +17,6 @@ public:
   {
   }
 
-  // this is safe for static objects
-  constexpr static irep_idt make_from_table_index(unsigned no)
-  {
-    return irep_idt(no);
-  }
-
   // this one is not safe for static objects
   irep_idt(const char *s) : no(get_string_pool()[s])
   {
@@ -51,42 +45,42 @@ public:
     return has_suffix(std::string_view(s.as_string()), suffix);
   }
 
-  inline bool empty() const
+  bool empty() const
   {
     return no == 0; // string 0 is exactly the empty string
   }
 
-  inline char operator[](size_t i) const
+  char operator[](size_t i) const
   {
     return as_string()[i];
   }
 
   // the address returned is guaranteed to be stable
-  inline const char *c_str() const
+  const char *c_str() const
   {
     return as_string().c_str();
   }
 
-  inline size_t size() const
+  size_t size() const
   {
     return as_string().size();
   }
 
   // ordering -- not the same as lexicographical ordering
 
-  inline bool operator<(const irep_idt &b) const
+  bool operator<(const irep_idt &b) const
   {
     return no < b.no;
   }
 
   // comparison with same type
 
-  inline bool operator==(const irep_idt &b) const
+  bool operator==(const irep_idt &b) const
   {
     return no == b.no;
   } // really fast equality testing
 
-  inline bool operator!=(const irep_idt &b) const
+  bool operator!=(const irep_idt &b) const
   {
     return no != b.no;
   } // really fast equality testing
@@ -142,20 +136,20 @@ public:
 
   // modifying
 
-  inline void clear()
+  void clear()
   {
     no = 0;
   }
 
-  inline void swap(irep_idt &b)
+  void swap(irep_idt &b)
   {
     unsigned t = no;
     no = b.no;
     b.no = t;
   }
 
-  inline irep_idt &operator=(const irep_idt &b) = default;
-  inline irep_idt &operator=(irep_idt &&other) = default;
+  irep_idt &operator=(const irep_idt &b) = default;
+  irep_idt &operator=(irep_idt &&other) = default;
 
   // output
 
@@ -164,12 +158,12 @@ public:
     return out << as_string();
   }
 
-  inline unsigned get_no() const
+  unsigned get_no() const
   {
     return no;
   }
 
-  inline size_t hash() const
+  size_t hash() const
   {
     return no;
   }

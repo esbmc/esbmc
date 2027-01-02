@@ -1,4 +1,5 @@
 #include <goto-programs/goto_atomicity_check.h>
+#include <goto-programs/partial_order_scope.h>
 #include <irep2/irep2_expr.h>
 #include <irep2/irep2_utils.h>
 #include <util/irep/migrate.h>
@@ -7,8 +8,14 @@
 class goto_atomicity_checkt
 {
 public:
-  goto_atomicity_checkt(const namespacet &_ns, contextt &_context)
-    : ns(_ns), context(_context), tmp_sym("goto_atomicity::")
+  goto_atomicity_checkt(
+    const namespacet &_ns,
+    contextt &_context,
+    bool partial_order)
+    : ns(_ns),
+      context(_context),
+      partial_order(partial_order),
+      tmp_sym("goto_atomicity::")
   {
   }
 
@@ -20,6 +27,7 @@ public:
 private:
   const namespacet &ns;
   contextt &context;
+  const bool partial_order;
   symbol_generator tmp_sym;
 
   /// Returns true iff the named symbol is a global (static_lifetime or
@@ -58,6 +66,8 @@ bool goto_atomicity_checkt::is_global(const irep_idt &id) const
 {
   if (id == "__ESBMC_alloc" || id == "__ESBMC_alloc_size")
     return false;
+  if (partial_order)
+    return is_partial_order_global(ns, id);
   const symbolt *sym = ns.lookup(id);
   if (!sym)
     return false;
@@ -166,13 +176,11 @@ bool goto_atomicity_checkt::should_instrument_guard(const expr2tc &guard) const
     return true;
 
   // Skip guards whose first operand references a pthread symbol.
-  if (is_symbol2t(first_op))
-  {
-    if (
-      id2string(to_symbol2t(first_op).thename).find("pthread") !=
-      std::string::npos)
-      return false;
-  }
+  if (
+    (is_symbol2t(first_op)) &&
+    (id2string(to_symbol2t(first_op).thename).contains("pthread")))
+
+    return false;
 
   // Skip when the first operand is itself complex (has sub-operands).
   bool first_has_ops = false;
@@ -201,8 +209,7 @@ void goto_atomicity_checkt::instrument_assign(
   // Skip compiler-generated temporaries.
   if (
     is_symbol2t(assign.target) &&
-    id2string(to_symbol2t(assign.target).thename).find("tmp$") !=
-      std::string::npos)
+    id2string(to_symbol2t(assign.target).thename).contains("tmp$"))
     return;
 
   unsigned lhs_globals = count_globals(assign.target);
@@ -282,7 +289,8 @@ void goto_atomicity_checkt::check(goto_programt &program)
 {
   // Pre-collect the iterators of all instructions we want to instrument.
   // This two-pass approach avoids re-processing the instructions we insert.
-  std::vector<goto_programt::targett> assign_instrs, guard_instrs;
+  std::vector<goto_programt::targett> assign_instrs;
+  std::vector<goto_programt::targett> guard_instrs;
 
   for (auto it = program.instructions.begin(); it != program.instructions.end();
        ++it)
@@ -309,9 +317,10 @@ void goto_atomicity_checkt::check(goto_programt &program)
 void goto_atomicity_check(
   goto_functionst &goto_functions,
   const namespacet &ns,
-  contextt &context)
+  contextt &context,
+  bool partial_order)
 {
-  goto_atomicity_checkt checker(ns, context);
+  goto_atomicity_checkt checker(ns, context, partial_order);
   for (auto &kv : goto_functions.function_map)
     if (!kv.second.body.empty())
       checker.check(kv.second.body);

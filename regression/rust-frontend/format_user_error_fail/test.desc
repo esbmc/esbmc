@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  a formatting trait implementation returned an error when the underlying stream did not: Error
+^VERIFICATION FAILED$

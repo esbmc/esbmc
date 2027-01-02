@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 10 
+^  assertion failed: metres\.0 != 300$
+^VERIFICATION FAILED$

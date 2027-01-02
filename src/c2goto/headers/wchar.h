@@ -5,6 +5,7 @@
 #define __need_wchar_t
 #define __need_wint_t
 #define __need_NULL
+#include <__esbmc/stddefs.h>
 #include <stddef.h>
 #include <stdarg.h> /* va_list, for vswprintf */
 
@@ -53,6 +54,8 @@ typedef struct
 #  endif
 #endif
 
+__ESBMC_C_CPP_BEGIN
+
 // Only the routines with a model in library/wchar.c are declared. Declaring a
 // mutating routine without one would be worse than leaving it out: the call
 // would return nondet and write nothing, so a later read of the destination
@@ -66,12 +69,40 @@ wchar_t *wcsncpy(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wcscat(wchar_t *dst, const wchar_t *src);
 wchar_t *wcschr(const wchar_t *s, wchar_t c);
 wchar_t *wcsrchr(const wchar_t *s, wchar_t c);
+wchar_t *wcspbrk(const wchar_t *s, const wchar_t *accept);
+wchar_t *wcsstr(const wchar_t *haystack, const wchar_t *needle);
 int wmemcmp(const wchar_t *s1, const wchar_t *s2, size_t n);
 wchar_t *wmemcpy(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wmemmove(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wmemset(wchar_t *s, wchar_t c, size_t n);
 wchar_t *wmemchr(const wchar_t *s, wchar_t c, size_t n);
+size_t wcsnlen(const wchar_t *s, size_t maxlen);
+size_t wcsspn(const wchar_t *s, const wchar_t *accept);
+size_t wcscspn(const wchar_t *s, const wchar_t *reject);
+wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n);
+wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr);
+wchar_t *wcsdup(const wchar_t *s);
+int wcscasecmp(const wchar_t *s1, const wchar_t *s2);
+int wcsncasecmp(const wchar_t *s1, const wchar_t *s2, size_t n);
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src);
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t n);
+int wcscoll(const wchar_t *s1, const wchar_t *s2);
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t n);
+long wcstol(const wchar_t *s, wchar_t **end, int base);
+long long wcstoll(const wchar_t *s, wchar_t **end, int base);
+unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
+unsigned long long wcstoull(const wchar_t *s, wchar_t **end, int base);
+float wcstof(const wchar_t *s, wchar_t **end);
+double wcstod(const wchar_t *s, wchar_t **end);
+long double wcstold(const wchar_t *s, wchar_t **end);
 int mbsinit(const mbstate_t *ps);
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps);
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps);
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps);
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps);
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps);
+wint_t btowc(int c);
+int wctob(wint_t c);
 
 /* C11 7.29.2.3/7.29.2.7. The format is not interpreted: ESBMC's printf
  * modelling (goto_convertt::do_printf, printf_kindt) covers the narrow family
@@ -80,5 +111,7 @@ int mbsinit(const mbstate_t *ps);
  * is protecting; a caller needing exact contents wants the narrow snprintf. */
 int swprintf(wchar_t *ws, size_t len, const wchar_t *format, ...);
 int vswprintf(wchar_t *ws, size_t len, const wchar_t *format, va_list arg);
+
+__ESBMC_C_CPP_END
 
 #endif

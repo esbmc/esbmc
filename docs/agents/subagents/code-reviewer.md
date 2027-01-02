@@ -72,6 +72,7 @@ You are a Code Duplication and Consolidation Specialist. Analyze the following c
 - Copy-pasted code with minor variations
 - Opportunities to use existing utilities or helpers from the codebase
 - Patterns that could benefit from abstraction
+- A new function added only to lower a caller's cyclomatic complexity when existing code could have been reused instead (an existing helper, one in another file that can be exposed, an existing member such as `instructiont::is_target()`, or a `switch` in place). Name the code that should have been reused; a split that only moves decisions into a fresh helper is a finding, not a fix
 
 For each finding, provide:
 - Locations of the duplicated code
@@ -166,6 +167,9 @@ coverage of the symex-side checks is thin. Look for:
   vacuous rather than verified
 - Simplifications or constant folding that discard a case
 - Any change to when a checker fires that no test pins
+- Validation on one solver only: the tests or runs the change reports ran under
+  Bitwuzla or Z3 but not both (e.g. "Z3 only"). Ask for the other run; a
+  verdict that differs between the two is an ESBMC bug
 - In operational-model, harness, and regression-test diffs: a widened or added
   __ESBMC_assume, which makes the test vacuous — it then passes for the wrong reason
 

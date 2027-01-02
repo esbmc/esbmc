@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 6 function rust::std::alloc::realloc
+  the layout's size differs from the allocation's
+^VERIFICATION FAILED$

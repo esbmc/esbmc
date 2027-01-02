@@ -1,0 +1,5 @@
+CORE
+main.rs
+--rust-edition 2021
+^  assertion failed: dropped\.get\(\) == 1$
+^VERIFICATION FAILED$

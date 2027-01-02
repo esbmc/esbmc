@@ -107,7 +107,7 @@ bool mentions_modified_var(
   const expr2tc &expr,
   const loopst::loop_varst &modified)
 {
-  if (modified.find(expr) != modified.end())
+  if (modified.contains(expr))
     return true;
 
   bool found = false;
@@ -173,8 +173,10 @@ bool is_constant_one(const expr2tc &expr)
 
 /// True when a LOOP_INVARIANT already sits in the window goto_loop_invariant's
 /// extractor searches -- the extractor's own constant, so the two agree by
-/// construction. Both invariants would be folded into one conjunction, so
-/// adding a guess next to a user-written one risks failing the user's proof.
+/// construction (the extractor also steps over k-induction's instructions,
+/// but synthesis adds nothing after k-induction). Both invariants would be
+/// folded into one conjunction, so adding a guess next to a user-written one
+/// risks failing the user's proof.
 bool has_user_invariant(
   const goto_programt::targett &head,
   const goto_programt::targett &begin)
@@ -189,7 +191,8 @@ bool has_user_invariant(
     // runs after some have already been inserted.
     if (
       it->is_loop_invariant() &&
-      it->location.property().as_string() != kSynthesisedInvariantProperty)
+      it->invariant_owner !=
+        goto_programt::instructiont::invariant_ownert::synthesis)
       return true;
     if (breaks_straight_line(it))
       return false;
@@ -514,7 +517,7 @@ bool assertion_only_region(
 /// the counter advances by exactly one. Anything that is not a plain
 /// self-increment, or a second write to a variable already summarised, makes
 /// the per-iteration effect something this pass cannot express in closed form.
-static bool summarise_body(
+bool summarise_body(
   goto_programt::targett head,
   goto_programt::targett exit,
   const expr2tc &counter,
@@ -587,7 +590,7 @@ static bool summarise_body(
 /// whose per-iteration addend is loop-invariant, recording its entry value. A
 /// variable we cannot classify means we have misread the loop, so reject
 /// rather than emit a summary alongside it.
-static bool classify_accumulators(
+bool classify_accumulators(
   goto_programt::targett head,
   goto_programt::targett begin,
   const loopst::loop_varst &modified,
@@ -645,7 +648,7 @@ bool match_counter_and_bound(
   if (!split_bound(out.cond, out.counter, out.bound, out.inclusive))
     return false;
 
-  if (!is_symbol2t(out.counter) || modified.find(out.counter) == modified.end())
+  if (!is_symbol2t(out.counter) || !modified.contains(out.counter))
     return false;
   if (!is_integer(out.counter) || !is_integer(out.bound))
     return false;
@@ -829,9 +832,8 @@ void emit_invariant(
   inv.type = LOOP_INVARIANT;
   inv.location = head->location;
   inv.function = head->function;
-  // Claim ownership: the extractor accepts this marker only for the loop head
-  // it sits immediately before. See kSynthesisedInvariantProperty.
-  inv.location.property(kSynthesisedInvariantProperty);
+  inv.invariant_owner =
+    goto_programt::instructiont::invariant_ownert::synthesis;
 
   inv.add_loop_invariant(build_bound_invariant(shape, cond));
   for (const auto &acc : shape.accumulators)
@@ -875,7 +877,7 @@ void goto_synthesise_loop_invariants(
     if (!it->second.body_available || it->second.body.hide)
       continue;
 
-    if (deps.functions.count(it->first))
+    if (deps.functions.contains(it->first))
       continue;
 
     goto_loopst loops(it->first, goto_functions, it->second);

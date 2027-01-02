@@ -1,0 +1,4 @@
+CORE
+main.c
+--no-pointer-check --no-bounds-check --error-label ERROR --ts-check --smt-symex-guard
+^ERROR: --ts-check cannot be combined with --smt-symex-guard$

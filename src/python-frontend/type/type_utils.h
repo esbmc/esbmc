@@ -5,11 +5,15 @@
 #include <util/irep/std_types.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/type.h>
+#include <util/lang/python_types.h>
+#include <python-frontend/json_utils.h>
+#include <python-frontend/python_expr_builder.h>
 #include <python-frontend/type/type_handler.h>
 
 #include <nlohmann/json.hpp>
 
 #include <cctype>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -95,6 +99,17 @@ public:
       name == "divmod" || name == "slice");
   }
 
+  /// The type that a call of a nondet_<type> function gives, or "" for any
+  /// other function, such as a parameter called nondet_value.
+  static std::string nondet_call_type(const std::string &func_name)
+  {
+    if (!func_name.starts_with("nondet_"))
+      return "";
+    const std::string name = func_name.substr(func_name.rfind('_') + 1);
+    return is_builtin_type(name) || name == "uint" || name == "string" ? name
+                                                                       : "";
+  }
+
   /// A method of str that int and float lack: set(dir(str)) - set(dir(int))
   /// - set(dir(float)), public names only.
   static bool is_str_only_method(const std::string &name)
@@ -110,7 +125,7 @@ public:
       "rpartition",   "rsplit",       "rstrip",    "split",     "splitlines",
       "startswith",   "strip",        "swapcase",  "title",     "translate",
       "upper",        "zfill"};
-    return str_only_methods.count(name) > 0;
+    return str_only_methods.contains(name);
   }
 
   static bool is_consensus_type(const std::string &name)
@@ -138,8 +153,7 @@ public:
 
   static bool is_consensus_func(const std::string &name)
   {
-    return consensus_func_to_type().find(name) !=
-           consensus_func_to_type().end();
+    return consensus_func_to_type().contains(name);
   }
 
   static std::string get_type_from_consensus_func(const std::string &name)
@@ -154,8 +168,8 @@ public:
   /// preprocessor substitutes for `nondet_list`/`nondet_dict`.
   static bool is_nondet_collection_builder(const std::string &name)
   {
-    return name.rfind("_nondet_list_", 0) == 0 ||
-           (name.rfind("_nondet_dict_", 0) == 0 && name != "_nondet_dict_size");
+    return name.starts_with("_nondet_list_") ||
+           (name.starts_with("_nondet_dict_") && name != "_nondet_dict_size");
   }
 
   static bool is_python_model_func(const std::string &name)
@@ -183,7 +197,7 @@ public:
       "EOFError",          "UnboundLocalError",
       "ArithmeticError",   "FloatingPointError",
       "LookupError",       "LinAlgError"};
-    return exceptions.count(name) != 0;
+    return exceptions.contains(name);
   }
 
   static bool is_c_model_func(const std::string &func_name)
@@ -249,15 +263,29 @@ public:
   // A scalar T whose `Optional[T]` is the Optional<T> struct, not a T*.
   static bool is_optional_scalar(const typet &t)
   {
-    return t == long_long_int_type() || t == long_long_uint_type() ||
-           t == double_type() || t == bool_type();
+    const type2tc kind = scalar_kind(t);
+    return kind == long_long_int_type2() || kind == long_long_uint_type2() ||
+           kind == double_type2() || is_bool_type(kind) || is_complex_type(t);
   }
 
   // The Optional<T> struct type_handler::build_optional_type makes.
+  static bool is_optional_struct(const type2tc &t)
+  {
+    return ::is_optional_struct(t);
+  }
+
   static bool is_optional_struct(const typet &t)
   {
     return t.is_struct() &&
-           to_struct_type(t).tag().as_string().starts_with("tag-Optional_");
+           is_optional_struct(migrate_struct_name(to_struct_type(t)));
+  }
+
+  // As should_skip_type_assertion of the IREP2 type, but without migrating the
+  // members of a struct or the target of a pointer.
+  static bool should_skip_type_assertion(const typet &t)
+  {
+    return t.is_nil() || t.id().empty() || t.is_empty() ||
+           python_expr::is_void_pointer(t) || is_optional_struct(t);
   }
 
   // Optional[str]: a pointer to an unsized char array, NULL for None.
@@ -268,9 +296,46 @@ public:
            to_array_type(t.subtype()).size().is_zero();
   }
 
+  /// scalar_probe_type for a type that may be no scalar. An aggregate, pointer
+  /// or function reads as the empty type, as migrate_type crashes on one that
+  /// holds an array without a size.
+  static type2tc scalar_kind(const typet &t)
+  {
+    return t.is_array() || t.is_pointer() || t.is_struct() || t.is_union() ||
+               t.is_code()
+             ? get_empty_type()
+             : python_expr::scalar_probe_type(t);
+  }
+
+  /// Whether @p t is `none_type()`, the `bool *` that stands for None.
+  static bool is_none_type(const typet &t)
+  {
+    return t.is_pointer() && is_bool_type(scalar_kind(t.subtype()));
+  }
+
+  /// Whether a function returning @p t yields nothing a postcondition could
+  /// name: `-> None` or no annotation.
+  static bool returns_no_value(const typet &t)
+  {
+    return t.is_nil() || is_none_type(t) || t.is_empty();
+  }
+
+  /// The `#cpp_type` of an integer type; empty for any other type.
+  static irep_idt integer_spelling(const type2tc &t)
+  {
+    if (is_signedbv_type(t))
+      return to_signedbv_type(t).cpp_type;
+    return is_unsignedbv_type(t) ? to_unsignedbv_type(t).cpp_type : irep_idt();
+  }
+
+  static bool is_char_type(const type2tc &t)
+  {
+    return integer_spelling(t) == "char";
+  }
+
   static bool is_char_type(const typet &t)
   {
-    return (t.is_signedbv() || t.is_unsignedbv()) && get_cpp_type(t) == "char";
+    return is_char_type(scalar_kind(t));
   }
 
   // Distinguishes a `bytes` value from a numpy-style numeric array, so `+`
@@ -282,12 +347,21 @@ public:
     return t.is_array() && get_cpp_type(t) == "bytes";
   }
 
+  // A `bytes` value, or a `bytes` parameter of unknown length, which decays to
+  // a pointer to its elements.
+  static bool is_bytes_value(const typet &t)
+  {
+    if (t.is_pointer())
+      return scalar_kind(t.subtype()) == long_long_int_type2();
+    return is_bytes_array(t);
+  }
+
   static bool is_float_vs_char(const exprt &a, const exprt &b)
   {
-    const auto &type_a = a.type();
-    const auto &type_b = b.type();
-    return (type_a.is_floatbv() && is_char_type(type_b)) ||
-           (type_b.is_floatbv() && is_char_type(type_a));
+    const type2tc type_a = scalar_kind(a.type());
+    const type2tc type_b = scalar_kind(b.type());
+    return (is_floatbv_type(type_a) && is_char_type(type_b)) ||
+           (is_floatbv_type(type_b) && is_char_type(type_a));
   }
 
   static std::string remove_quotes(const std::string &str)
@@ -374,6 +448,19 @@ public:
     return flags;
   }
 
+  /// Whether @p annotation names a set type: `set`, `Set`, `frozenset`, or one
+  /// of them subscripted.
+  static bool is_set_annotation(const nlohmann::json &annotation)
+  {
+    if (!annotation.is_object())
+      return false;
+    const nlohmann::json &base = annotation.value("_type", "") == "Subscript"
+                                   ? annotation["value"]
+                                   : annotation;
+    const std::string name = base.value("id", "");
+    return name == "set" || name == "Set" || name == "frozenset";
+  }
+
   // Whether an annotation spells a union with None (`T | None`,
   // `Union[T, None]`).
   static bool annotation_admits_none(const nlohmann::json &ann)
@@ -393,35 +480,42 @@ public:
     return false;
   }
 
-  /// The name `T` of an annotation `Optional[T]`, `T | None` or `None | T`;
-  /// "" otherwise.
-  static std::string optional_inner_name(const nlohmann::json &ann)
+  /// The `T` of an annotation `Optional[T]`, `T | None` or `None | T`, and any
+  /// other annotation itself.
+  static const nlohmann::json &optional_inner(const nlohmann::json &ann)
   {
     if (!ann.is_object())
-      return "";
+      return ann;
     if (
       ann.value("_type", "") == "Subscript" && ann.contains("value") &&
       ann["value"].value("id", "") == "Optional" && ann.contains("slice"))
-      return ann["slice"].value("id", "");
+      return ann["slice"];
     if (
       ann.value("_type", "") != "BinOp" || !ann.contains("op") ||
       ann["op"].value("_type", "") != "BitOr" || !ann.contains("left") ||
       !ann.contains("right"))
-      return "";
-    auto is_none = [](const nlohmann::json &n) {
-      return n.value("_type", "") == "Constant" && n.contains("value") &&
-             n["value"].is_null();
-    };
-    if (is_none(ann["right"]))
-      return ann["left"].value("id", "");
-    if (is_none(ann["left"]))
-      return ann["right"].value("id", "");
-    return "";
+      return ann;
+    if (json_utils::is_none_literal(ann["right"]))
+      return ann["left"];
+    return json_utils::is_none_literal(ann["left"]) ? ann["right"] : ann;
   }
 
-  static bool is_integer_type(const typet &type)
+  /// The name `T` of such an annotation; "" for any other.
+  static std::string optional_inner_name(const nlohmann::json &ann)
   {
-    return type.is_signedbv() || type.is_unsignedbv();
+    const nlohmann::json &inner = optional_inner(ann);
+    return &inner == &ann ? "" : inner.value("id", "");
+  }
+
+  /// A bool, an int or a float.
+  static bool is_number_type(const type2tc &t)
+  {
+    return is_floatbv_type(t) || is_bv_type(t) || is_bool_type(t);
+  }
+
+  static bool is_number_type(const typet &t)
+  {
+    return is_number_type(scalar_kind(t));
   }
 
   /// A numpy array of fixed-width strings: arrays of char arrays.
@@ -442,24 +536,63 @@ public:
   }
 
   /// An element tagged by numpy_integer_type.
+  static bool is_numpy_numeric_element(const type2tc &type)
+  {
+    return integer_spelling(type) == "numpy_numeric";
+  }
+
   static bool is_numpy_numeric_element(const typet &type)
   {
-    return type.cpp_type() == "numpy_numeric";
+    return is_numpy_numeric_element(scalar_kind(type));
+  }
+
+  /// A declared fixed-width unsigned type (uint64, Gwei, ...), which wraps
+  /// rather than reading as a Python int.
+  static bool is_fixed_width_unsigned(const typet &type)
+  {
+    return integer_spelling(scalar_kind(type)) == "fixed_width_unsigned";
+  }
+
+  /// A Python int in the type of the C helper that computed it: `size_t` from
+  /// len(), `int` from str.find().
+  static bool is_c_helper_int(const typet &type)
+  {
+    const type2tc kind = scalar_kind(type);
+    return (kind == size_type2() || kind == int_type2()) &&
+           !is_numpy_numeric_element(kind) && !is_fixed_width_unsigned(type);
   }
 
   /// A scalar a NumPy operation reads at its dtype: a tagged integer, or a
   /// float narrower than a Python float.
   static bool is_numpy_scalar_type(const typet &type)
   {
-    if (type.is_floatbv())
-      return to_floatbv_type(type).get_width() < 64;
-    return is_numpy_numeric_element(type) || is_complex64_type(type);
+    const type2tc probe = scalar_kind(type);
+    if (is_floatbv_type(probe))
+      return probe->get_width() < 64;
+    return is_numpy_numeric_element(probe) || is_complex64_type(type);
+  }
+
+  /// An integer of char's width and sign, whatever its tag: a string's
+  /// character, or a numeric 8-bit element.
+  static bool is_char_integer(const type2tc &type)
+  {
+    return type == char_type2();
+  }
+
+  static bool is_char_integer(const typet &type)
+  {
+    return is_char_integer(scalar_kind(type));
   }
 
   /// A character of a string's storage, which a numeric 8-bit element is not.
+  static bool is_char_storage(const type2tc &type)
+  {
+    return is_char_integer(type) && !is_numpy_numeric_element(type);
+  }
+
   static bool is_char_storage(const typet &type)
   {
-    return type == char_type() && !is_numpy_numeric_element(type);
+    return is_char_storage(scalar_kind(type));
   }
 
   /// The scalar type at the leaves of the (possibly nested) array @p type.
@@ -497,13 +630,36 @@ public:
     return false;
   }
 
+  static bool is_string_type(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_char_storage(to_array_type(type).subtype);
+
+    if (!is_pointer_type(type))
+      return false;
+
+    const type2tc &subtype = to_pointer_type(type).subtype;
+    if (is_char_storage(subtype))
+      return true;
+    return is_array_type(subtype) &&
+           is_char_storage(to_array_type(subtype).subtype);
+  }
+
+  static bool has_string_elements(const type2tc &type)
+  {
+    if (is_array_type(type))
+      return is_string_type(to_array_type(type).subtype);
+    return is_pointer_type(type) &&
+           is_string_type(to_pointer_type(type).subtype);
+  }
+
   static bool is_dict_subscript(const nlohmann::json &element)
   {
     return element.contains("_type") && element["_type"] == "Subscript" &&
            element.contains("value");
   }
 
-  static inline bool is_type_identifier(const std::string &name)
+  static bool is_type_identifier(const std::string &name)
   {
     static const std::unordered_set<std::string> type_identifiers = {
       "int",
@@ -519,7 +675,7 @@ public:
       "complex",
       "frozenset",
       "NoneType"};
-    return type_identifiers.find(name) != type_identifiers.end();
+    return type_identifiers.contains(name);
   }
 
   /// Copies @p s to @p out with PEP 515 underscore separators removed.
@@ -544,6 +700,20 @@ public:
         return false;
     }
     return true;
+  }
+
+  /// Parses @p s, already trimmed, as float() does. strtod also takes a hex
+  /// form and a nan payload, which Python rejects (#12714).
+  static bool parse_py_float(const std::string &s, double &out)
+  {
+    std::string digits;
+    if (
+      s.empty() || s.find_first_of("xX(") != std::string::npos ||
+      !strip_pep515_underscores(s, digits))
+      return false;
+    char *end = nullptr;
+    out = std::strtod(digits.c_str(), &end);
+    return end == digits.c_str() + digits.size();
   }
 
 private:

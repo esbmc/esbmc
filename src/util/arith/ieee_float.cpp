@@ -100,7 +100,8 @@ std::string ieee_floatt::format(const format_spect &format_spec) const
   case format_spect::AUTOMATIC:
   {
     // special cases
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     if (_exponent >= 0)
@@ -169,7 +170,8 @@ std::string ieee_floatt::to_string_decimal(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base2(_fraction, _exponent);
 
     // convert to base 10
@@ -251,7 +253,8 @@ std::string ieee_floatt::to_string_scientific(unsigned precision) const
   }
   else
   {
-    BigInt _exponent, _fraction;
+    BigInt _exponent;
+    BigInt _fraction;
     extract_base10(_fraction, _exponent);
 
     // C99 appears to say that conversion to decimal should
@@ -298,7 +301,7 @@ std::string ieee_floatt::to_string_scientific(unsigned precision) const
     std::string exponent_str =
       integer2string(base10_digits(_fraction) + _exponent - 1);
 
-    if (exponent_str.size() > 0 && exponent_str[0] != '-')
+    if (!exponent_str.empty() && exponent_str[0] != '-')
       result += '+';
 
     result += exponent_str;
@@ -375,7 +378,7 @@ BigInt ieee_floatt::pack() const
   if (NaN_flag)
   {
     result += power(2, spec.f) * spec.max_exponent();
-    result += 1;
+    result += power(2, spec.f - 1); // quiet bit, IEEE 754-2019 6.2.1
   }
   else if (infinity_flag)
   {
@@ -616,7 +619,7 @@ void ieee_floatt::align()
     // rounding might make the fraction too big!
     if (fraction == f_power_next)
     {
-      fraction = f_power;
+      fraction = std::move(f_power);
       ++exponent;
     }
   }
@@ -764,14 +767,22 @@ ieee_floatt &ieee_floatt::operator/=(const ieee_floatt &other)
     return *this;
   }
 
+  // Scale so the quotient keeps at least two bits below the f+1 that align()
+  // keeps, even for a subnormal dividend, then fold any remainder into a
+  // sticky bit: a truncated quotient on a halfway point would round as a tie.
+  const unsigned shift = (2 * spec.f) + 3;
   exponent -= other.exponent;
-  fraction *= power(2, spec.f);
+  exponent += spec.f;
+  exponent -= shift;
+  fraction *= power(2, shift);
 
-  // to account for error
-  fraction *= power(2, spec.f);
-  exponent -= spec.f;
-
+  const bool inexact = fraction % other.fraction != 0;
   fraction /= other.fraction;
+  if (inexact)
+  {
+    fraction = fraction * 2 + 1;
+    --exponent;
+  }
 
   if (other.sign_flag)
     negate();
@@ -1082,9 +1093,10 @@ void ieee_floatt::change_spec(const ieee_float_spect &dest_spec)
     _fraction.negate();
 
   spec = dest_spec;
-  if (_fraction == 0)
+  if (infinity_flag || _fraction == 0)
   {
-    // We have a zero. It stays a zero.
+    // Zeros, infinities and NaNs are the same in every format. An infinity may
+    // carry a stale finite fraction, which build() would round (#13881).
     // Don't call build to preserve sign.
   }
   else
@@ -1115,6 +1127,54 @@ BigInt ieee_floatt::to_integer() const
   if (sign_flag)
     result.negate();
 
+  return result;
+}
+
+ieee_floatt ieee_floatt::round_to_integral() const
+{
+  if (NaN_flag || infinity_flag || is_zero())
+    return *this;
+
+  const BigInt shift = BigInt(spec.f) - exponent;
+  if (shift <= 0)
+    return *this;
+
+  const BigInt divisor = power(2, shift);
+  BigInt magnitude = fraction / divisor;
+  const BigInt twice_rem = (fraction % divisor) * 2;
+  if (!twice_rem.is_zero())
+  {
+    bool away;
+    switch (rounding_mode)
+    {
+    case ROUND_TO_ZERO:
+      away = false;
+      break;
+    case ROUND_TO_PLUS_INF:
+      away = !sign_flag;
+      break;
+    case ROUND_TO_MINUS_INF:
+      away = sign_flag;
+      break;
+    case ROUND_TO_AWAY:
+      away = twice_rem >= divisor;
+      break;
+    case ROUND_TO_EVEN:
+      away =
+        twice_rem > divisor || (twice_rem == divisor && magnitude.is_odd());
+      break;
+    default:
+      assert(!"round_to_integral: not an IEEE rounding mode");
+      abort();
+    }
+    if (away)
+      ++magnitude;
+  }
+
+  ieee_floatt result(spec);
+  result.rounding_mode = rounding_mode;
+  result.from_integer(magnitude);
+  result.sign_flag = sign_flag;
   return result;
 }
 

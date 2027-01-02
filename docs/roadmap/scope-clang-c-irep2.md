@@ -43,8 +43,10 @@ Hop-off residue still open:
   default path prints `ASSIGN p=&g;`. §144's 22 probes and
   `github_4715_fnptr_cast_collapse_irep2` use a local, which is why they pass;
   §142 ran with asserts compiled out.
-- `complex_25` and `complex_26` operand binding (§88.2): the
-  `$complex$` temporary is still missing under the flag.
+- `complex_25` operand binding (§88.2): unary operators and `==`/`!=` bind a
+  side-effecting operand to the `$complex$` temporary, binary arithmetic still
+  declines. It needs the C17 Annex G rules (`lower_real_complex`,
+  `recover_complex_infinities`) first: without them `inf * d` is wrong.
 - `github_2220_vla_bound` (§62) is still KNOWNBUG.
 - `const` dropped from a cast (§133.3), and the `atexit-1` / `aligned_attr`
   identity casts recorded as do-not-mirror (§115.4, §134.2).

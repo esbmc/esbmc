@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 3 function .*
+  null pointer dereference occurred
+^VERIFICATION FAILED$

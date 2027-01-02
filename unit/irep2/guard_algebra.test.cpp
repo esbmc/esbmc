@@ -131,7 +131,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
     guard2tc base;
     base.add(sym("s0"));
     base.add(sym("s1"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(sym("b"));
     check_minus(g1, g2); // -> a
@@ -149,7 +150,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
 
   SECTION("overlapping suffix conjuncts")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     for (const char *n : {"p", "q", "r"})
       g1.add(sym(n));
     for (const char *n : {"q", "r", "t"})
@@ -159,7 +161,8 @@ TEST_CASE("guard -= is conjunct set difference (H-B4)", "[core][irep2][guard]")
 
   SECTION("equal guards cancel")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     g1.add(sym("a"));
     g1.add(sym("b"));
     g2.add(sym("a"));
@@ -177,7 +180,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
     guard2tc base;
     base.add(sym("s0"));
     base.add(sym("s1"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(sym("b"));
     check_or(g1, g2); // (s0&s1) & (a|b)
@@ -195,7 +199,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
 
   SECTION("disjoint guards")
   {
-    guard2tc g1, g2;
+    guard2tc g1;
+    guard2tc g2;
     g1.add(sym("a"));
     g1.add(sym("b"));
     g2.add(sym("c"));
@@ -206,7 +211,8 @@ TEST_CASE("guard |= is logical disjunction (H-B4)", "[core][irep2][guard]")
   {
     guard2tc base;
     base.add(sym("s0"));
-    guard2tc g1 = base, g2 = base;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
     g1.add(sym("a"));
     g2.add(not2tc(sym("a")));
     check_or(g1, g2); // (s0 & (a | !a)) == s0
@@ -224,8 +230,8 @@ TEST_CASE("guard algebra sweep (H-B4)", "[core][irep2][guard]")
   for (uint32_t seed = 1; seed <= 150; ++seed)
   {
     uint32_t r = seed;
-    auto nextbits = [&r]() {
-      r = r * 1103515245u + 12345u;
+    auto nextbits = [&r] {
+      r = (r * 1103515245u) + 12345u;
       return r >> 16;
     };
 
@@ -233,8 +239,10 @@ TEST_CASE("guard algebra sweep (H-B4)", "[core][irep2][guard]")
     if (nextbits() & 1u)
       base.add(sym("s0")); // sometimes a shared cached prefix
 
-    guard2tc g1 = base, g2 = base;
-    unsigned m1 = nextbits() & 0xf, m2 = nextbits() & 0xf;
+    guard2tc g1 = base;
+    guard2tc g2 = base;
+    unsigned m1 = nextbits() & 0xf;
+    unsigned m2 = nextbits() & 0xf;
     for (unsigned i = 0; i < 4; ++i)
       if (m1 & (1u << i))
         g1.add(sym(pool[i]));
@@ -246,5 +254,47 @@ TEST_CASE("guard algebra sweep (H-B4)", "[core][irep2][guard]")
     check_minus(g2, g1);
     check_or(g1, g2);
     check_or(g2, g1);
+  }
+}
+
+TEST_CASE(
+  "guard set algebra at a loop-exit merge keeps the long guard's nodes",
+  "[core][irep2][guard]")
+{
+  config.ansi_c.word_size = 32;
+
+  guard2tc parked;
+  for (int i = 0; i < 10; ++i)
+    parked.add(sym("p" + std::to_string(i)));
+
+  guard2tc folded;
+  folded.add(or2tc(sym("x"), sym("y")));
+
+  SECTION("-= with no common conjunct returns the guard untouched")
+  {
+    guard2tc g = parked;
+    g -= folded;
+    REQUIRE(same_pointer(g, parked));
+    REQUIRE(g.guard_list == parked.guard_list);
+  }
+
+  SECTION("|= with no common conjunct wraps both chains without rebuilding")
+  {
+    guard2tc g = folded;
+    g |= parked;
+    REQUIRE(g.guard_list.size() == 1);
+    REQUIRE(is_or2t(g.guard_list[0]));
+    REQUIRE(same_pointer(to_or2t(g.guard_list[0]).side_2, parked));
+    check_or(folded, parked);
+    check_or(parked, folded);
+  }
+
+  SECTION("a structurally equal conjunct is still found")
+  {
+    guard2tc g = parked;
+    guard2tc other;
+    other.add(sym("p7")); // distinct node, equal value
+    check_minus(g, other);
+    check_or(g, other);
   }
 }

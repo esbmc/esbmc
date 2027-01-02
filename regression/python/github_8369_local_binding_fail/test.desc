@@ -1,4 +1,5 @@
 CORE
 main.py
 
-^ERROR: Variable 'd' is not defined in function 'f'
+^\s+FAILED\s+\[\w+\.assertion\.\d+\]\s+line\s+4\s+uncaught exception: UnboundLocalError$
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s == "S \{ \.\. \}S \{\}T\(\.\.\)\(\(\), \.\.\)"
+^VERIFICATION FAILED$

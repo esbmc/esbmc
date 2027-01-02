@@ -1,0 +1,2 @@
+regression/esbmc/neon_compare_zero_mask_code
+regression/esbmc/neon_compare_zero_mask_code_fail

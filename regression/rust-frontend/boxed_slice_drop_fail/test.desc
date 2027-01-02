@@ -1,0 +1,5 @@
+CORE
+main.rs
+--memory-leak-check
+assertion failed: dropped\(\) != 5
+^VERIFICATION FAILED$

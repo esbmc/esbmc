@@ -1,0 +1,4 @@
+CORE
+cbmc_dfcc_memset.goto
+--binary
+^VERIFICATION SUCCESSFUL$

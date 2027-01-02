@@ -47,6 +47,10 @@ COMPILER_ENV=()
 STATIC=""
 COVERAGE=OFF
 LINKER=""
+RUST=OFF
+PORTABLE=OFF
+# The frontend links this exact compiler; see src/rust-frontend/CMakeLists.txt.
+RUST_TOOLCHAIN="nightly-2026-05-01"
 # ESBMC uses Clang-18 APIs (e.g. isExplicitObjectMemberFunction); 18 is the
 # minimum supported toolchain on every platform (mirrors
 # MIN_SUPPORTED_LLVM_VERSION_MAJOR in CMakeLists.txt).
@@ -120,7 +124,17 @@ configure_project() {
   printf "Running CMake:"
   printf " %q" "${cmd[@]}"
   echo
-  "${cmd[@]}"
+  # GitHub's release CDN fails single requests (HTTP 618). A failed fetch
+  # leaves no stamp, so configuring again retries just that download.
+  local attempt
+  for attempt in 1 2 3; do
+    "${cmd[@]}" 2>&1 | tee cmake-configure.log && break
+    grep -qE 'download failed|Failed to download|unable to access|Could not resolve host' cmake-configure.log ||
+      error "CMake configure failed"
+    [[ $attempt -lt 3 ]] || error "CMake configure failed to download a dependency 3 times"
+    log "A dependency download failed; configuring again in 30 s"
+    sleep 30
+  done
   cd "$ROOT_DIR"
 }
 
@@ -219,8 +233,16 @@ prepare_platform_config() {
         "-DLLVM_DIR=/opt/homebrew/opt/llvm@$CLANG_VERSION"
         "-DClang_DIR=/opt/homebrew/opt/llvm@$CLANG_VERSION"
       )
+      if [[ "$PORTABLE" == "ON" ]]; then
+        BASE_ARGS+=("-DESBMC_CLANG_HEADERS_BUNDLED=On")
+      fi
 
-      SOLVER_FLAGS+=("-DENABLE_GOTO_CONTRACTOR=OFF" "-DENABLE_Z3=ON")
+      SOLVER_FLAGS+=("-DENABLE_Z3=ON")
+      # IBEX's bundled MathLib has an Apple silicon port but rejects Intel
+      # macOS (ibex-team/ibex-lib#567), so only arm64 keeps the contractor.
+      if [[ "$ARCH" != "arm64" ]]; then
+        SOLVER_FLAGS+=("-DENABLE_GOTO_CONTRACTOR=OFF")
+      fi
       ;;
 
     *)
@@ -236,6 +258,7 @@ collect_ubuntu_packages() {
 
   UBUNTU_PACKAGES=(
     python-is-python3
+    pkg-config
     csmith
     python3
     libbz2-dev
@@ -438,7 +461,11 @@ install_gmp_linux() {
 
 install_python_deps_linux() {
   log "Installing Python dependencies"
-  python3 -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+  "$ROOT_DIR/scripts/ci/linux-runtime.sh" python
+  # pip --user puts meson here, which root's PATH does not include.
+  local user_base
+  user_base="$(python3 -m site --user-base)"
+  export PATH="$user_base/bin:$PATH"
   meson --version
 }
 
@@ -460,9 +487,9 @@ install_python_deps_macos() {
   export PATH="$py312_bin:$HOME/Library/Python/3.12/bin:$PATH"
 
   if [[ -n "${VIRTUAL_ENV:-}" ]]; then
-    pip install meson mypy pyparsing toml tomli pytest hypothesis
+    pip install -r "$SCRIPT_DIR/python-requirements.txt"
   else
-    "$py312" -m pip install --user --break-system-packages meson mypy pyparsing toml tomli pytest hypothesis
+    "$py312" -m pip install --user --break-system-packages -r "$SCRIPT_DIR/python-requirements.txt"
   fi
 
   meson --version
@@ -513,6 +540,16 @@ run_check() {
   fi
 }
 
+install_rust_toolchain() {
+  command -v rustup >/dev/null || error "-R ON needs rustup (https://rustup.rs)"
+  rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+    -c rustc-dev -c llvm-tools
+  BASE_ARGS+=(
+    "-DENABLE_RUST_FRONTEND=ON"
+    "-DRUSTC=$(rustup which --toolchain "$RUST_TOOLCHAIN" rustc)"
+  )
+}
+
 run_install_deps() {
   prepare_platform_config
 
@@ -539,6 +576,10 @@ run_install_deps() {
       ;;
   esac
 
+  if [[ "$RUST" == "ON" ]]; then
+    install_rust_toolchain
+  fi
+
   configure_project
 }
 
@@ -560,7 +601,9 @@ run_install_esbmc() {
       log "No further steps needed for Ubuntu"
       ;;
     Darwin)
-      log "No further steps needed for macOS"
+      if [[ "$PORTABLE" == "ON" ]]; then
+        "$SCRIPT_DIR/ci/bundle_macos_libraries.sh" "$ROOT_DIR/release"
+      fi
       ;;
     *)
       error "unsupported OS '$OS'"
@@ -587,6 +630,8 @@ Options [defaults]:
   -B ON|OFF  enable/disable esbmc bundled libc [ON]
   -x ON|OFF  enable/disable esbmc cheri [OFF]
   -k ON|OFF  enable/disable coverage instrumentation (GCC/Clang --coverage) [OFF]
+  -R ON|OFF  enable/disable the Rust frontend; needs rustup [OFF]
+  -P ON|OFF  bundle the Homebrew libraries and clang headers (macOS) [OFF]
   -l LINKER  auto, mold, lld, gold or default (see ESBMC_LINKER) [auto]
 
 Commands:
@@ -605,7 +650,7 @@ USAGE
 }
 
 # Setup build flags (release, debug, sanitizer, ...)
-while getopts "hb:s:e:r:dS:c:CB:x:k:l:" flag; do
+while getopts "hb:s:e:r:R:P:dS:c:CB:x:k:l:" flag; do
   case "$flag" in
     h)
       usage
@@ -625,6 +670,14 @@ while getopts "hb:s:e:r:dS:c:CB:x:k:l:" flag; do
     r)
       require_on_off "-r" "$OPTARG"
       BASE_ARGS+=("-DBENCHBRINGUP=${OPTARG}")
+      ;;
+    R)
+      require_on_off "-R" "$OPTARG"
+      RUST="$OPTARG"
+      ;;
+    P)
+      require_on_off "-P" "$OPTARG"
+      PORTABLE="$OPTARG"
       ;;
     d)
       set -x

@@ -1,0 +1,6 @@
+CORE
+main.rs
+--bitwuzla
+^Violated property:$
+  assertion failed: s\.as_bytes\(\)\[4\] == b'0'
+^VERIFICATION FAILED$

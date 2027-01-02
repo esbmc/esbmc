@@ -1,0 +1,6 @@
+CORE
+main.c
+--no-assertions --summarize-array-loops --multi-property
+line 21  array bounds violated: array .b. upper bound
+^\*\* 1 of 6 properties failed, 5 passed$
+^VERIFICATION FAILED$

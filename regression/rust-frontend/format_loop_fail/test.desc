@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: s\.len\(\) != 5
+^VERIFICATION FAILED$

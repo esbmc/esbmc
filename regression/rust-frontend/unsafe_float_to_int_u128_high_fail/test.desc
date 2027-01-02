@@ -1,0 +1,7 @@
+CORE
+main.rs
+
+^Violated property:$
+  file .*main\.rs line 4 function .*to_int_unchecked
+  float_to_int_unchecked: NaN, infinity or out of range
+^VERIFICATION FAILED$
