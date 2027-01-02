@@ -58,7 +58,8 @@ void goto_program_dereferencet::dereference_assume(const guard2tc &guard)
 
 void goto_program_dereferencet::get_value_set(
   const expr2tc &expr,
-  value_setst::valuest &dest)
+  value_setst::valuest &dest,
+  bool)
 {
   value_sets.get_values(current_target, expr, dest);
 }

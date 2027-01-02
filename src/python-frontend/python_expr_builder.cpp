@@ -394,6 +394,13 @@ exprt build_mod(const exprt &a, const exprt &b, const typet &t)
     });
 }
 
+expr2tc build_out_of_range2(const expr2tc &index, const expr2tc &length)
+{
+  return or2tc(
+    lessthan2tc(index, gen_zero(index->type)),
+    greaterthanequal2tc(index, length));
+}
+
 // `a == b` over same-typed operands. migrate lowers a legacy "=" node to
 // equality2tc(migrate(a), migrate(b)) (util/migrate.cpp equality path), so this
 // is the byte-identical round-trip.
