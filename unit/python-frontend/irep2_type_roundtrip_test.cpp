@@ -1714,3 +1714,30 @@ TEST_CASE(
   REQUIRE(built.operands().size() == 2);
   REQUIRE(full_eq(built, migrate_expr_back(migrated)));
 }
+
+TEST_CASE(
+  "build_and and build_or nest their operands to the left",
+  "[python-frontend][irep2][bool]")
+{
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const exprt a = symbol_exprt("a", bool_type());
+  const exprt b = symbol_exprt("b", bool_type());
+  const exprt c = symbol_exprt("c", bool_type());
+
+  REQUIRE(full_eq(
+    python_expr::build_and({a, b, c}),
+    python_expr::build_and(python_expr::build_and(a, b), c)));
+  REQUIRE(full_eq(
+    python_expr::build_or({a, b, c}),
+    python_expr::build_or(python_expr::build_or(a, b), c)));
+
+  const std::vector<exprt> one = {a};
+  REQUIRE(python_expr::build_and(one).id() == "symbol");
+  REQUIRE(python_expr::build_or(one).id() == "symbol");
+
+  migrate_namespace_lookup = saved;
+}
