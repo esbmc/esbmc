@@ -12,8 +12,12 @@ impl Value for u64 {
     }
 }
 
-fn main() {
+fn leak() {
     let a: Box<dyn Value> = Box::new(3u8);
     let a = unsafe { Box::from_raw(Box::into_raw(a)) };
     let _p = Box::into_raw(a);
+}
+
+fn main() {
+    leak();
 }

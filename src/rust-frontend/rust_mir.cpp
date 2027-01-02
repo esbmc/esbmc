@@ -2186,6 +2186,7 @@ uint64_t convertert::tail_offset(size_t type, uint64_t align) const
 // 0 to 31 and the logarithm of its alignment, which fixes where the tail
 // starts, above. A pointer to the `dyn` itself holds only the tag.
 constexpr unsigned dyn_align_shift = 32;
+constexpr uint64_t dyn_tag_mask = (1ull << dyn_align_shift) - 1;
 constexpr unsigned max_dyn_align_log2 = 4;
 
 uint64_t dyn_metadata(uint64_t tag, const type2tc &concrete)
@@ -2263,7 +2264,7 @@ expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
   const auto constant = [](uint64_t tag) {
     return constant_int2tc(size_type2(), BigInt(tag));
   };
-  const uint64_t mask = (1ull << dyn_align_shift) - 1;
+  const uint64_t mask = dyn_tag_mask;
   const expr2tc metadata = member2tc(size_type2(), source, "vtable");
   const bool has_align = kind(to) == rust_typet::tail_struct;
   const expr2tc tag =
@@ -2345,8 +2346,7 @@ expr2tc convertert::counted_dyn(const rust_statementt &value, size_t type) const
   const expr2tc source = operand(value.lhs).first;
   expr2tc metadata = member2tc(size_type2(), source, "vtable");
   if (kind(to) == rust_typet::dyn_)
-    metadata = bitand2tc(
-      size_type2(), metadata, gen_ulong((1ull << dyn_align_shift) - 1));
+    metadata = bitand2tc(size_type2(), metadata, gen_ulong(dyn_tag_mask));
   return constant_struct2tc(
     types[type],
     std::vector<expr2tc>{
@@ -2425,7 +2425,7 @@ expr2tc convertert::tail_struct_field(
     metadata = bitand2tc(
       size_type2(),
       metadata,
-      constant_int2tc(size_type2(), BigInt((1ull << dyn_align_shift) - 1)));
+      constant_int2tc(size_type2(), BigInt(dyn_tag_mask)));
   return constant_struct2tc(
     types[field_type],
     std::vector<expr2tc>{

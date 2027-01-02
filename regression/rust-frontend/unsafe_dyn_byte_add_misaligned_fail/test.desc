@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^Violated property:\n\s+file .*main\.rs line 11 function rust::<u64 as Value>::get\n\s+dereference failure: Incorrect alignment when accessing data object
+^VERIFICATION FAILED$

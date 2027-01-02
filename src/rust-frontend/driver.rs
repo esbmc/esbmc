@@ -5169,11 +5169,11 @@ fn core_copy<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>, src: &Ty<'tcx>, dst: &T
         && integer(dst)
 }
 // Asserts that the raw pointer `pointer` is a multiple of `align`.
-fn aligned(pointer: FfiOperand, align: rustc_abi::Align) -> Statement {
+fn aligned(pointer: FfiOperand, align: FfiOperand) -> Statement {
     Statement {
         op: Op::Aligned,
         lhs: pointer,
-        rhs: FfiOperand::bits(Type::U64, align.bytes().into()),
+        rhs: align,
         ..Default::default()
     }
 }
@@ -7047,7 +7047,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             });
         }
         if raw {
-            pending.push(aligned(lhs, layout.align.abi));
+            let align = FfiOperand::bits(Type::U64, layout.align.abi.bytes().into());
+            pending.push(aligned(lhs, align));
         }
         Some(p.ty(self.body, self.tcx).ty)
     }
@@ -11699,13 +11700,8 @@ fn lower<'tcx>(
                         };
                         ctx.flush(&mut stmts, line);
                         if layout.is_zst() || !layout.is_sized() {
-                            stmts.push(Statement {
-                                op: Op::Aligned,
-                                line,
-                                lhs: pointer,
-                                rhs: align,
-                                ..Default::default()
-                            });
+                            let check = aligned(pointer, align);
+                            stmts.push(Statement { line, ..check });
                         }
                         if !layout.is_zst() {
                             let operands = vec![size].into_boxed_slice();
@@ -12336,9 +12332,11 @@ fn lower<'tcx>(
                                     variant: 1,
                                     ..Default::default()
                                 });
+                                let align =
+                                    FfiOperand::bits(Type::U64, layout.align.abi.bytes().into());
                                 stmts.push(Statement {
                                     line,
-                                    ..aligned(pointer, layout.align.abi)
+                                    ..aligned(pointer, align)
                                 });
                             }
                         } else {
