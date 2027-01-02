@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::total
+unsupported Rust contract clause that reads a parameter dropped before the check at .*main.rs:2
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
