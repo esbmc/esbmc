@@ -745,6 +745,11 @@ const struct group_opt_templ all_cmd_options[] = {
      "k-induction phase is selected. --check-vacuity applies to the whole run, "
      "so a program with no loop at all can still report UNKNOWN where it "
      "reported SUCCESSFUL; --no-vacuity-check turns it back off"},
+    {"lockstep-invariants",
+     nullptr,
+     "With --k-induction, find integers that a loop moves by constant steps, "
+     "such as t == 2 * i, prove how they relate, and assume what is proved in "
+     "the inductive step"},
     {"llm-invariants",
      nullptr,
      "Synthesise loop invariants with a language model: the command given by "

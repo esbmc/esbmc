@@ -14,6 +14,11 @@
 /// of bound N carries the comment "interval bound N".
 inline const std::string interval_bound_comment = "interval bound";
 
+/// The comment of what --lockstep-invariants adds: the ASSUME of each
+/// equality, checked like a bound, and before the havoc the ASSIGNs that save
+/// what the equality compares with.
+inline const std::string lockstep_comment = "lockstep equality";
+
 struct interval_bound_checkst
 {
   /// The program that checks the bounds, run as an inductive step that unwinds

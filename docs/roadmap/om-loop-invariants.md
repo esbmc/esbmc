@@ -16,19 +16,19 @@ times are indicative only.
 | 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
 | 0j | without pointer checks the invariant havoc loses later writes (soundness) | merged, #14737 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0k | writes the inductive step drops without pointer checks (soundness) | in review, branch `omi/kind-lost-write` |
+| 0k | writes the inductive step drops without pointer checks (soundness) | merged, #14761 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 | 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
 | 0g | an assumption on where a dereferenced pointer points (soundness) | merged, #14675 |
-| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | in review, branch `omi/kind-entry-assume-checks` |
-| 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
+| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | merged, #14796 |
+| 2 | lockstep equalities, checked before the step assumes them | started, branch `omi/lockstep-invariants`, no pull request; needs 0m (#14820) |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 0i | the inductive step of a loop bounded to one iteration (soundness) | merged, #14697 |
 | 4 | nested loops | not started; needs 2 |
-| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | in review, branch `omi/kind-parallel-unknown-base` |
+| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | merged, #14764 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 
 ## Findings
@@ -380,9 +380,15 @@ the variables, where u0 and v0 are the values on entry.
 - *Arithmetic.* Unsigned and two's-complement equalities hold modulo the width.
   The added expressions are not claims, so they raise no overflow report.
   Floating-point variables are declined.
-- *Declined:* threads, loops entered past the head, irreducible loops.
-- *Vacuity.* An equality that holds on entry cannot contradict the entry states;
-  the check of the kept set runs with `--check-vacuity`.
+- *Writes the check could lose.* The check runs without pointer checks, where symex
+  drops a write through a pointer that the havoc left without an object. The claim of
+  step 0k fails there, and then every candidate is dropped.
+- *Declined:* loops entered past the head, which covers irreducible ones. With
+  threads the step is disabled, so nothing is assumed.
+- *Vacuity.* A kept equality holds in every state in which the loop is entered, so
+  assuming it drops none of them, and it excludes no state that the program reaches
+  at the head. It therefore cannot make the step vacuous, and the check does not run
+  with `--check-vacuity`.
 - *Reporting.* The check has its own result and never prints a violation.
 
 **The three notions.** *Soundness of the invariants* is what the check above
@@ -531,6 +537,29 @@ depends on it, so it needs a maintainer's decision.
 `t == 2 * j` above is proved; `t == 3 * j` is not; candidates that are wrong on one
 path, wrap, or start unequal are dropped and leave the verdict of plain
 k-induction.
+
+State on 2027-01-02. `--lockstep-invariants` is implemented on the branch and its
+tests pass under both solvers. The work stopped there for step 0m (#14820).
+
+- *Reuse.* The candidates are `ASSUME`s like the interval bounds, and the checker of
+  `--check-interval-bounds` proves or drops them. They are added right before that
+  check, so none can be assumed unchecked.
+- *Two corrections to this plan.* Equalities that wrap are kept, as they hold modulo
+  the width. So are those of variables that start unequal, as they relate distances.
+- *Gain so far.* In `regression/k-induction`, `count_up_down`, `sum01` and
+  `cpp_sum_class` go from `UNKNOWN` to proved under both solvers, and no expected
+  failure is proved.
+- *A false proof found in review.* k-induction's copy of `check(c)` at a loop head
+  hid the iteration that breaks a candidate. The checker now leaves copies out
+  (`lockstep_restated_claim_*`).
+- *Limits seen.* When no step divides the other, the top bit of the relation is lost.
+  Some proofs also need a bound on the variables.
+- *Doubt about the goal.* In `string.c` a text search found no loop that moves two
+  integers; the pairs are pointers. The gain for OMs may have to come from step 3.
+- *Left to do.* Merge 0m and check the `--claim` number in
+  `lockstep_restated_claim_fail`. Run the sweep again, as it predates the last
+  changes, then the other suites, the unit tests and an assertions build. Count the
+  candidates in OM loops with `--verbosity lockstep:9`.
 
 **Step 3. Pointers and callees.** `buf` against `n`, `s1` against `s2`, `p` against
 `count`. Offsets are compared only within one object. Acceptance: `memchr` and

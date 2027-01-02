@@ -599,6 +599,62 @@ Decrementing loops and comparisons other than `<` / `<=` are not recognised. The
 restrictions and the design constraint they follow from are documented in
 `src/goto-programs/goto_invariant_synthesis.h`.
 
+## Lockstep Invariants under k-Induction (`--lockstep-invariants`)
+
+```sh
+esbmc file.c --k-induction --lockstep-invariants
+```
+
+The inductive step starts a loop in an arbitrary state, so it does not know that
+two variables advance together:
+
+```c
+unsigned j = 0, t = 0;
+while (s[j] != 0)
+{
+  j++;
+  t += 2;
+}
+assert(t == 2 * j);
+```
+
+With this option ESBMC looks for integers that every path through a loop body
+moves by a constant, here `j` by 1 and `t` by 2. It proposes
+`t - t0 == 2 * (j - j0)`, where `t0` and `j0` are the values on entry to the loop.
+The equality is modulo the width of the variables, so it allows for wrapping.
+
+**An equality is assumed only once it is proved.** Before the first base case the
+solver checks that each one holds where the loop is entered and that one iteration
+from an arbitrary state preserves it. One that fails is dropped and the others are
+checked again without it. The assertions of the program play no part in this check,
+and a dropped equality is not reported as a violation. The output has one line:
+
+```
+Lockstep invariants: 1 proved, 0 dropped
+```
+
+**The loop is not cut.** Only the inductive step uses the equalities. The base case
+still unwinds the loop, so it finds the same bugs at the same `k`.
+
+**Assumptions and limits**
+
+- Both variables must be integers of the same width, and named: no pointers, array
+  elements, structure members or floating-point variables.
+- A loop is skipped when it is entered past its head, or when its body has more than
+  1000 instructions.
+- The line above counts loops in functions the program may call, which includes
+  loops that no execution reaches.
+- When the solver gives no answer, every equality is dropped and the run is plain
+  k-induction. Bitwuzla and Z3 have 10 seconds for all checks together; other solvers
+  have no limit. The symbolic execution before each check has none either.
+- The check is at least one more symbolic execution and solver query, which a run
+  near its time limit may not afford.
+- Nothing is assumed in programs for which the inductive step is disabled, such as
+  those that create threads.
+- `--interval-analysis` needs `--check-interval-bounds` as well. The option is
+  refused with `--k-induction-parallel` and with the options that add loop
+  invariants in other ways.
+
 ## Synthesising Invariants with a Language Model
 
 ```sh

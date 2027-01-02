@@ -27,6 +27,7 @@ extern "C"
 #include <solvers/solve.h>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 #include <clang-c-frontend/clang_c_language.h>
 #include <util/config/config.h>
 #include <util/base/filesystem.h>
@@ -50,6 +51,7 @@ extern "C"
 #include <goto-programs/goto_loop_invariant.h>
 #include <goto-programs/abstract-interpretation/interval_analysis.h>
 #include <goto-programs/abstract-interpretation/interval_bound_checks.h>
+#include <goto-programs/lockstep_candidates.h>
 #include <goto-programs/abstract-interpretation/gcse.h>
 #include <goto-programs/loop_numbers.h>
 #include <goto-programs/goto_binary_reader.h>
@@ -1060,19 +1062,44 @@ static optionst quiet_run(const optionst &options)
   return run;
 }
 
+/// With \p option, prints how many of the bounds with \p comment are in
+/// \p proved.
+static void report_bounds(
+  const optionst &options,
+  const char *option,
+  const char *what,
+  const std::string &comment,
+  const interval_bound_checkst &checks,
+  const std::set<std::size_t> &proved)
+{
+  if (!options.get_bool_option(option))
+    return;
+  std::size_t kept = 0, dropped = 0;
+  for (std::size_t n = 0; n < checks.bounds.size(); n++)
+    if (checks.bounds[n]->location.comment().as_string() == comment)
+      ++(proved.contains(n) ? kept : dropped);
+  log_status("{}: {} proved, {} dropped", what, kept, dropped);
+}
+
 /// Runs the inductive step of the program check_interval_bounds built, and
 /// drops from both programs the bound whose check fails, until none does
 /// (#13765). A run without an answer proves nothing, so it drops them all.
+/// With --lockstep-invariants it first adds the candidates, so that none is
+/// assumed unchecked.
 void esbmc_parseoptionst::drop_unproved_interval_bounds(
   const optionst &options,
   goto_functionst &goto_functions)
 {
+  const bool lockstep = options.get_bool_option("lockstep-invariants");
   // With the inductive step disabled nothing assumes the bounds.
   if (
-    !options.get_bool_option("check-interval-bounds") ||
+    (!lockstep && !options.get_bool_option("check-interval-bounds")) ||
     options.get_bool_option("disable-inductive-step"))
     return;
 
+  optionst run = quiet_run(options);
+  if (lockstep)
+    add_lockstep_candidates(goto_functions, context);
   interval_bound_checkst checks =
     check_interval_bounds(goto_functions, context);
   std::set<std::size_t> open;
@@ -1088,7 +1115,6 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
     open.erase(n);
   };
 
-  optionst run = quiet_run(options);
   // Dropped, not assumed: a bound may not rest on an unproved claim.
   run.set_option("no-pointer-check", true);
   run.set_option("no-bounds-check", true);
@@ -1114,12 +1140,24 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
   run.set_option("no-assertions", false);
   run.set_option("conv-assert-to-assume", false);
 
+  // The base case, which may find a bug, comes later.
+  const auto deadline =
+    std::chrono::steady_clock::now() + std::chrono::seconds(10);
   const std::string prefix = interval_bound_comment + " ";
   while (!open.empty())
   {
-    // Quiet, as the verdict is not the program's.
+    if (lockstep)
+    {
+      const auto left = std::chrono::ceil<std::chrono::milliseconds>(
+        deadline - std::chrono::steady_clock::now());
+      run.set_option(
+        "solver-time-limit", std::to_string(std::max<long>(left.count(), 1)));
+    }
+    // Quiet, as the verdict is not the program's, and running out of time is no
+    // error.
     const VerbosityLevel verbosity = messaget::state.verbosity;
-    messaget::state.verbosity = std::min(verbosity, VerbosityLevel::Error);
+    messaget::state.verbosity = std::min(
+      verbosity, lockstep ? VerbosityLevel::None : VerbosityLevel::Error);
     bmct bmc(checks.program, run, context);
     const int result = do_bmc(bmc);
     messaget::state.verbosity = verbosity;
@@ -1143,10 +1181,20 @@ void esbmc_parseoptionst::drop_unproved_interval_bounds(
   }
   goto_functionst::property_verdicts.clear();
   goto_functionst::reported_verdicts.clear();
-  log_status(
-    "Interval bounds: {} proved, {} dropped",
-    open.size(),
-    checks.bounds.size() - open.size());
+  report_bounds(
+    options,
+    "check-interval-bounds",
+    "Interval bounds",
+    interval_bound_comment,
+    checks,
+    open);
+  report_bounds(
+    options,
+    "lockstep-invariants",
+    "Lockstep invariants",
+    lockstep_comment,
+    checks,
+    open);
 }
 
 // A base case of the program goto_recurrent_state instrumented: a failed check

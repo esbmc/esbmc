@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --lockstep-invariants --interval-analysis --interval-analysis-arithmetic --interval-analysis-extrapolate --interval-analysis-narrowing --check-interval-bounds
+^Interval bounds: 2 proved, 0 dropped$
+^Lockstep invariants: 1 proved, 0 dropped$
+^VERIFICATION SUCCESSFUL$

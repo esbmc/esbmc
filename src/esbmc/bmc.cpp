@@ -780,7 +780,11 @@ smt_resultt bmct::run_decision_procedure(
   log_progress("Solving with solver {}", smt_conv.solver_text());
 
   fine_timet sat_start = current_time();
-  smt_resultt dec_result = smt_conv.dec_solve();
+  // Set for a run whose lack of an answer is harmless.
+  const std::string limit = options.get_option("solver-time-limit");
+  smt_resultt dec_result = limit.empty()
+                             ? smt_conv.dec_solve()
+                             : smt_conv.dec_solve_within(std::stoul(limit));
   fine_timet sat_stop = current_time();
   keep_alive_running = false;
 

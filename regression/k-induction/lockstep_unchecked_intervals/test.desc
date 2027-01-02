@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --lockstep-invariants --interval-analysis
+^ERROR: --lockstep-invariants with --interval-analysis needs --check-interval-bounds$

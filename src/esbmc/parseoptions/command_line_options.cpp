@@ -605,6 +605,42 @@ static void check_interval_bounds_option(const cmdlinet &cmdline)
   }
 }
 
+// The parallel driver runs no check, and the other options refused here add
+// assumptions that the check would take as proved.
+static void check_lockstep_option(const cmdlinet &cmdline)
+{
+  if (!cmdline.isset("lockstep-invariants"))
+    return;
+  if (!cmdline.isset("k-induction"))
+  {
+    log_error("--lockstep-invariants needs --k-induction");
+    exit(1);
+  }
+  for (const char *other :
+       {"k-induction-parallel",
+        "loop-invariant",
+        "loop-invariant-check",
+        "synthesise-loop-invariants",
+        "llm-invariants",
+        "validate-correctness-witness",
+        "goto-contractor",
+        "goto-contractor-condition"})
+    if (cmdline.isset(other))
+    {
+      log_error("--lockstep-invariants cannot be combined with --{}", other);
+      exit(1);
+    }
+  if (
+    cmdline.isset("interval-analysis") &&
+    !cmdline.isset("check-interval-bounds"))
+  {
+    log_error(
+      "--lockstep-invariants with --interval-analysis needs "
+      "--check-interval-bounds");
+    exit(1);
+  }
+}
+
 static void check_probe_time_limit(const cmdlinet &cmdline)
 {
   if (
@@ -751,6 +787,7 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   check_k_step_factor(cmdline);
 
   check_interval_bounds_option(cmdline);
+  check_lockstep_option(cmdline);
 
   // check the user's parameters to run incremental verification
   if (!cmdline.isset("unlimited-k-steps"))

@@ -8,10 +8,10 @@ namespace
 {
 using targett = goto_programt::targett;
 
-bool is_bound(const goto_programt::instructiont &i)
+bool belongs_to_bound(const goto_programt::instructiont &i)
 {
-  return i.is_assume() &&
-         i.location.comment().as_string() == interval_bound_comment;
+  const std::string comment = i.location.comment().as_string();
+  return comment == interval_bound_comment || comment == lockstep_comment;
 }
 
 std::vector<targett> find_bounds(goto_functionst &goto_functions)
@@ -19,7 +19,7 @@ std::vector<targett> find_bounds(goto_functionst &goto_functions)
   std::vector<targett> bounds;
   Forall_goto_functions (f_it, goto_functions)
     Forall_goto_program_instructions (i_it, f_it->second.body)
-      if (is_bound(*i_it))
+      if (i_it->is_assume() && belongs_to_bound(*i_it))
         bounds.push_back(i_it);
   return bounds;
 }
@@ -36,8 +36,16 @@ public:
   {
     Forall_goto_functions (f_it, checks.program)
       Forall_goto_program_instructions (i_it, f_it->second.body)
-        if (i_it->is_assert())
+        // k-induction's copy of a claim at a loop head may be a call that ends
+        // the program when the claim fails.
+        if (
+          i_it->is_assert() ||
+          (i_it->restates && i_it->inductive_step_instruction))
+        {
+          const bool step_only = i_it->inductive_step_instruction;
           i_it->make_skip();
+          i_it->inductive_step_instruction = step_only;
+        }
 
     const std::vector<targett> bounds = find_bounds(checks.program);
     checks.uses.resize(bounds.size());
@@ -170,7 +178,7 @@ private:
     while (head != body.instructions.begin())
     {
       const targett previous = std::prev(head);
-      if (!previous->inductive_step_instruction || is_bound(*previous))
+      if (!previous->inductive_step_instruction || belongs_to_bound(*previous))
         break;
       head = previous;
     }

@@ -1,0 +1,4 @@
+CORE
+main.c
+--lockstep-invariants --unwind 2
+^ERROR: --lockstep-invariants needs --k-induction$

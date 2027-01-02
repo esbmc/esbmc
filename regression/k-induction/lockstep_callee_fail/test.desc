@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --lockstep-invariants
+^Lockstep invariants: 0 proved, 1 dropped$
+^VERIFICATION FAILED$
