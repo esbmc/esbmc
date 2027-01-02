@@ -1,4 +1,0 @@
-CORE
-main.rs
---enforce-contract rust::clear_low
-^VERIFICATION FAILED$

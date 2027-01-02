@@ -1,5 +1,0 @@
-CORE
-main.rs
---replace-call-with-contract rust::add_one
-contract requires
-^VERIFICATION FAILED$

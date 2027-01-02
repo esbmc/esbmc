@@ -54,8 +54,9 @@ A function contract that --enforce-contract or --replace-call-with-contract uses
 checked natively where ESBMC checks it (see contracts.py), and becomes Kani's
 #[kani::requires(..)] and #[kani::ensures(..)]: `main` is the #[kani::proof_for_contract]
 of each enforced function in turn, or has a #[kani::stub_verified] for each replaced
-one. A FAILED fixture whose source contains `esbmc-oracle: abstracted` fails because a
-contract admits results that the body does not give: only Kani checks it.
+one. A source that contains `esbmc-oracle: abstracted` has a verdict that follows from a
+contract and not from the body of its function, which is what a native run shows: only
+Kani checks it.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -1058,7 +1059,7 @@ class Fixture:
 
     def check(self, workdir):
         binary = self.compile(workdir)
-        if self.not_inductive or self.abstracted:
+        if self.not_inductive:
             return self.check_successful(binary)
         if self.verdict == "FAILED":
             return self.check_failed(binary)
@@ -1130,9 +1131,9 @@ class Fixture:
         if msg in KANI_INVARIANT:
             ok = failed["msg"].startswith(KANI_INVARIANT[msg])
             return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
-        # Kani names a clause by its text. For one that panics, which ESBMC takes for
-        # false, it names the panic.
-        if msg in MESSAGES and failed["msg"].startswith("contract clause panics: "):
+        # Kani names a clause by its text, or the panic of one.
+        panicked = failed["msg"].removeprefix("contract clause panics: ")
+        if panicked != failed["msg"] and same_kani_property(panicked, msg):
             return True, f"Kani: {failed['msg']}"
         if msg in MESSAGES:
             of_result = failed["msg"].startswith("|")
@@ -1190,13 +1191,17 @@ def main():
                 counts["skipped"] += 1
                 print(f"SKIP     {name}: no verdict expected", flush=True)
                 continue
-            try:
-                ok, detail = fixture.check(workdir)
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                ok, detail = False, str(e)
-            counts["agree" if ok else "disagree"] += 1
-            tag = "AGREE   " if ok else "DISAGREE"
-            print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
+            if fixture.abstracted:
+                counts["skipped"] += 1
+                print(f"SKIP     {name}: only Kani checks it", flush=True)
+            else:
+                try:
+                    ok, detail = fixture.check(workdir)
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    ok, detail = False, str(e)
+                counts["agree" if ok else "disagree"] += 1
+                tag = "AGREE   " if ok else "DISAGREE"
+                print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
             if args.kani and not (fixture.leaks and fixture.verdict == "FAILED"):
                 try:
                     ok, detail = fixture.check_kani(workdir)

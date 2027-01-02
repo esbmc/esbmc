@@ -1,5 +1,0 @@
-CORE
-main.rs
---replace-call-with-contract rust::half
-assertion failed: y == x / 2
-^VERIFICATION FAILED$

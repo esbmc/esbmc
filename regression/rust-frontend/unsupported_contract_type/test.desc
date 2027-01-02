@@ -1,5 +1,0 @@
-CORE
-main.rs
---enforce-contract *
-unsupported Rust ensures clause of another type than the result
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

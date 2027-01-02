@@ -19,7 +19,6 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
-#include <ranges>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -617,18 +616,6 @@ struct validity_walkt
   bool raw = false;
 };
 
-// What running a function gives, as an expression: its result, if `returns`
-// holds, that is, if it does not panic.
-struct outcomet
-{
-  expr2tc returns;
-  expr2tc result;
-};
-
-// The values of the locals of a function that is evaluated to an expression, by
-// the names of their symbols.
-using valuest = std::map<irep_idt, expr2tc>;
-
 // type indexes rust_mirt::types.
 struct localt
 {
@@ -669,10 +656,6 @@ private:
   // The block being lowered and, for each loop head with several back edges,
   // the blocks that jump back to it: see find_latches.
   size_t block = 0;
-  // The blocks that the evaluation of contract clauses may still visit.
-  size_t clause_budget = 0;
-  // The line of the current function's contract, if it has one that is used.
-  std::optional<size_t> contract_line;
   std::map<size_t, std::set<size_t>> latches;
   // Some statement compares pointers for identity.
   bool identity = false;
@@ -775,26 +758,17 @@ private:
   void branch(size_t destination, const expr2tc &guard, size_t line);
   void statement(const rust_statementt &object);
   void lower_statement(const rust_statementt &object);
-  expr2tc
-  clamp_or_select(const rust_statementt &object, const expr2tc &value) const;
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
-  void loop_invariant(const rust_terminatort &object);
-  expr2tc evaluate(const expr2tc &value, const valuest &values) const;
-  expr2tc evaluate(const rust_statementt &object, valuest &values) const;
-  outcomet evaluate(size_t which, const std::vector<expr2tc> &args);
-  outcomet evaluate_block(const rust_functiont &input, size_t b, valuest);
-  outcomet evaluate_switch(
-    const rust_functiont &input,
+  void annotation(
     const rust_terminatort &object,
-    const valuest &values);
-  void check_contract_function(size_t which, size_t line) const;
-  std::vector<rust_terminatort> contract_clauses(size_t which) const;
-  expr2tc clause_condition(
-    const rust_terminatort &clause,
-    const valuest &values,
-    const expr2tc &result);
-  void contract(size_t which);
+    const std::string &intrinsic,
+    bool used);
+  void contract_clause(const rust_terminatort &object);
+  bool is_plain(size_t type) const;
+  void mark_contract(size_t which, symbolt &symbol) const;
+  static bool states_clause(const rust_terminatort &object);
+  std::set<size_t> clause_functions;
   void slice_equality(const rust_terminatort &object);
   void zero_fill(const rust_operandt &object, size_t line);
   void slice_index_failure(const rust_terminatort &object);
@@ -806,7 +780,8 @@ private:
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
-    const expr2tc &value);
+    const expr2tc &value,
+    std::optional<size_t> which = std::nullopt);
   std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
@@ -3197,45 +3172,30 @@ void convertert::lower_statement(const rust_statementt &object)
   case rust_opt::nondet:
     rhs = arbitrary_value(rhs->type, rhs_kind);
     break;
-  default:
-    rhs = clamp_or_select(object, rhs);
-    break;
-  }
-  store(dst, rhs, loc);
-}
-
-// The value of a select or a saturating operation, from that of the operation
-// it wraps; any other value is returned unchanged.
-expr2tc convertert::clamp_or_select(
-  const rust_statementt &object,
-  const expr2tc &value) const
-{
-  switch (object.op)
-  {
   case rust_opt::select:
   {
     validate_slice(object.operands);
     const expr2tc otherwise = operand(object.rhs).first;
-    if (object.operands.size != 1 || otherwise->type != value->type)
+    if (object.operands.size != 1 || otherwise->type != rhs->type)
       invalid("malformed select");
     const auto [condition, condition_kind] = operand(object.operands.data[0]);
     if (condition_kind != rust_typet::boolean)
       invalid("condition must be bool");
-    return if2tc(value->type, truth(condition), value, otherwise);
+    rhs = if2tc(rhs->type, truth(condition), rhs, otherwise);
+    break;
   }
   case rust_opt::saturating_add:
   case rust_opt::saturating_sub:
-  {
-    const auto [rhs, kind] = operand(object.rhs);
-    return if2tc(
-      value->type,
-      overflow2tc(value),
-      saturation(object.op, rhs, is_signed(kind)),
-      value);
-  }
+    rhs = if2tc(
+      rhs->type,
+      overflow2tc(rhs),
+      saturation(object.op, operand(object.rhs).first, is_signed(rhs_kind)),
+      rhs);
+    break;
   default:
-    return value;
+    break;
   }
+  store(dst, rhs, loc);
 }
 
 // StorageLive declares the local anew and StorageDead ends its lifetime, so
@@ -3393,11 +3353,12 @@ void convertert::terminator(const rust_terminatort &object)
     call(object);
     break;
   case rust_opt::loop_invariant:
-    loop_invariant(object);
+    annotation(
+      object, "__ESBMC_loop_invariant", config.options.loop_invariants_used());
     break;
-  // See contract().
   case rust_opt::requires_:
   case rust_opt::ensures:
+    contract_clause(object);
     break;
   case rust_opt::slice_eq:
     slice_equality(object);
@@ -3666,6 +3627,8 @@ void convertert::scan_statements()
     {
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
+      if (states_clause(blocks.data[j].terminator))
+        clause_functions.insert(blocks.data[j].terminator.callee);
       track_uninit |=
         mir.is_unsafe &&
         (end == rust_opt::alloc || end == rust_opt::realloc ||
@@ -4141,44 +4104,6 @@ void convertert::call(const rust_terminatort &object)
     location(object.line)));
 }
 
-// `function` and what it calls, directly or not. With `addressed`, also the
-// functions whose address one of them takes, which it may call indirectly.
-std::set<size_t>
-reachable(const rust_mirt &mir, size_t function, bool addressed)
-{
-  std::set<size_t> visited;
-  std::vector<size_t> work{function};
-  while (!work.empty())
-  {
-    const size_t which = work.back();
-    work.pop_back();
-    if (which >= mir.functions.size || !visited.insert(which).second)
-      continue;
-    const auto &blocks = mir.functions.data[which].blocks;
-    for (const auto &block : std::span(blocks.data, blocks.size))
-    {
-      if (block.terminator.op == rust_opt::call)
-        work.push_back(block.terminator.callee);
-      for (const auto &s :
-           std::span(block.statements.data, block.statements.size))
-        if (addressed && s.op == rust_opt::function_address)
-          work.push_back(s.variant);
-    }
-  }
-  return visited;
-}
-
-// Whether a statement of `body` satisfies `property`.
-template <typename Property>
-bool any_statement(const rust_functiont &body, const Property &property)
-{
-  return std::ranges::any_of(
-    std::span(body.blocks.data, body.blocks.size), [&](const auto &block) {
-      return std::ranges::any_of(
-        std::span(block.statements.data, block.statements.size), property);
-    });
-}
-
 // Whether running `function` may change memory other than its own locals or its
 // callees'. A write through a pointer counts, wherever it points.
 bool may_write_memory(const rust_mirt &mir, size_t function)
@@ -4204,8 +4129,14 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
       return false;
     }
   };
-  for (const size_t which : reachable(mir, function, false))
+  std::set<size_t> visited;
+  std::vector<size_t> work{function};
+  while (!work.empty())
   {
+    const size_t which = work.back();
+    work.pop_back();
+    if (which >= mir.functions.size || !visited.insert(which).second)
+      continue;
     const auto &body = mir.functions.data[which];
     const auto writes = [&](const auto &object) {
       const auto &dst = object.dst;
@@ -4217,26 +4148,37 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
                return step.kind == rust_projection_kindt::deref;
              });
     };
-    if (
-      any_statement(body, writes) ||
-      std::ranges::any_of(
-        std::span(body.blocks.data, body.blocks.size),
-        [&](const auto &block) { return writes(block.terminator); }))
-      return true;
+    for (const auto &block : std::span(body.blocks.data, body.blocks.size))
+    {
+      if (
+        writes(block.terminator) ||
+        std::ranges::any_of(
+          std::span(block.statements.data, block.statements.size), writes))
+        return true;
+      if (block.terminator.op == rust_opt::call)
+        work.push_back(block.terminator.callee);
+    }
   }
   return false;
 }
 
-// GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
-// that reads it moves the closure's call along with each check of the result,
-// so it must directly precede this one.
-void convertert::loop_invariant(const rust_terminatort &object)
+// GOTO conversion turns the call of `intrinsic` into a LOOP_INVARIANT or, for a
+// clause of a contract, an ASSUME. The pass that reads it moves the call of
+// the condition along with each check of the result, so it must directly
+// precede this one.
+void convertert::annotation(
+  const rust_terminatort &object,
+  const std::string &intrinsic,
+  bool used)
 {
   if (may_write_memory(mir, index(object.callee, mir.functions.size)))
     throw std::runtime_error(
-      "unsupported Rust loop invariant that may write memory at line " +
-      std::to_string(object.line));
-  if (!config.options.loop_invariants_used())
+      "unsupported Rust " +
+      std::string(
+        object.op == rust_opt::loop_invariant ? "loop invariant"
+                                              : "contract clause") +
+      " that may write memory at line " + std::to_string(object.line));
+  if (!used)
     return;
   call(object);
   const auto [holds, type] = place(object.dst);
@@ -4245,512 +4187,99 @@ void convertert::loop_invariant(const rust_terminatort &object)
   const type2tc signature = code_type2tc(
     std::vector<type2tc>{get_bool_type()},
     get_empty_type(),
-    std::vector<irep_idt>{"invariant"},
+    std::vector<irep_idt>{"condition"},
     false);
   body.push_back(code_function_call2tc(
     expr2tc(),
-    library_function("__ESBMC_loop_invariant", signature),
+    library_function(intrinsic, signature),
     std::vector<expr2tc>{truth(holds)},
     location(object.line)));
 }
 
-[[noreturn]] void unsupported_clause(const std::string &what, size_t line)
+void convertert::contract_clause(const rust_terminatort &object)
 {
-  throw std::runtime_error(
-    "unsupported Rust contract clause " + what + " at line " +
-    std::to_string(line));
-}
-
-// A value with the locals in it replaced by what they hold. A reference to a
-// local is the address of its value, as nothing evaluated here writes through
-// one. Nothing is simplified: that could change the operation whose overflow an
-// overflow2t asks for.
-expr2tc convertert::evaluate(const expr2tc &value, const valuest &values) const
-{
-  if (is_nil_expr(value))
-    return value;
-  if (is_symbol2t(value))
-  {
-    const auto held = values.find(to_symbol2t(value).thename);
-    return held == values.end() ? value : held->second;
-  }
-  expr2tc result = value->clone();
-  result->Foreach_operand(
-    [&](expr2tc &operand) { operand = evaluate(operand, values); });
-  if (is_dereference2t(result))
-  {
-    const expr2tc &pointer = to_dereference2t(result).value;
-    if (
-      is_address_of2t(pointer) &&
-      to_address_of2t(pointer).ptr_obj->type == result->type)
-      return to_address_of2t(pointer).ptr_obj;
-  }
-  if (is_member2t(result))
-  {
-    const member2t &member = to_member2t(result);
-    const auto number = struct_union_get_component_number(
-      member.source_value->type, member.member);
-    if (is_constant_struct2t(member.source_value) && number)
-      return to_constant_struct2t(member.source_value)
-        .datatype_members[*number];
-  }
-  return result;
-}
-
-using sizest = std::map<const expr2t *, uint64_t>;
-
-// The nodes of a value written out as a tree, as the passes after this one walk
-// it, or more than `limit`.
-uint64_t tree_size(const expr2tc &value, uint64_t limit, sizest &sizes)
-{
-  if (is_nil_expr(value))
-    return 0;
-  const auto known = sizes.find(value.get());
-  if (known != sizes.end())
-    return known->second;
-  uint64_t size = 1;
-  value->foreach_operand([&](const expr2tc &operand) {
-    if (size <= limit)
-      size += tree_size(operand, limit, sizes);
-  });
-  return sizes[value.get()] = size;
-}
-
-void check_size(const expr2tc &value, size_t line)
-{
-  constexpr uint64_t limit = 10000;
-  sizest sizes;
-  if (tree_size(value, limit, sizes) > limit)
-    unsupported_clause("that is too large", line);
-}
-
-// Whether a statement only assigns to a local a value that expression() and
-// clamp_or_select() give, without a check.
-bool is_pure(const rust_statementt &object)
-{
-  switch (object.op)
-  {
-  case rust_opt::use:
-  case rust_opt::cast:
-  case rust_opt::add:
-  case rust_opt::sub:
-  case rust_opt::mul:
-  case rust_opt::div:
-  case rust_opt::rem:
-  case rust_opt::eq:
-  case rust_opt::ne:
-  case rust_opt::lt:
-  case rust_opt::le:
-  case rust_opt::gt:
-  case rust_opt::ge:
-  case rust_opt::checked_add:
-  case rust_opt::checked_sub:
-  case rust_opt::checked_mul:
-  case rust_opt::saturating_add:
-  case rust_opt::saturating_sub:
-  case rust_opt::shl:
-  case rust_opt::shr:
-  case rust_opt::bitand_:
-  case rust_opt::bitor_:
-  case rust_opt::bitxor_:
-  case rust_opt::neg:
-  case rust_opt::not_:
-  case rust_opt::ref:
-  case rust_opt::aggregate:
-  case rust_opt::discriminant:
-  case rust_opt::cmp:
-  case rust_opt::select:
-  case rust_opt::ctlz:
-  case rust_opt::cttz:
-  case rust_opt::ctpop:
-  case rust_opt::bswap:
-  case rust_opt::bitreverse:
-  case rust_opt::rotate_left:
-  case rust_opt::rotate_right:
-  case rust_opt::float_abs:
-  case rust_opt::sqrt:
-  case rust_opt::mul_add:
-  case rust_opt::round_to_integral:
-  case rust_opt::copysign:
-    return object.dst.is_local == 1 && !object.dst.projection.size;
-  default:
-    return false;
-  }
-}
-
-// Whether a statement only says something of the storage of a local.
-bool is_bookkeeping(const rust_statementt &object)
-{
-  return object.op == rust_opt::live || object.op == rust_opt::dead ||
-         object.op == rust_opt::extent;
-}
-
-// Whether a value of a scalar type, which may hold any bits, is valid.
-expr2tc valid_scalar(const expr2tc &value, rust_typet kind)
-{
-  if (kind == rust_typet::char_)
-    return valid_char(value);
-  if (kind == rust_typet::boolean && !is_bool_type(value))
-    return lessthanequal2tc(value, gen_one(value->type));
-  return gen_true_expr();
-}
-
-// Runs a statement on `values`. Returns whether what it checks holds.
-expr2tc
-convertert::evaluate(const rust_statementt &object, valuest &values) const
-{
-  if (is_bookkeeping(object))
-    return gen_true_expr();
-  if (object.op == rust_opt::valid_value && !object.variant)
-  {
-    const auto [value, kind] = operand(object.lhs);
-    if (is_scalar(kind))
-      return evaluate(valid_scalar(value, kind), values);
-    // A reference made here, such as a capture, refers to a live value.
-    if (is_address_of2t(evaluate(value, values)))
-      return gen_true_expr();
-  }
-  if (!is_pure(object))
-    unsupported_clause("that is not a pure expression", object.line);
-  const auto [dst, type] = place(object.dst);
-  // Of what evaluates here, only a raw pointer may be read after its pointee
-  // was assigned again. Only its type has no niche.
-  const auto &info = mir.types.data[type];
-  if (info.kind == rust_typet::reference && !info.validity.size)
-    unsupported_clause("with a raw pointer", object.line);
-  rust_statementt operation = object;
-  operation.op = wrapping(object.op);
-  expr2tc result = expression(operation, type).first;
-  if (kind(type) == rust_typet::boolean)
-    result = cast(types[type], result);
-  if (result->type != dst->type)
-    invalid("assignment type mismatch");
-  const expr2tc value = evaluate(clamp_or_select(object, result), values);
-  switch (object.op)
-  {
-  case rust_opt::cast:
-    // lower_statement() checks such a cast.
-    if (
-      kind(type) == rust_typet::char_ &&
-      operand(object.lhs).second != rust_typet::u8)
-      unsupported_clause("with a conversion to char", object.line);
-    break;
-  case rust_opt::checked_add:
-  case rust_opt::checked_sub:
-  case rust_opt::checked_mul:
-  {
-    const expr2tc &flag = locals[index(object.overflow, locals.size())].symbol;
-    values[to_symbol2t(flag).thename] =
-      evaluate(cast(flag->type, overflow2tc(result)), values);
-    break;
-  }
-  default:
-    break;
-  }
-  values[to_symbol2t(dst).thename] = value;
-  return gen_true_expr();
-}
-
-outcomet either(const expr2tc &guard, const outcomet &yes, const outcomet &no)
-{
-  const expr2tc returns =
-    if2tc(get_bool_type(), guard, yes.returns, no.returns);
-  // A path that panics, or that returns `()`, has no result.
-  if (is_nil_expr(no.result))
-    return {returns, yes.result};
-  if (is_nil_expr(yes.result))
-    return {returns, no.result};
-  return {returns, if2tc(yes.result->type, guard, yes.result, no.result)};
-}
-
-outcomet convertert::evaluate_switch(
-  const rust_functiont &input,
-  const rust_terminatort &object,
-  const valuest &values)
-{
-  const auto [arg, arg_kind] = operand(object.arg);
-  const expr2tc value = evaluate(arg, values);
-  check_size(value, object.line);
-  validate_slice(object.targets);
-  std::vector<std::pair<expr2tc, size_t>> cases;
-  size_t last = object.otherwise;
-  for (const auto &target : std::span(object.targets.data, object.targets.size))
-  {
-    expr2tc guard =
-      equality2tc(value, constant(arg_kind, target.value, target.high));
-    simplify(guard);
-    if (is_false(guard))
-      continue;
-    if (is_true(guard))
-    {
-      last = target.target;
-      break;
-    }
-    cases.emplace_back(guard, target.target);
-  }
-  outcomet result = evaluate_block(input, last, values);
-  for (const auto &[guard, target] : std::views::reverse(cases))
-    result = either(guard, evaluate_block(input, target, values), result);
-  return result;
-}
-
-// Runs a function from a block on. Each path is followed to its end; the budget
-// bounds their number and the iterations of a loop.
-outcomet convertert::evaluate_block(
-  const rust_functiont &input,
-  size_t b,
-  valuest values)
-{
-  const auto &lowered = input.blocks.data[index(b, input.blocks.size)];
-  const auto &end = lowered.terminator;
-  if (!clause_budget)
-    unsupported_clause("that loops or has too many paths", end.line);
-  --clause_budget;
-  validate_slice(lowered.statements);
-  expr2tc returns = gen_true_expr();
-  for (size_t i = 0; i < lowered.statements.size; ++i)
-    returns = and2tc(returns, evaluate(lowered.statements.data[i], values));
-  switch (end.op)
-  {
-  case rust_opt::return_:
-  {
-    const auto result = values.find(to_symbol2t(locals[0].symbol).thename);
-    return {returns, result == values.end() ? expr2tc() : result->second};
-  }
-  case rust_opt::panic:
-    return {gen_false_expr(), expr2tc()};
-  case rust_opt::switch_:
-  {
-    outcomet rest = evaluate_switch(input, end, values);
-    rest.returns = and2tc(returns, rest.returns);
-    return rest;
-  }
-  case rust_opt::goto_:
-    break;
-  case rust_opt::assert_:
-  {
-    const expr2tc condition = truth(evaluate(operand(end.arg).first, values));
-    returns = and2tc(returns, end.expected ? condition : not2tc(condition));
-    break;
-  }
-  case rust_opt::call:
-  {
-    validate_slice(end.args);
-    std::vector<expr2tc> args;
-    args.reserve(end.args.size);
-    for (size_t i = 0; i < end.args.size; ++i)
-      args.push_back(evaluate(operand(end.args.data[i]).first, values));
-    const outcomet call = evaluate(end.callee, args);
-    if (end.target == SIZE_MAX || end.dst.projection.size)
-      unsupported_clause("with an unsupported call", end.line);
-    returns = and2tc(returns, call.returns);
-    if (!is_nil_expr(call.result))
-      values[to_symbol2t(place(end.dst).first).thename] = call.result;
-    break;
-  }
-  default:
-    unsupported_clause("that is not a pure expression", end.line);
-  }
-  outcomet rest = evaluate_block(input, end.target, std::move(values));
-  rest.returns = and2tc(returns, rest.returns);
-  return rest;
-}
-
-outcomet convertert::evaluate(size_t which, const std::vector<expr2tc> &args)
-{
-  const auto &input = mir.functions.data[index(which, mir.functions.size)];
-  if (args.size() != input.arg_count)
-    invalid("argument count mismatch");
-  std::vector<localt> callee;
-  for (size_t i = 0; i < input.locals.size; ++i)
-  {
-    const auto &local = input.locals.data[i];
-    const size_t type = type_index(local.type);
-    callee.push_back(
-      {type,
-       symbol2tc(types[type], local_id(ids[which], i, text(local.name))),
-       false});
-  }
-  valuest values;
-  for (size_t i = 0; i < args.size(); ++i)
-    values[to_symbol2t(callee[i + 1].symbol).thename] = args[i];
-  locals.swap(callee);
-  const outcomet result = evaluate_block(input, 0, std::move(values));
-  locals.swap(callee);
-  return result;
-}
-
-// Whether a condition is a function of the symbols in `inputs`.
-bool is_function_of(const expr2tc &value, const std::set<irep_idt> &inputs)
-{
-  if (is_nil_expr(value))
-    return true;
-  if (
-    is_sideeffect2t(value) || is_dereference2t(value) ||
-    is_address_of2t(value) ||
-    (is_symbol2t(value) && !inputs.contains(to_symbol2t(value).thename)))
-    return false;
-  bool result = true;
-  value->foreach_operand([&](const expr2tc &operand) {
-    result = result && is_function_of(operand, inputs);
-  });
-  return result;
-}
-
-// A replaced call gets an arbitrary result and, as it stands for no write, must
-// have none that its caller can see: the function gets no pointer and uses no
-// static that can change, and so do its callees. As `unsafe` code can make a
-// pointer from the bytes of a number, a crate with any may write through none.
-void convertert::check_contract_function(size_t which, size_t line) const
-{
-  const auto &input = mir.functions.data[which];
-  const auto fail = [&](const std::string &what) {
+  const bool used = config.options.contracts_enabled();
+  // The contract pass calls functions without passing on which bytes of their
+  // arguments are uninitialised.
+  if (used && track_uninit)
     throw std::runtime_error(
-      "unsupported Rust contract of a function " + what + " at line " +
-      std::to_string(line));
-  };
-  const auto type_of = [&](size_t local) {
-    return type_index(input.locals.data[local].type);
-  };
-  const rust_typet result = kind(type_of(0));
-  if (!is_scalar(result) && result != rust_typet::unit)
-    fail("whose result is not a scalar");
-  const auto is_pointer = [this](size_t part) {
-    return kind(part) == rust_typet::reference || is_unsized(kind(part)) ||
-           kind(part) == rust_typet::fn_pointer;
-  };
-  for (size_t i = 1; i <= input.arg_count; ++i)
-    if (std::ranges::any_of(parts(type_of(i), false), is_pointer))
-      fail("with a pointer in a parameter");
-  if (mir.is_unsafe && may_write_memory(mir, which))
-    fail("that may write memory in a crate with unsafe code");
-  for (const size_t callee : reachable(mir, which, true))
+      "unsupported Rust contract in a crate that may read uninitialised "
+      "memory at line " +
+      std::to_string(object.line));
+  annotation(
+    object,
+    object.op == rust_opt::ensures ? "__ESBMC_ensures" : "__ESBMC_requires",
+    used);
+}
+
+// Whether every bit pattern is a value of the type and holds no address.
+bool convertert::is_plain(size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  const auto plain = [this](size_t member) { return is_plain(member); };
+  switch (info.kind)
   {
-    const auto &body = mir.functions.data[callee];
-    if (
-      std::ranges::any_of(
-        std::span(body.locals.data, body.locals.size),
-        [](const rust_localt &local) {
-          return local.is_static == 2 && !local.read_only;
-        }))
-      fail("that uses a static");
+  case rust_typet::reference:
+  case rust_typet::enum_:
+  case rust_typet::slice:
+  case rust_typet::opaque:
+  case rust_typet::dyn_:
+  case rust_typet::fn_pointer:
+  case rust_typet::char_:
+  case rust_typet::union_:
+  case rust_typet::tail_struct:
+    return false;
+  case rust_typet::array:
+    return is_plain(info.pointee);
+  case rust_typet::boolean:
+    return is_bool_type(types[type]);
+  case rust_typet::tuple:
+  case rust_typet::struct_:
+    return !info.validity.size &&
+           std::ranges::all_of(
+             std::span(info.fields.data, info.fields.size), plain);
+  default:
+    return true;
   }
 }
 
-bool is_clause(const rust_terminatort &object)
+bool convertert::states_clause(const rust_terminatort &object)
 {
   return object.op == rust_opt::requires_ || object.op == rust_opt::ensures;
 }
 
-std::vector<rust_terminatort> convertert::contract_clauses(size_t which) const
+// Tells the contract pass which functions evaluate a clause, and whether it can
+// replace a call of one with a contract: the pass havocs what the pointers
+// among the arguments point to, but not what a slice or a `Vec` does, and the
+// result, which must be a valid value.
+void convertert::mark_contract(size_t which, symbolt &symbol) const
 {
-  const auto &blocks = mir.functions.data[which].blocks;
-  std::vector<rust_terminatort> clauses;
-  for (const auto &block : std::span(blocks.data, blocks.size))
-    if (is_clause(block.terminator))
-      clauses.push_back(block.terminator);
-  return clauses;
-}
-
-// A clause that panics does not hold.
-expr2tc convertert::clause_condition(
-  const rust_terminatort &clause,
-  const valuest &values,
-  const expr2tc &result)
-{
-  validate_slice(clause.args);
-  if (clause.args.size != 1)
-    invalid("malformed contract clause");
-  std::vector<expr2tc> args{
-    evaluate(operand(clause.args.data[0]).first, values)};
-  if (clause.op == rust_opt::ensures)
-    args.push_back(address_of2tc(result->type, result));
-  clause_budget = 4096;
-  const outcomet outcome = evaluate(clause.callee, args);
-  if (is_nil_expr(outcome.result))
-    return gen_false_expr();
-  const expr2tc condition = and2tc(outcome.returns, truth(outcome.result));
-  check_size(condition, clause.line);
-  return condition;
-}
-
-// Passes the clauses at the start of a function to the shared contract pass,
-// each as one condition over the parameters and `__ESBMC_return_value`.
-void convertert::contract(size_t which)
-{
-  contract_line.reset();
-  if (!config.options.contracts_enabled())
-    return;
-  const auto clauses = contract_clauses(which);
-  if (clauses.empty())
-    return;
-  check_contract_function(which, clauses.front().line);
   const auto &input = mir.functions.data[which];
-  const expr2tc result =
-    symbol2tc(types[locals[0].type], "__ESBMC_return_value");
-  // Nothing assigns the rounding mode, which a cast names.
-  std::set<irep_idt> inputs{"__ESBMC_return_value", "c:@__ESBMC_rounding_mode"};
-  for (size_t i = 1; i <= input.arg_count; ++i)
-    inputs.insert(to_symbol2t(locals[i].symbol).thename);
-
-  const type2tc signature = code_type2tc(
-    std::vector<type2tc>{get_bool_type()},
-    get_empty_type(),
-    std::vector<irep_idt>{"condition"},
-    false);
-  const auto emit = [&](bool ensures, const expr2tc &condition, size_t line) {
-    // The pass takes a cast of the result in a comparison for one that C's
-    // implicit `int` added, and drops it. It does not look below a negation.
-    body.push_back(code_function_call2tc(
-      expr2tc(),
-      library_function(
-        ensures ? "__ESBMC_ensures" : "__ESBMC_requires", signature),
-      std::vector<expr2tc>{not2tc(not2tc(condition))},
-      location(line)));
-  };
-
-  // A clause is found only if what precedes it is a pure setup of closures.
-  valuest values;
-  size_t found = 0;
-  std::set<size_t> visited;
-  for (size_t b = 0; found < clauses.size();)
-  {
-    const auto &lowered = input.blocks.data[index(b, input.blocks.size)];
-    const auto &end = lowered.terminator;
-    const std::span statements(
-      lowered.statements.data, lowered.statements.size);
-    if (
-      !visited.insert(b).second ||
-      (!is_clause(end) && end.op != rust_opt::goto_) ||
-      !std::ranges::all_of(statements, [](const rust_statementt &s) {
-        return is_bookkeeping(s) || is_pure(s);
-      }))
-      unsupported_clause(
-        "that is not at the start of its function", clauses[found].line);
-    for (const auto &object : statements)
-      evaluate(object, values);
-    b = end.target;
-    if (!is_clause(end))
-      continue;
-    const expr2tc condition = clause_condition(end, values, result);
-    if (!is_function_of(condition, inputs))
-      unsupported_clause("that is not a pure expression", end.line);
-    emit(end.op == rust_opt::ensures, condition, end.line);
-    ++found;
-  }
-  // A replaced call returns an arbitrary bit pattern.
-  const size_t line = clauses.front().line;
-  const expr2tc valid = valid_scalar(result, kind(locals[0].type));
-  if (!is_true(valid))
-    emit(true, valid, line);
-  // The pass reports its checks at the location of the function.
-  contract_line = line;
+  typet type = symbol.get_type();
+  if (clause_functions.contains(which))
+    type.set("#contract_clause", true);
+  else if (
+    std::ranges::none_of(
+      std::span(input.blocks.data, input.blocks.size),
+      [](const rust_blockt &block) { return states_clause(block.terminator); }))
+    return;
+  else if (may_write_memory(mir, which))
+    type.set("#not_replaceable", "it may write memory");
+  else if (!is_plain(type_index(input.locals.data[0].type)))
+    type.set(
+      "#not_replaceable",
+      "its result may hold a pointer, an enum, a char, a value restricted to "
+      "a range or, in a crate with unsafe code, a bool");
+  else
+    type.set("#writes_nothing", true);
+  symbol.set_type(type);
 }
 
 void convertert::add_function_symbol(
   const std::string &id,
   const type2tc &function_type,
-  const expr2tc &value)
+  const expr2tc &value,
+  std::optional<size_t> which)
 {
   symbolt symbol;
   symbol.id = id;
@@ -4759,6 +4288,8 @@ void convertert::add_function_symbol(
   symbol.module = "rust";
   symbol.set_type(function_type);
   symbol.set_value(value);
+  if (which && config.options.contracts_enabled())
+    mark_contract(*which, symbol);
   if (context.move(symbol))
     invalid("duplicate function symbol " + id);
 }
@@ -7781,7 +7312,6 @@ void convertert::function(size_t which)
 
   receive_parameters(input);
   freeze(input);
-  contract(which);
   block_count = input.blocks.size;
   const auto order = block_order(input);
   latches = find_latches(input, order);
@@ -7799,9 +7329,8 @@ void convertert::function(size_t which)
     terminator(lowered.terminator);
     end_loops(input, pending);
   }
-  add_function_symbol(function_id, signatures[which], code_block2tc(body));
-  if (contract_line)
-    context.find_symbol(function_id)->location = location(*contract_line);
+  add_function_symbol(
+    function_id, signatures[which], code_block2tc(body), which);
 }
 
 // Emits the shared jump back to each loop head whose last source in `pending`

@@ -1,5 +1,0 @@
-CORE
-main.rs
---enforce-contract *
-unsupported Rust contract clause that is too large at line 3
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

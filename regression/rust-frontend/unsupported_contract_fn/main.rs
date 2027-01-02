@@ -1,8 +1,8 @@
-fn yes() -> bool {
+fn holds() -> bool {
     true
 }
 fn f(x: u32) -> u32 {
-    esbmc::requires(yes);
+    esbmc::requires(holds);
     x
 }
 fn main() {

@@ -1,5 +1,5 @@
 CORE
 main.rs
---enforce-contract *
-unsupported Rust contract clause that is not a closure
+--enforce-contract rust::f
+unsupported Rust contract clause that is not a closure at .*main.rs:5
 \A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -17,6 +17,31 @@ def named(flags, option):
     return {value.removeprefix("rust::") for name, value in zip(flags, flags[1:]) if name == option}
 
 
+def check_result(body):
+    """`body` with what follows its clauses in a closure, whose result they check.
+    A parameter is copied into the closure, so that a clause reads what was passed,
+    unless one is a `&mut`, which the clause reads after the call."""
+    clauses = list(CLAUSE.finditer(body))
+    posts = [c for c in clauses if c[2] == "ensures"]
+    end = re.search(rf"^{clauses[0][1][4:]}\}}", body[clauses[-1].end():], re.M)
+    end = clauses[-1].end() + end.start() if end else len(body) - len(clauses[0][1][4:]) - 1
+    rest = body[clauses[-1].end():end]
+    by_value = "&mut" not in FN.match(body)[3]
+    names = iter(f"esbmc_post_{i}" if by_value else c[3] for i, c in enumerate(posts))
+    checks = "".join(f"esbmc::ensured({name}, &esbmc_result); " for name in names)
+    numbers = iter(range(len(posts)))
+
+    def place(c):
+        if c[2] == "requires":
+            return f"esbmc::assume(({c[3]})());"
+        return f"let esbmc_post_{next(numbers)} = {c[3]};" if by_value else ""
+
+    if posts:
+        move = "move " if by_value else ""
+        rest = f"let esbmc_result = ({move}|| {{{rest}}})(); {checks}esbmc_result "
+    return CLAUSE.sub(place, body[:clauses[-1].end()]) + rest + body[end:]
+
+
 class Contracts:
     """The functions of a fixture that have a contract, and how ESBMC uses each."""
 
@@ -67,13 +92,7 @@ class Contracts:
                     lambda c: "" if c[2] == "ensures" else
                     f"esbmc::required(std::panic::Location::caller(), {c[3]});", body)
                 return "#[track_caller] " + body
-            if name not in self.enforced:
-                return body
-            checks = sum(c[2] == "ensures" for c in CLAUSE.finditer(body))
-            body = CLAUSE.sub(
-                lambda c: f"return esbmc::ensured({c[3]}, move || {{"
-                if c[2] == "ensures" else f"esbmc::assume(esbmc::holds({c[3]}));", body)
-            return body + "});" * checks
+            return check_result(body) if name in self.enforced else body
 
         return self.rewrite(edit)
 

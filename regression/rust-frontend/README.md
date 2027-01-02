@@ -43,12 +43,10 @@ and `print!`, `println!`, `eprint!`, `eprintln!` and `dbg!` of scalars, text, co
 `esbmc::any_<type>()` returns a nondet value of that scalar type and
 `esbmc::assume` restricts it; `esbmc::loop_invariant(|| condition)` right before a loop of
 the crate states what holds whenever control reaches its head, which `--loop-invariant-check`
-proves and then uses in place of unwinding (one call per loop: join conditions with `&&`);
-`esbmc::requires(|| condition)` and `esbmc::ensures(|result: &T| condition)` at the start of a
-function state its contract, which `--enforce-contract rust::<name>` checks and
-`--replace-call-with-contract rust::<name>` uses in place of the function's body. The function
-must take no pointers, use no static that can change, write through no pointer if the crate has `unsafe` code, and return a scalar or `()`, and a clause
-is a loop-free expression over the parameters and the result; one that panics does not hold. Cargo projects, std and alloc calls other than those, `fn`
+proves and then uses in place of unwinding (one call per loop: join conditions with `&&`). `esbmc::requires(|| condition)` and
+`esbmc::ensures(|result: &T| condition)` at the start of a function state its contract, which
+`--enforce-contract` proves and `--replace-call-with-contract` uses in place of the body, if the
+function writes no memory and returns plain data. Cargo projects, std and alloc calls other than those, `fn`
 pointers to a library `unsafe fn`, core
 functions without exported MIR, polymorphic recursion deeper than 8 instances of one function, diverging user
 calls, a `#[global_allocator]` other than `System`, assembly, items in a section that the C runtime may read (`.init_array`),

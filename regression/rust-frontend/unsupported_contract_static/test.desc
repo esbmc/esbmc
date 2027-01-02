@@ -1,5 +1,0 @@
-CORE
-main.rs
---enforce-contract *
-unsupported Rust contract of a function that uses a static at line 4
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

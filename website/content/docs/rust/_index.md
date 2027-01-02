@@ -95,9 +95,7 @@ needed.
 | `esbmc::any_f32()`, `esbmc::any_f64()` | Any value of that float type |
 | `esbmc::assume(cond)` | Keep only the executions where `cond` holds |
 
-`esbmc::loop_invariant` is described under [Loop invariants](#loop-invariants),
-and `esbmc::requires` and `esbmc::ensures` under
-[Function contracts](#function-contracts).
+`esbmc::loop_invariant` is described under [Loop invariants](#loop-invariants).
 
 There is no `any` function for aggregates (structs, enums, arrays); build them
 from scalar inputs. A Kani harness can be adapted by renaming its
@@ -216,45 +214,6 @@ A loop whose bound is a constant, or that ends within the range of its counter
 type, needs no option. The frontend also rejects `--no-unwinding-assertions`
 and `--partial-loops`, so a Rust run never drops the executions beyond a
 bound.
-
-### Function contracts
-
-`esbmc::requires(|| condition)` and `esbmc::ensures(|result: &T| condition)`, at
-the start of a function that returns a `T`, state what its callers must ensure
-and what then holds of its result
-([#14656](https://github.com/esbmc/esbmc/issues/14656)):
-
-```rust
-fn add_one(x: u32) -> u32 {
-    esbmc::requires(|| x < 100);
-    esbmc::ensures(|result: &u32| *result == x + 1);
-    x + 1
-}
-
-fn main() {
-    let x = esbmc::any_u32();
-    esbmc::assume(x < 100);
-    assert!(add_one(x) == x + 1);
-}
-```
-
-```sh
-esbmc add_one.rs --enforce-contract rust::add_one             # checks the function
-esbmc add_one.rs --replace-call-with-contract rust::add_one   # uses its contract
-```
-
-The first checks the function where it is called, for the arguments that satisfy
-`requires`; as after `esbmc::assume`, an execution with other arguments ends
-there and nothing after the call is checked, so check the calls with the second
-command too. The second checks `requires` at each call and takes any result that
-satisfies `ensures`, without running the function. `"*"` names every function
-with a contract. Without these options the clauses have no effect.
-
-The function must take no references or pointers, use no static that can change,
-and return a scalar or `()`. In a crate with `unsafe` code, it must also write
-through no reference or pointer, which rules out a `for` loop. A clause is an expression over the parameters, as
-they were passed, and the result; it may call functions, but not loop. A clause
-that panics does not hold. Anything else is rejected.
 
 ## Properties checked
 
@@ -389,6 +348,76 @@ read as an integer are rejected too, including some harmless ones
 A supported operation can still be too hard to verify. Text whose length ESBMC
 cannot compute, such as the `concat` of strings held in a `Vec`, unwinds without
 bound.
+
+## Function contracts
+
+`esbmc::requires` states what the callers of a function must ensure, and
+`esbmc::ensures` what holds of its result. Write them at the start of the
+function:
+
+```rust
+fn add_one(x: u32) -> u32 {
+    esbmc::requires(|| x < 100);
+    esbmc::ensures(|r: &u32| *r == x + 1);
+    x + 1
+}
+
+fn main() {
+    let x = esbmc::any_u32();
+    esbmc::assume(x < 100);
+    assert!(add_one(x) == x + 1);
+}
+```
+
+```bash
+esbmc main.rs --enforce-contract rust::add_one
+esbmc main.rs --replace-call-with-contract rust::add_one
+```
+
+- `--enforce-contract` checks the function: it assumes each `requires`, runs the
+  body and asserts each `ensures`. It does so for the calls that `main` reaches,
+  with their arguments, so pass `esbmc::any_<type>()` values to cover all of
+  them. A call that breaks a `requires` is **not** reported.
+- `--replace-call-with-contract` uses the contract in place of the body: each call
+  asserts the `requires` and returns any value that satisfies every `ensures`. It
+  does not check that the body meets the contract, so enforce it in another run.
+
+Functions are named as in ESBMC's output, such as `rust::Counter::<u8>::next`, and
+`"*"` stands for every function with a contract. If two functions have the same path,
+the later ones have a suffix such as `#5`, and the name without it means only the
+first. Without one of the two options, ESBMC ignores the clauses, but still rejects
+the unsupported ones listed below.
+
+A clause may call functions of the crate. If such a function has a contract of its own
+that is enforced in the same run, as with `"*"`, its `requires` is assumed there too:
+an input that breaks it is then not checked against the clause.
+
+A function may have several clauses of each kind. They are ordinary closures: `&&`
+and `||` short-circuit, a panic in one, such as an overflow, fails the
+verification, and the argument of an `ensures` closure needs its type. In an
+`ensures`, a parameter has the value it was passed, even if the body assigns to it,
+but memory behind a reference is read after the body has run. There is no
+counterpart of `__ESBMC_old` or `__ESBMC_assigns`.
+
+ESBMC rejects, with a message that names the clause or the function:
+
+- a clause after other code of the function, or one that reads a local variable. Code
+  that the compiler puts first counts: a clause cannot dereference a `Box` (call a
+  function that does), and the function cannot be `async` or have a pattern as a
+  parameter;
+- two clauses whose closures come from the same expression;
+- a clause that may write memory, which includes one that reads an atomic;
+- an `ensures` that reads a parameter which the body drops, such as a `Vec` passed
+  by value;
+- a contract in a crate that may read uninitialised memory;
+- replacing the calls of a function that may write memory (through `&mut` or a
+  `Cell`, by allocating, or by dropping a value), or whose result is or contains a
+  reference, a pointer, an enum such as `Option`, a `char`, a `NonZero` or, in a
+  crate with `unsafe` code, a `bool`.
+  Enforcing the contract of a function that calls itself has the same limits, since
+  the calls in its own body are replaced.
+
+See [Function Contracts](/docs/function-contracts) for the C and Python forms.
 
 ## Semantics and caveats
 

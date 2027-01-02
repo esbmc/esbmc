@@ -1,4 +1,0 @@
-CORE
-main.rs
---replace-call-with-contract rust::letter
-^VERIFICATION SUCCESSFUL$

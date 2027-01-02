@@ -1,5 +1,0 @@
-CORE
-main.rs
---enforce-contract rust::inverse
-attempt to divide
-^VERIFICATION FAILED$

@@ -1,4 +1,5 @@
 CORE
 main.rs
 --enforce-contract rust::halve
+FAILED .*contract ensures
 ^VERIFICATION FAILED$

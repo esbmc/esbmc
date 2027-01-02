@@ -1,8 +1,7 @@
-fn next(x: u8) -> u8 {
-    esbmc::ensures(|result: &u8| *result == x + 1);
-    x.wrapping_add(1)
+fn id(x: u32) -> u32 {
+    esbmc::ensures(|r: &u32| *r + 1 == x + 1);
+    x
 }
-
 fn main() {
-    next(esbmc::any_u8());
+    id(esbmc::any_u32());
 }

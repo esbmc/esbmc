@@ -1,9 +1,8 @@
-fn halve(mut x: u8) -> u8 {
-    esbmc::ensures(|result: &u8| *result == x / 2);
-    x /= 2;
-    x
+fn halve(mut n: u32) -> u32 {
+    esbmc::ensures(|r: &u32| *r == n / 2);
+    n /= 2;
+    n
 }
-
 fn main() {
-    halve(esbmc::any_u8());
+    halve(esbmc::any_u32());
 }

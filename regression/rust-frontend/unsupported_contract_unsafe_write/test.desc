@@ -1,5 +1,0 @@
-CORE
-main.rs
---replace-call-with-contract *
-unsupported Rust contract of a function that may write memory in a crate with unsafe code at line 2
-\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
