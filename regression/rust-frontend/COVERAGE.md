@@ -3783,7 +3783,7 @@ whose body or types are not lowered is rejected by the normal diagnostics
   `closure_fn_pointer_arg_order_fail` fail their expectations.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
   harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
-  master `2aa499d40` against this PR: before that merge each harness had the same outcome as with master's driver: 358 (44.3%) lowers for all 799 (frontend
+  master `2aa499d40` against this PR: identical outcomes for all 799 (frontend
   77 (9.6%), rustc 433 (54.2%), resource-limited 26 (3.3%), other 263 (32.9%)).
   No harness stops at this construct alone: `ThreadLocalRef/main` builds
   `LocalKey` statics whose function pointer is a closure, so after this PR it
@@ -9228,7 +9228,7 @@ not a new type. No irep2 extension, no FFI change, no C++ change and no shared c
 - Mutation (Bitwuzla): master's driver fails the 12. Each of these fails at least one: no mapping of `a` to `z`, a range one short, every character of an `every second` range, no
   second character, no third one, no mapping of U+0130, `to_upper` in place of `to_lower`, `next` in place of `next_back`. A mapping of U+10428 to U+1044F left out fails no fixture,
   but `oracle/char_classes.rs`.
-- Kani suite (`oracle/adapt_kani.py`, Kani checkout `5dce05b`, 809 harnesses, 319 dropped): each harness has the same outcome as with master's driver: 358 (44.3%) lower, the frontend
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `5dce05b`, 809 harnesses, 319 dropped): before that merge each harness had the same outcome as with master's driver: 358 (44.3%) lowered, the frontend
   rejected 18 (2.2%) and rustc 433 (53.5%). Conversion only; none calls a case mapping. The 18 stop at a call (6, 2 of them `unsafe`), a `transmute` in the crate (3), a comparison of
   `fn` pointers (2), an argument of an `extern` function (2), a constant (2), a local's type (1), an unsize coercion (1) and another expression (1).
 - Coverage: no C++ line is added; the driver's is unmeasured.
