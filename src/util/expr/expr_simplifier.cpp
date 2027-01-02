@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <optional>
 #include <limits>
-#include <optional>
 #include <set>
 #include <tuple>
 #include <type_traits>
@@ -529,9 +528,9 @@ template <
   template <class> class TFunctor,
   template <class> class Wrap,
   class Kind>
-static expr2tc fold_kind(const expr2tc &a, const expr2tc &b)
+expr2tc fold_kind(const expr2tc &a, const expr2tc &b)
 {
-  using V = typename Kind::value_type;
+  using V = Kind::value_type;
   return TFunctor<Wrap<V>>::simplify(a, b, &Kind::is_const, &Kind::value);
 }
 
@@ -547,7 +546,7 @@ template <
   template <class> class TFunctor,
   template <class> class Wrap = by_value,
   bool Floats = true>
-static std::optional<expr2tc>
+std::optional<expr2tc>
 dispatch_binary_fold(const expr2tc &s1, const expr2tc &s2)
 {
   if (int_kind::is_type(s1) || int_kind::is_type(s2))
@@ -658,7 +657,8 @@ struct Addtor
     // Two constants? Simplify to result of the addition
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       get_value(c1) += get_value(c2);
       return c1;
     }
@@ -769,7 +769,8 @@ static expr2tc simplify_pointer_add_const(
     !is_nil_expr(wrapped))
     return wrapped;
 
-  expr2tc base, constant;
+  expr2tc base;
+  expr2tc constant;
   if (
     is_constant_int2t(side_2) &&
     split_pointer_add_const(side_1, base, constant))
@@ -991,7 +992,8 @@ struct Subtor
     // Two constants? Simplify to result of the subtraction
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       get_value(c1) -= get_value(c2);
       return c1;
     }
@@ -1147,8 +1149,10 @@ fold_address_difference(const expr2tc &a, const expr2tc &b, const type2tc &type)
   // the expression is unsimplifiable.
   try
   {
-    expr2tc root_a, root_b;
-    BigInt off_a, off_b;
+    expr2tc root_a;
+    expr2tc root_b;
+    BigInt off_a;
+    BigInt off_b;
     if (
       !address_root_and_offset(a, root_a, off_a) ||
       !address_root_and_offset(b, root_b, off_b) || root_a != root_b)
@@ -1185,7 +1189,9 @@ static expr2tc fold_integer_address_difference(
   const expr2tc &b,
   const type2tc &type)
 {
-  expr2tc addr, plus, minus;
+  expr2tc addr;
+  expr2tc plus;
+  expr2tc minus;
   if (
     config.ansi_c.cheri || !is_bv_type(type) ||
     type->get_width() != config.ansi_c.pointer_width() || !is_typecast2t(b) ||
@@ -1194,8 +1200,10 @@ static expr2tc fold_integer_address_difference(
 
   try
   {
-    expr2tc root_a, root_b;
-    BigInt off_a, off_b;
+    expr2tc root_a;
+    expr2tc root_b;
+    BigInt off_a;
+    BigInt off_b;
     if (
       !address_root_and_offset(addr, root_a, off_a) ||
       !address_root_and_offset(b, root_b, off_b) || root_a != root_b)
@@ -1229,7 +1237,8 @@ fold_common_addend(const expr2tc &a, const expr2tc &b, const type2tc &type)
     return expr2tc();
 
   auto cancel_sub = [&](const expr2tc &a_in, const expr2tc &b_in) -> expr2tc {
-    expr2tc lhs = a_in, rhs = b_in;
+    expr2tc lhs = a_in;
+    expr2tc rhs = b_in;
     if (!coerce_to_common_type(lhs, rhs))
       return expr2tc();
     // The arith_2ops invariant requires the operand widths match the result
@@ -1450,8 +1459,9 @@ struct Multor
     // Two constants? Simplify to result of the multiplication
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
-      if constexpr (std::is_same<constant_type, bool>::value)
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
+      if constexpr (std::is_same_v<constant_type, bool>)
         get_value(c1) &= get_value(c2);
       else
         get_value(c1) *= get_value(c2);
@@ -1800,7 +1810,8 @@ expr2tc with2t::do_simplify() const
     const array_lambda2t &lambda = to_array_lambda2t(source_value);
     expr2tc j = lambda.binder;
     expr2tc idx = update_field;
-    const unsigned jw = j->type->get_width(), iw = idx->type->get_width();
+    const unsigned jw = j->type->get_width();
+    const unsigned iw = idx->type->get_width();
     if (j->type != idx->type && jw == iw)
       return expr2tc();
     if (jw < iw)
@@ -2250,9 +2261,8 @@ expr2tc pointer_offset2t::do_simplify() const
     // Can't have pointer-on-pointer arith.
     assert(!(is_pointer_type(add.side_1) && is_pointer_type(add.side_2)));
 
-    expr2tc ptr_op = (is_pointer_type(add.side_1)) ? add.side_1 : add.side_2;
-    expr2tc non_ptr_op =
-      (is_pointer_type(add.side_1)) ? add.side_2 : add.side_1;
+    expr2tc ptr_op = is_pointer_type(add.side_1) ? add.side_1 : add.side_2;
+    expr2tc non_ptr_op = is_pointer_type(add.side_1) ? add.side_2 : add.side_1;
 
     // p + 0 has the same offset as p. Skip the rewrite-and-resimplify loop.
     if (
@@ -2373,7 +2383,7 @@ static expr2tc resolve_with_chain_lookup(
   while (is_with2t(current))
   {
     const with2t &with_op = to_with2t(current);
-    updates.push_back({with_op.update_field, with_op.update_value});
+    updates.emplace_back(with_op.update_field, with_op.update_value);
     current = with_op.source_value;
   }
 
@@ -2806,7 +2816,8 @@ struct Andtor
     // Two constants? Simplify to result of the and
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(!(get_value(c1) == 0) && !(get_value(c2) == 0));
     }
 
@@ -2971,7 +2982,8 @@ struct Ortor
     // Two constants? Simplify to result of the or
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(!(get_value(c1) == 0) || !(get_value(c2) == 0));
     }
 
@@ -3118,7 +3130,8 @@ struct Xortor
     // Two constants? Simplify to result of the xor
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(!(get_value(c1) == 0) ^ !(get_value(c2) == 0));
     }
 
@@ -3545,20 +3558,18 @@ expr2tc bitor2t::do_simplify() const
       return make_all_ones(type);
 
     // 0 | x = x, all1 | x = all1
-    if (is_constant_int2t(side_1))
-    {
-      if (to_constant_int2t(side_1).value.is_zero())
-        return side_2; // 0 | x = x
-    }
+    if (is_constant_int2t(side_1) && to_constant_int2t(side_1).value.is_zero())
+
+      return side_2; // 0 | x = x
+
     if (is_all_ones_constant(side_1))
       return side_1; // all1 | x = all1
 
     // x | 0 = x, x | all1 = all1
-    if (is_constant_int2t(side_2))
-    {
-      if (to_constant_int2t(side_2).value.is_zero())
-        return side_1; // x | 0 = x
-    }
+    if (is_constant_int2t(side_2) && to_constant_int2t(side_2).value.is_zero())
+
+      return side_1; // x | 0 = x
+
     if (is_all_ones_constant(side_2))
       return side_2; // x | all1 = all1
   }
@@ -3650,25 +3661,21 @@ expr2tc bitor2t::do_simplify() const
 
       // Case 1: band.side_1 = ~a, band.side_2 = b
       expr2tc unwrapped1 = unwrap_if_not(band.side_1);
-      if (!is_nil_expr(unwrapped1))
-      {
-        // Check if OR contains both unwrapped1 (a) and band.side_2 (b)
-        if (
-          (bor.side_1 == unwrapped1 && bor.side_2 == band.side_2) ||
-          (bor.side_2 == unwrapped1 && bor.side_1 == band.side_2))
-          return band.side_1; // return ~a
-      }
+      // Check if OR contains both unwrapped1 (a) and band.side_2 (b)
+      if (
+        (!is_nil_expr(unwrapped1)) &&
+        ((bor.side_1 == unwrapped1 && bor.side_2 == band.side_2) ||
+         (bor.side_2 == unwrapped1 && bor.side_1 == band.side_2)))
+        return band.side_1; // return ~a
 
       // Case 2: band.side_2 = ~a, band.side_1 = b
       expr2tc unwrapped2 = unwrap_if_not(band.side_2);
-      if (!is_nil_expr(unwrapped2))
-      {
-        // Check if OR contains both unwrapped2 (a) and band.side_1 (b)
-        if (
-          (bor.side_1 == unwrapped2 && bor.side_2 == band.side_1) ||
-          (bor.side_2 == unwrapped2 && bor.side_1 == band.side_1))
-          return band.side_2; // return ~a
-      }
+      // Check if OR contains both unwrapped2 (a) and band.side_1 (b)
+      if (
+        (!is_nil_expr(unwrapped2)) &&
+        ((bor.side_1 == unwrapped2 && bor.side_2 == band.side_1) ||
+         (bor.side_2 == unwrapped2 && bor.side_1 == band.side_1)))
+        return band.side_2; // return ~a
     }
   }
 
@@ -3686,25 +3693,21 @@ expr2tc bitor2t::do_simplify() const
 
     // Case 1: bxor.side_1 = ~a, bxor.side_2 = b
     expr2tc unwrapped1 = unwrap_if_not(bxor.side_1);
-    if (!is_nil_expr(unwrapped1))
-    {
-      // Check if AND contains both unwrapped1 (a) and bxor.side_2 (b)
-      if (
-        (band.side_1 == unwrapped1 && band.side_2 == bxor.side_2) ||
-        (band.side_2 == unwrapped1 && band.side_1 == bxor.side_2))
-        return bxor_expr;
-    }
+    // Check if AND contains both unwrapped1 (a) and bxor.side_2 (b)
+    if (
+      (!is_nil_expr(unwrapped1)) &&
+      ((band.side_1 == unwrapped1 && band.side_2 == bxor.side_2) ||
+       (band.side_2 == unwrapped1 && band.side_1 == bxor.side_2)))
+      return bxor_expr;
 
     // Case 2: bxor.side_2 = ~a, bxor.side_1 = b
     expr2tc unwrapped2 = unwrap_if_not(bxor.side_2);
-    if (!is_nil_expr(unwrapped2))
-    {
-      // Check if AND contains both unwrapped2 (a) and bxor.side_1 (b)
-      if (
-        (band.side_1 == unwrapped2 && band.side_2 == bxor.side_1) ||
-        (band.side_2 == unwrapped2 && band.side_1 == bxor.side_1))
-        return bxor_expr;
-    }
+    // Check if AND contains both unwrapped2 (a) and bxor.side_1 (b)
+    if (
+      (!is_nil_expr(unwrapped2)) &&
+      ((band.side_1 == unwrapped2 && band.side_2 == bxor.side_1) ||
+       (band.side_2 == unwrapped2 && band.side_1 == bxor.side_1)))
+      return bxor_expr;
   }
 
   // (a ^ b) | (a | b) --> a | b
@@ -3902,7 +3905,7 @@ expr2tc bitnot2t::do_simplify() const
       bitnot2tc(bor.side_2->type, bor.side_2));
   }
 
-  auto op = [](uint64_t op1, uint64_t) { return ~(op1); };
+  auto op = [](uint64_t op1, uint64_t) { return ~op1; };
 
   if (is_constant_vector2t(value))
   {
@@ -4092,6 +4095,41 @@ static expr2tc fold_constant_bitcast(const type2tc &type, const expr2tc &from)
   return expr2tc();
 }
 
+static bool address_of_is_provably_non_null(const expr2tc &e);
+static bool is_null_pointer_value(const expr2tc &expr);
+
+bool pointer_survives_bitcast(const expr2tc &e)
+{
+  if (!is_pointer_type(e) || config.ansi_c.cheri)
+    return false;
+  if (is_null_pointer_value(e))
+    return true;
+  const expr2tc *p = &e;
+  while (is_pointer_type(*p))
+    if (is_typecast2t(*p))
+      p = &to_typecast2t(*p).from;
+    else if (is_add2t(*p) && is_constant_int2t(to_add2t(*p).side_2))
+      p = &to_add2t(*p).side_1;
+    else
+      break;
+  return address_of_is_provably_non_null(*p);
+}
+
+/// bitcast(bitcast(x, T1), T2), \p type being T2, when that is x: between
+/// integers, as for a byte read out of a `signed char` buffer, and when
+/// pointer_survives_bitcast.
+static expr2tc fold_bitcast_round_trip(const type2tc &type, const expr2tc &from)
+{
+  if (!is_bitcast2t(from))
+    return expr2tc();
+  const expr2tc &x = to_bitcast2t(from).from;
+  if (is_bv_type(type) && is_bv_type(from) && x->type == type)
+    return x;
+  if (is_pointer_type(type) && pointer_survives_bitcast(x))
+    return typecast2tc(type, x);
+  return expr2tc();
+}
+
 expr2tc bitcast2t::do_simplify() const
 {
   // Follow approach of old irep, i.e., copy it
@@ -4108,6 +4146,10 @@ expr2tc bitcast2t::do_simplify() const
   // boundary is what tells smt_memspace.cpp to materialize pointer object
   // and offset components (without it, every pointer-as-pointer use stays
   // an array index, which generates a much larger case-split tree).
+  // fold_bitcast_round_trip takes the cases that do not need it.
+  if (
+    expr2tc folded = fold_bitcast_round_trip(type, from); !is_nil_expr(folded))
+    return folded;
 
   /* Between two pointer types a bitcast keeps the (object, offset) pair, as
    * a typecast does, and only the typecast is seen through by the null,
@@ -4358,9 +4400,9 @@ simplify_pointer_to_pointer(const type2tc &type, const expr2tc &simp)
   try
   {
     unsigned int to_width =
-      (is_empty_type(ptr_to.subtype)) ? 8 : ptr_to.subtype->get_width();
+      is_empty_type(ptr_to.subtype) ? 8 : ptr_to.subtype->get_width();
     unsigned int from_width =
-      (is_empty_type(ptr_from.subtype)) ? 8 : ptr_from.subtype->get_width();
+      is_empty_type(ptr_from.subtype) ? 8 : ptr_from.subtype->get_width();
 
     if (to_width == from_width)
       return simp;
@@ -4462,7 +4504,8 @@ static bool comparison_bound(
   bool &upper,
   BigInt &v)
 {
-  bool less, strict;
+  bool less;
+  bool strict;
   switch (cmp->expr_id)
   {
   case expr2t::lessthan_id:
@@ -4503,7 +4546,8 @@ static bool bounds_operand(
     !is_typecast2t(side) || to_typecast2t(side).from != e ||
     !is_bv_type(side) || !is_bv_type(e))
     return false;
-  const unsigned from = e->type->get_width(), to = side->type->get_width();
+  const unsigned from = e->type->get_width();
+  const unsigned to = side->type->get_width();
   if (is_signedbv_type(e) == is_signedbv_type(side))
     return to >= from;
   if (is_unsignedbv_type(e))
@@ -4600,9 +4644,9 @@ static void skip_excluded(
   bool have_lo,
   bool have_hi)
 {
-  while (have_hi && excluded.count(hi))
+  while (have_hi && excluded.contains(hi))
     --hi;
-  while (have_lo && excluded.count(lo))
+  while (have_lo && excluded.contains(lo))
     ++lo;
 }
 
@@ -4651,7 +4695,8 @@ static void narrow_by_arm(
   bool &have_hi,
   relationst relations)
 {
-  std::optional<simplify_assumptions> selected, holds;
+  std::optional<simplify_assumptions> selected;
+  std::optional<simplify_assumptions> holds;
   std::set<BigInt> excluded;
   const expr2tc given = without_choices(test);
   if (!is_nil_expr(given))
@@ -4697,9 +4742,14 @@ static void narrow_by_either(
     return;
   }
   // Each arm starts from the range so far, whose ends it may exclude.
-  BigInt alo = lo, ahi = hi, blo = lo, bhi = hi;
-  bool have_alo = have_lo, have_ahi = have_hi;
-  bool have_blo = have_lo, have_bhi = have_hi;
+  BigInt alo = lo;
+  BigInt ahi = hi;
+  BigInt blo = lo;
+  BigInt bhi = hi;
+  bool have_alo = have_lo;
+  bool have_ahi = have_hi;
+  bool have_blo = have_lo;
+  bool have_bhi = have_hi;
   narrow_by_arm(given_1, arm_1, e, alo, ahi, have_alo, have_ahi, relations);
   if (have_alo == have_lo && have_ahi == have_hi && alo == lo && ahi == hi)
     return;
@@ -4843,7 +4893,8 @@ static void narrow_by_comparison(
   const expr2tc &side_2 = *cmp->get_sub_expr(1);
   const bool e_left = is_constant_int2t(side_2);
   const expr2tc &k = e_left ? side_2 : side_1;
-  bool upper, non_negative;
+  bool upper;
+  bool non_negative;
   BigInt v;
   if (
     !is_constant_int2t(k) ||
@@ -4874,7 +4925,8 @@ static void narrow_by_assumptions(
 /// may be negative unless non_negative_bound bounds e.
 static bool operand_bound(const expr2tc &e, bool upper, BigInt &v)
 {
-  BigInt lo = 0, hi;
+  BigInt lo = 0;
+  BigInt hi;
   bool have_lo = !is_symbol2t(e) && non_negative_bound(e, lo, hi);
   bool have_hi = have_lo;
   if (!have_lo)
@@ -4929,8 +4981,10 @@ static void narrow_by_relation(
   {
     const expr2tc &side = *cmp->get_sub_expr(e_left ? 0 : 1);
     const expr2tc &k = *cmp->get_sub_expr(e_left ? 1 : 0);
-    bool upper, non_negative;
-    BigInt strict, v;
+    bool upper;
+    bool non_negative;
+    BigInt strict;
+    BigInt v;
     if (
       is_constant_int2t(k) || side->type != k->type ||
       !comparison_bound(cmp, e_left, 0, upper, strict))
@@ -5049,17 +5103,19 @@ operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi);
 static bool
 assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  bool have_lo = is_unsignedbv_type(e), have_hi = true;
+  bool have_lo = is_unsignedbv_type(e);
+  bool have_hi = true;
   lo = 0;
   hi = max;
   expr2tc key = e;
   if (is_symbol2t(e))
     simplify_assumptions::canonicalise(key);
-  BigInt vlo, vhi;
+  BigInt vlo;
+  BigInt vhi;
   if (!is_symbol2t(key) && operator_bound(key, max, vlo, vhi))
   {
-    lo = vlo;
-    hi = vhi;
+    lo = std::move(vlo);
+    hi = std::move(vhi);
     have_lo = have_hi = true;
   }
   narrow_by_assumptions(key, relationst::both, lo, hi, have_lo, have_hi);
@@ -5069,7 +5125,10 @@ assumed_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 /// Bounds on `c ? a : b`: those of \p a, under \p c, and of \p b, joined.
 static bool selected_bound(const if2t &sel, BigInt &lo, BigInt &hi)
 {
-  BigInt alo, ahi, blo, bhi;
+  BigInt alo;
+  BigInt ahi;
+  BigInt blo;
+  BigInt bhi;
   bool taken;
   {
     const simplify_assumptions holds(sel.cond);
@@ -5097,7 +5156,8 @@ shift_scale_bound(const expr2tc &k, unsigned width, BigInt &lo, BigInt &hi)
 static bool
 shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  BigInt least, greatest;
+  BigInt least;
+  BigInt greatest;
   if (
     !shift_scale_bound(shl.side_2, shl.type->get_width(), least, greatest) ||
     !non_negative_bound(shl.side_1, lo, hi))
@@ -5110,7 +5170,8 @@ shl_bound(const shl2t &shl, const BigInt &max, BigInt &lo, BigInt &hi)
 /// non_negative_bound of `x - y`, when no value of x is below one of y.
 static bool sub_bound(const sub2t &sub, BigInt &lo, BigInt &hi)
 {
-  BigInt ylo, yhi;
+  BigInt ylo;
+  BigInt yhi;
   if (
     !non_negative_bound(sub.side_1, lo, hi) ||
     !non_negative_bound(sub.side_2, ylo, yhi) || lo < yhi)
@@ -5129,7 +5190,8 @@ static bool quotient_bound(
   BigInt &lo,
   BigInt &hi)
 {
-  BigInt least, greatest;
+  BigInt least;
+  BigInt greatest;
   if (
     !non_negative_bound(x, lo, hi) ||
     !(shift ? shift_scale_bound(c, x->type->get_width(), least, greatest)
@@ -5146,7 +5208,8 @@ static bool quotient_bound(
 /// encoding.
 static bool remainder_bound(const modulus2t &mod, BigInt &lo, BigInt &hi)
 {
-  BigInt ylo, yhi;
+  BigInt ylo;
+  BigInt yhi;
   if (!non_negative_bound(mod.side_2, ylo, yhi) || ylo.is_zero())
     return false;
   const bool have_x = non_negative_bound(mod.side_1, lo, hi);
@@ -5165,7 +5228,7 @@ static bool bitand_bound(const bitand2t &band, BigInt &lo, BigInt &hi)
   const bool left = non_negative_bound(band.side_1, lo, hi);
   const bool right = non_negative_bound(band.side_2, lo, other);
   if (right && (!left || other < hi))
-    hi = other;
+    hi = std::move(other);
   lo = 0;
   return left || right;
 }
@@ -5179,7 +5242,8 @@ static bool bitor_bound(
   BigInt &lo,
   BigInt &hi)
 {
-  BigInt ylo, yhi;
+  BigInt ylo;
+  BigInt yhi;
   if (!non_negative_bound(x, lo, hi) || !non_negative_bound(y, ylo, yhi))
     return false;
   lo = is_or ? std::max(lo, ylo) : BigInt(0);
@@ -5194,7 +5258,10 @@ static bool bitor_bound(
 static bool
 operator_bound(const expr2tc &e, const BigInt &max, BigInt &lo, BigInt &hi)
 {
-  BigInt alo, ahi, blo, bhi;
+  BigInt alo;
+  BigInt ahi;
+  BigInt blo;
+  BigInt bhi;
   switch (e->expr_id)
   {
   case expr2t::constant_int_id:
@@ -5281,7 +5348,10 @@ static expr2tc position_in_object(
 {
   if (!is_constant_int2t(plus) || !is_constant_int2t(minus))
   {
-    BigInt plo, phi, mlo, mhi;
+    BigInt plo;
+    BigInt phi;
+    BigInt mlo;
+    BigInt mhi;
     if (
       !non_negative_bound(plus, plo, phi) ||
       !non_negative_bound(minus, mlo, mhi) || offset + plo < mhi ||
@@ -5373,7 +5443,8 @@ static bool split_address_sum(
       addr = expr2tc(to_sub2t(addr).side_1);
       continue;
     }
-    const expr2tc l = to_add2t(addr).side_1, r = to_add2t(addr).side_2;
+    const expr2tc l = to_add2t(addr).side_1;
+    const expr2tc r = to_add2t(addr).side_2;
     // Follow one operand only: walking both is exponential on a shared sum.
     const bool l_is_sum = is_add2t(l) || (is_sub2t(l) && !is_add2t(r));
     const bool k_on_right = is_address(l) || (l_is_sum && !is_address(r));
@@ -5401,7 +5472,9 @@ static expr2tc fold_cast_of_offset(const type2tc &type, const expr2tc &simp)
     config.ansi_c.cheri ||
     simp->type->get_width() != config.ansi_c.pointer_width())
     return expr2tc();
-  expr2tc addr, plus, minus;
+  expr2tc addr;
+  expr2tc plus;
+  expr2tc minus;
   if (split_address_sum(simp, addr, plus, minus))
   {
     if (
@@ -5435,7 +5508,7 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
   try
   {
     return sym && object_base_alignment(
-                    sym->get_type(),
+                    *sym,
                     type_byte_size_expr(root->type, migrate_namespace_lookup),
                     *migrate_namespace_lookup) >= align;
   }
@@ -5450,7 +5523,9 @@ static bool base_is_aligned(const expr2tc &root, const BigInt &align)
 static bool
 split_object_address(const expr2tc &sum, expr2tc &root, expr2tc &pos)
 {
-  expr2tc addr, plus, minus;
+  expr2tc addr;
+  expr2tc plus;
+  expr2tc minus;
   BigInt offset;
   if (
     config.ansi_c.cheri || config.options.get_bool_option("int-encoding") ||
@@ -5483,7 +5558,8 @@ split_object_address(const expr2tc &sum, expr2tc &root, expr2tc &pos)
 static expr2tc
 fold_mask_of_address(const type2tc &type, const expr2tc &a, const expr2tc &mask)
 {
-  expr2tc root, pos;
+  expr2tc root;
+  expr2tc pos;
   if (!is_constant_int2t(mask) || !split_object_address(a, root, pos))
     return expr2tc();
   const BigInt modulus = BigInt::power2(type->get_width());
@@ -5648,7 +5724,7 @@ static expr2tc linearise_enclosing_indices(const index2t &idx, BigInt &offset)
   for (auto row = row_types.rbegin(); row != row_types.rend(); ++row)
     rebuilt = index2tc(*row, rebuilt, zero);
 
-  offset = linear;
+  offset = std::move(linear);
   return rebuilt;
 }
 
@@ -6025,7 +6101,8 @@ static expr2tc cancel_shared_pointer_base(
   // even when they carry different concrete bv widths — `arr + (int)c` vs
   // `arr + (long)c` from a p++ chain.
   auto cancel = [&type](const expr2tc &a_in, const expr2tc &b_in) -> expr2tc {
-    expr2tc a = a_in, b = b_in;
+    expr2tc a = a_in;
+    expr2tc b = b_in;
     if (!coerce_to_common_type(a, b))
       return expr2tc();
     return typecast_check_return(type, make_irep<constructor>(a, b));
@@ -6142,7 +6219,8 @@ struct IEEE_equalitytor
     // Two constants? Simplify to result of the comparison
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) == get_value(c2));
     }
 
@@ -6178,7 +6256,8 @@ struct Equalitytor
 
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) == get_value(c2));
     }
 
@@ -6287,7 +6366,8 @@ template <typename Rebuild>
 static expr2tc
 coerce_and_rebuild(const expr2tc &a_in, const expr2tc &b_in, Rebuild rebuild)
 {
-  expr2tc a = a_in, b = b_in;
+  expr2tc a = a_in;
+  expr2tc b = b_in;
   if (!coerce_to_common_type(a, b))
     return expr2tc();
   return rebuild(a, b);
@@ -6424,7 +6504,8 @@ fold_same_object_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
   };
   if (is_pointer_type(s1) != is_pointer_type(s2))
     return expr2tc();
-  const expr2tc p1 = address(s1), p2 = address(s2);
+  const expr2tc p1 = address(s1);
+  const expr2tc p2 = address(s2);
   if (is_nil_expr(p1) || is_nil_expr(p2))
     return expr2tc();
   const expr2tc root = named_root_object(p1);
@@ -6576,7 +6657,8 @@ struct IEEE_notequalitytor
     // Two constants? Simplify to result of the comparison
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) != get_value(c2));
     }
 
@@ -6602,7 +6684,8 @@ struct Notequaltor
   {
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) != get_value(c2));
     }
 
@@ -6694,7 +6777,8 @@ struct Lessthantor
 
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) < get_value(c2));
     }
 
@@ -6802,7 +6886,8 @@ struct Greaterthantor
 
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) > get_value(c2));
     }
 
@@ -6859,7 +6944,8 @@ struct Lessthanequaltor
 
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) <= get_value(c2));
     }
 
@@ -6916,7 +7002,8 @@ struct Greaterthanequaltor
 
     if (is_constant(op1) && is_constant(op2))
     {
-      expr2tc c1 = op1, c2 = op2;
+      expr2tc c1 = op1;
+      expr2tc c2 = op2;
       return constant_bool2tc(get_value(c1) >= get_value(c2));
     }
 
@@ -7470,7 +7557,7 @@ static bool symbol_is_own_object(const symbol2t &s)
     return false;
   const std::string &name = s.thename.as_string();
   return name != "NULL" && name != "INVALID" &&
-         name.rfind("symex::invalid_object", 0) != 0;
+         !name.starts_with("symex::invalid_object");
 }
 
 /* Two such symbols with different names are different objects: each
@@ -8061,13 +8148,15 @@ static expr2tc simplify_floatbv_2ops(
   }
 
   // Try to handle NaN
-  if (is_constant_floatbv2t(simplified_side_1))
-    if (to_constant_floatbv2t(simplified_side_1).value.is_NaN())
-      return simplified_side_1;
+  if (
+    is_constant_floatbv2t(simplified_side_1) &&
+    to_constant_floatbv2t(simplified_side_1).value.is_NaN())
+    return simplified_side_1;
 
-  if (is_constant_floatbv2t(simplified_side_2))
-    if (to_constant_floatbv2t(simplified_side_2).value.is_NaN())
-      return simplified_side_2;
+  if (
+    is_constant_floatbv2t(simplified_side_2) &&
+    to_constant_floatbv2t(simplified_side_2).value.is_NaN())
+    return simplified_side_2;
 
   if (
     !is_constant_expr(simplified_side_1) ||

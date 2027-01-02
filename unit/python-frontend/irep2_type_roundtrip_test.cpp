@@ -886,8 +886,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("element_0", "element_0", long_long_int_type()));
+    t.components().emplace_back("element_0", "element_0", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -941,8 +940,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("keys", "keys", long_long_int_type()));
+    t.components().emplace_back("keys", "keys", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1013,8 +1011,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(
-      struct_typet::componentt("value", "value", long_long_int_type()));
+    t.components().emplace_back("value", "value", long_long_int_type());
     t.tag(tag);
     return t;
   };
@@ -1078,7 +1075,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("v", "v", int_type()));
+    t.components().emplace_back("v", "v", int_type());
     t.tag(tag);
     return t;
   };
@@ -1169,7 +1166,7 @@ TEST_CASE(
 
   const auto tagged = [](const char *tag) {
     struct_typet t;
-    t.components().push_back(struct_typet::componentt("id", "id", int_type()));
+    t.components().emplace_back("id", "id", int_type());
     t.tag(tag);
     return t;
   };
@@ -1457,7 +1454,7 @@ TEST_CASE(
          long_long_int_type(),
          signedbv_typet(64),
          size_type()})
-    scalars.arguments().push_back(code_typet::argumentt(t));
+    scalars.arguments().emplace_back(t);
   const type2tc char_ptr = pointer_type2tc(char_type2());
   same(
     function_type2(
@@ -1493,7 +1490,8 @@ TEST_CASE(
     "element_1", array_typet(char_type(), from_integer(3, size_type())));
   pair.components().emplace_back("type_id", size_type());
 
-  symbolt pair_sym, ref_sym;
+  symbolt pair_sym;
+  symbolt ref_sym;
   pair_sym.id = pair_sym.name = "p";
   pair_sym.set_type(pair);
   ref_sym.id = ref_sym.name = "r";
@@ -1511,7 +1509,8 @@ TEST_CASE(
   for (const auto &c : pair.components())
   {
     const irep_idt &name = c.get_name();
-    expr2tc member, deref_member;
+    expr2tc member;
+    expr2tc deref_member;
     migrate_expr(python_expr::build_member(base, name, c.type()), member);
     migrate_expr(
       python_expr::build_deref_member(ref, name, c.type()), deref_member);
@@ -1646,7 +1645,8 @@ TEST_CASE(
   fn_type.arguments().emplace_back(void_ptr);
   fn_type.arguments().emplace_back(size_type());
 
-  symbolt fn, ptr;
+  symbolt fn;
+  symbolt ptr;
   fn.id = fn.name = "f";
   fn.set_type(fn_type);
   ptr.id = ptr.name = "p";
@@ -1713,4 +1713,31 @@ TEST_CASE(
   REQUIRE(built.id() == "struct");
   REQUIRE(built.operands().size() == 2);
   REQUIRE(full_eq(built, migrate_expr_back(migrated)));
+}
+
+TEST_CASE(
+  "build_and and build_or nest their operands to the left",
+  "[python-frontend][irep2][bool]")
+{
+  contextt context;
+  const namespacet ns(context);
+  const namespacet *const saved = migrate_namespace_lookup;
+  migrate_namespace_lookup = &ns;
+
+  const exprt a = symbol_exprt("a", bool_type());
+  const exprt b = symbol_exprt("b", bool_type());
+  const exprt c = symbol_exprt("c", bool_type());
+
+  REQUIRE(full_eq(
+    python_expr::build_and({a, b, c}),
+    python_expr::build_and(python_expr::build_and(a, b), c)));
+  REQUIRE(full_eq(
+    python_expr::build_or({a, b, c}),
+    python_expr::build_or(python_expr::build_or(a, b), c)));
+
+  const std::vector<exprt> one = {a};
+  REQUIRE(python_expr::build_and(one).id() == "symbol");
+  REQUIRE(python_expr::build_or(one).id() == "symbol");
+
+  migrate_namespace_lookup = saved;
 }

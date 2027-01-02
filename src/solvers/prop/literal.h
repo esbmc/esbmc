@@ -22,48 +22,48 @@ public:
     return result;
   }
 
-  friend inline bool operator==(const literalt a, const literalt b)
+  friend bool operator==(const literalt a, const literalt b)
   {
     return a.l == b.l;
   }
 
-  friend inline bool operator!=(const literalt a, const literalt b)
+  friend bool operator!=(const literalt a, const literalt b)
   {
     return a.l != b.l;
   }
 
   // for sets
-  friend inline bool operator<(const literalt a, const literalt b)
+  friend bool operator<(const literalt a, const literalt b)
   {
     return a.l < b.l;
   }
 
-  inline unsigned var_no() const
+  unsigned var_no() const
   {
     return l >> 1;
   }
 
-  inline bool sign() const
+  bool sign() const
   {
     return l & 1;
   }
 
-  inline void set(unsigned _l)
+  void set(unsigned _l)
   {
     l = _l;
   }
 
-  inline void set(unsigned v, bool sign)
+  void set(unsigned v, bool sign)
   {
     l = (v << 1) | ((unsigned)sign);
   }
 
-  inline unsigned get() const
+  unsigned get() const
   {
     return l;
   }
 
-  inline void invert()
+  void invert()
   {
     l ^= 1;
   }
@@ -73,54 +73,54 @@ public:
     l = 0;
   }
 
-  inline void swap(literalt &x)
+  void swap(literalt &x)
   {
     std::swap(x.l, l);
   }
 
   // constants
-  inline void make_true()
+  void make_true()
   {
     set(const_var_no(), true);
   }
 
-  inline void make_false()
+  void make_false()
   {
     set(const_var_no(), false);
   }
 
-  inline bool is_true() const
+  bool is_true() const
   {
     return is_constant() && sign();
   }
 
-  inline bool is_false() const
+  bool is_false() const
   {
     return is_constant() && !sign();
   }
 
-  friend inline literalt const_literal(bool value)
+  friend literalt const_literal(bool value)
   {
     literalt l;
     l.set(literalt::const_var_no(), value);
     return l;
   }
 
-  inline bool is_constant() const
+  bool is_constant() const
   {
     return var_no() == const_var_no();
   }
 
-  friend inline literalt neg(literalt a)
+  friend literalt neg(literalt a)
   {
     return a.negation();
   }
-  friend inline literalt pos(literalt a)
+  friend literalt pos(literalt a)
   {
     return a;
   }
 
-  static inline unsigned const_var_no()
+  static unsigned const_var_no()
   {
     return (unsigned(-1) << 1) >> 1;
   }

@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --loop-frame-rule
+^  FAILED .*assigns compliance: c:@changed not in assigns clause$
+^\*\* 1 of \d+ properties failed
+^VERIFICATION FAILED$

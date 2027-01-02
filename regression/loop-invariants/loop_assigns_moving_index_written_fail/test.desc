@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --loop-frame-rule
+^VERIFICATION UNKNOWN$
+^WARNING: every violated claim lies downstream of a loop invariant havoc

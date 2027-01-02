@@ -283,6 +283,8 @@ private:
     const std::string &attr,
     bool constructed_only = false);
   std::string self_attribute_type(const Json &node);
+  std::string attribute_sequence_type(const Json &node);
+  std::string sequence_operand_type(const Json &binop);
   bool argument_has_type(const Json &arg, const std::string &type);
   InferResult
   infer_self_attribute_copy(const Json &stmt, std::string &inferred_type);

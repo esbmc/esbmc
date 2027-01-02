@@ -13,13 +13,10 @@ using loop_entry_flagst =
 /// before the loop head. With @p context, a state that fails the loop's head
 /// test skips the loop, so it is neither havoced nor constrained (#10154); the
 /// flag that records this is a new symbol there. Without it every loop is
-/// assumed to be entered. With @p entered, which --termination passes, only the
-/// loops of library helpers get a flag, recorded there by loop head:
-/// non-termination is a claim about the states that enter a user loop, but a
-/// helper called with arguments that skip its loop must not cut off every
-/// later state (#10856). Applied to every function with a body (including
-/// __ESBMC_main, which is loop-free and therefore untouched, and library
-/// helpers).
+/// assumed to be entered. @p entered receives, by loop head, the flag of
+/// each loop that is entered only at its head. Applied
+/// to every function with a body (including __ESBMC_main, which is loop-free
+/// and therefore untouched, and library helpers).
 ///
 /// A loop that writes through a pointer also havocs that storage: `*p` while
 /// the loop leaves `p` alone, otherwise the named objects the whole-program

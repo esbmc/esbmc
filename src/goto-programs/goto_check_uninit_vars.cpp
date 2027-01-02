@@ -268,7 +268,7 @@ bool goto_check_uninit_vars::runOnFunction(
       const code_decl2t &decl = to_code_decl2t(it->code);
       const symbolt *s = context.find_symbol(decl.value);
       type2tc shadow_t = s ? tracked_shadow_type(*s) : type2tc();
-      if (!is_nil_type(shadow_t) && !shadows.count(decl.value))
+      if (!is_nil_type(shadow_t) && !shadows.contains(decl.value))
       {
         symbolt &shadow = gen.new_symbol(context, shadow_t, "");
         shadows.emplace(decl.value, shadow.id);

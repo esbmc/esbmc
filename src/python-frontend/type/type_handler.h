@@ -38,7 +38,7 @@ inline type2tc untyped_str_type2()
 /// The struct of a Python complex: two doubles.
 inline const type2tc &get_complex_struct_type2()
 {
-  static const type2tc instance = []() {
+  static const type2tc instance = [] {
     const std::vector<irep_idt> names{"real", "imag"};
     return struct_type2tc(
       std::vector<type2tc>(2, double_type2()), names, names, "complex");
@@ -66,13 +66,11 @@ inline const struct_typet &get_complex_struct_type()
 // widens them, so the handlers over complex stay in double.
 inline const struct_typet &get_complex64_struct_type()
 {
-  static const struct_typet instance = []() {
+  static const struct_typet instance = [] {
     struct_typet t;
     t.tag("complex64");
-    t.components().push_back(
-      struct_typet::componentt("real", "real", float_type()));
-    t.components().push_back(
-      struct_typet::componentt("imag", "imag", float_type()));
+    t.components().emplace_back("real", "real", float_type());
+    t.components().emplace_back("imag", "imag", float_type());
     return t;
   }();
   return instance;
@@ -279,6 +277,10 @@ public:
    */
   std::string type_to_string(const typet &t) const;
 
+  /// The name whose hash is the type_id of a list, set or dict element of type
+  /// @p t. That of a tuple tells the types of its members.
+  std::string element_type_name(const typet &t) const;
+
   /**
    * Returns the Python type name for an ESBMC type, as produced by type().
    * Maps: bool→"bool", floatbv→"float", signedbv/unsignedbv→"int",
@@ -300,7 +302,7 @@ public:
    * @param size The number of elements in the array.
    * @return The constructed array typet.
    */
-  typet build_array(const typet &sub_type, const size_t size) const;
+  typet build_array(const typet &sub_type, size_t size) const;
 
   std::vector<int> get_array_type_shape(const typet &array_type) const;
 
@@ -384,6 +386,7 @@ public:
   /// model, which holds a value and its run-time type.
   static bool is_tagged_scalar_type(const typet &t);
 
+  /// The type_id of a list, set or dict element of type @p type.
   exprt tagged_scalar_type_id(const typet &type) const;
 
   exprt tagged_scalar_type_matches(

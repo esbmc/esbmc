@@ -172,7 +172,8 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
       return true;
     size_flexible_array_member(fd, t);
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(fd, name, id);
 
     struct_union_typet::componentt comp(id, name, t);
@@ -191,7 +192,7 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     // set location
     locationt location_begin;
     get_location_from_decl(fd, location_begin);
-    comp.location() = location_begin;
+    comp.location() = std::move(location_begin);
 
     new_expr.swap(comp);
     break;
@@ -206,7 +207,8 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
     if (get_type(fd.getType(), t))
       return true;
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(*fd.getAnonField(), name, id);
 
     struct_union_typet::componentt comp(id, name, t);
@@ -218,7 +220,7 @@ bool clang_c_convertert::get_decl(const clang::Decl &decl, exprt &new_expr)
 
       comp.type().width(width.cformat());
       comp.type().set("#bitfield", true);
-      comp.type().subtype() = t;
+      comp.type().subtype() = std::move(t);
 #if LLVM_VERSION_MAJOR > 18
       comp.set_is_unnamed_bitfield(fd.getAnonField()->isUnnamedBitField());
 #else
@@ -346,7 +348,8 @@ bool clang_c_convertert::get_struct_union_class(const clang::RecordDecl &rd)
     return true;
   }
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(rd, name, id);
 
   locationt location_begin;
@@ -635,7 +638,7 @@ bool clang_c_convertert::get_static_var_init(
   if (dynamic_local_init)
     add_init_guard(*added_symbol);
 
-  new_expr = decl;
+  new_expr = std::move(decl);
   return false;
 }
 
@@ -689,7 +692,7 @@ bool clang_c_convertert::snapshot_vla_sizes(
 
     const auto *vla = llvm::dyn_cast<clang::VariableArrayType>(arr);
     const clang::Expr *size = vla ? vla->getSizeExpr() : nullptr;
-    if (!size || vla_size_snapshots.count(size))
+    if (!size || vla_size_snapshots.contains(size))
       continue;
 
     exprt value;
@@ -771,7 +774,8 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   }
 
   // Get id and name
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(vd, name, id);
 
   if (no_slice)
@@ -825,7 +829,7 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
   symbolt *added_symbol = context.move_symbol_to_context(symbol);
 
   code_declt decl(symbol_expr(*added_symbol));
-  decl.location() = location_begin;
+  decl.location() = std::move(location_begin);
 
   if (vd.hasInit())
   {
@@ -847,7 +851,7 @@ bool clang_c_convertert::get_var(const clang::VarDecl &vd, exprt &new_expr)
     decl.operands().push_back(val);
   }
 
-  new_expr = decl;
+  new_expr = std::move(decl);
   return add_cleanup(vd, *added_symbol);
 }
 
@@ -942,13 +946,13 @@ bool clang_c_convertert::get_function_signature(
   {
     for (const auto *attr : fd.getAttrs())
     {
-      if (const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr))
+      if (
+        const auto *annot = llvm::dyn_cast<clang::AnnotateAttr>(attr);
+        annot && (annot->getAnnotation().str() == "__ESBMC_contract"))
+
       {
-        if (annot->getAnnotation().str() == "__ESBMC_contract")
-        {
-          type.set("#annotated_contract", true);
-          break;
-        }
+        type.set("#annotated_contract", true);
+        break;
       }
     }
   }
@@ -967,13 +971,12 @@ bool clang_c_convertert::get_function(
   exprt &new_expr)
 {
   // If the function is not defined but this is not the definition, skip it
-  if (fd.isDefined() && !fd.isThisDeclarationADefinition())
-  {
-    // Continue for virtual method as we need its type to make virtual function
-    // table
-    if (!is_fd_virtual_or_overriding(fd))
-      return false;
-  }
+  // Continue for virtual method as we need its type to make virtual function
+  // table
+  if (
+    (fd.isDefined() && !fd.isThisDeclarationADefinition()) &&
+    (!is_fd_virtual_or_overriding(fd)))
+    return false;
 
   // per https://eel.is/c++draft/dcl.spec.auto#general-14 return types of
   // template functions are only deduced when they are instantiated (i.e. used).
@@ -1003,7 +1006,8 @@ bool clang_c_convertert::get_function(
   locationt location_begin;
   get_location_from_decl(fd, location_begin);
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(fd, name, id);
 
   symbolt symbol;
@@ -1156,7 +1160,7 @@ bool clang_c_convertert::get_function_body(
   if (failed)
     return true; // return true if failing to parse function body
 
-  new_expr = body_exprt;
+  new_expr = std::move(body_exprt);
   return false;
 }
 
@@ -1164,7 +1168,7 @@ bool clang_c_convertert::get_function_params(
   const clang::FunctionDecl &fd,
   code_typet::argumentst &params)
 {
-  if (!fd.parameters().size()) // return if no parameter
+  if (fd.parameters().empty()) // return if no parameter
     return false;
 
   for (auto const &pdecl : fd.parameters())
@@ -1198,7 +1202,8 @@ bool clang_c_convertert::get_function_param(
     param_type = pointer_typet(param_type);
   }
 
-  std::string id, name;
+  std::string id;
+  std::string name;
   get_decl_name(pd, name, id);
 
   param = code_typet::argumentt();
@@ -1466,7 +1471,7 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     // no argument, where an unprototyped `int (*)()` takes any (#40).
     type.set("#prototyped", true);
 
-    new_type = type;
+    new_type = std::move(type);
     break;
   }
 
@@ -1484,9 +1489,9 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     if (get_type(ret_type, return_type))
       return true;
 
-    type.return_type() = return_type;
+    type.return_type() = std::move(return_type);
 
-    new_type = type;
+    new_type = std::move(type);
     break;
   }
 
@@ -1512,15 +1517,14 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
     const clang::RecordDecl &rd = defining_decl(
       *(static_cast<const clang::RecordType &>(the_type)).getDecl());
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     get_decl_name(rd, name, id);
     symbolt *s = context.find_symbol(id);
-    if (!s)
-    {
+    if ((!s) && get_struct_union_class(rd))
+
       /* record in context if not already there */
-      if (get_struct_union_class(rd))
-        return true;
-    }
+      return true;
 
     /* symbolic type referring to that type */
     new_type = symbol_typet(id);
@@ -1782,7 +1786,7 @@ bool clang_c_convertert::get_type(const clang::Type &the_type, typet &new_type)
       constant_exprt(
         BigInt(ASTContext->getTypeAlignInChars(&ct).getQuantity()),
         size_type()));
-    new_type = t;
+    new_type = std::move(t);
     break;
   }
 
@@ -2321,9 +2325,10 @@ bool clang_c_convertert::get_array_filler(
 
   // Value-initialising a class whose default constructor is trivial zeroes it
   // ([dcl.init]/8).
-  if (const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e))
-    if (ce->getConstructor()->isTrivial())
-      return false;
+  if (
+    const auto *ce = llvm::dyn_cast<clang::CXXConstructExpr>(e);
+    ce && ce->getConstructor()->isTrivial())
+    return false;
 
   return get_expr(*e, filler);
 }
@@ -2517,7 +2522,7 @@ bool clang_c_convertert::get_list_element(
   local = symbol_expr(sym);
 
   code_declt decl(local);
-  decl.location() = location;
+  decl.location() = std::move(location);
   current_block->operands().push_back(decl);
 
   side_effect_exprt assign("assign", t);
@@ -2597,7 +2602,8 @@ bool clang_c_convertert::get_scoped_body(
   if (llvm::isa<clang::CompoundStmt>(&body))
     return get_expr(body, new_expr);
 
-  code_blockt block, *old_block = current_block;
+  code_blockt block;
+  code_blockt *old_block = current_block;
   current_block = &block;
   const bool failed = get_expr(body, new_expr);
   current_block = old_block;
@@ -2612,7 +2618,7 @@ bool clang_c_convertert::get_scoped_body(
   locationt location_end;
   get_final_location_from_stmt(body, location_end);
   block.end_location(location_end);
-  new_expr = block;
+  new_expr = std::move(block);
   return false;
 }
 
@@ -2671,7 +2677,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       // qualifiers (e.g. namespaces), so check the kind first.
       if (nns.getKind() == clang::NestedNameSpecifier::Kind::Type)
       {
-        const auto type = nns.getAsType();
+        const auto *const type = nns.getAsType();
         assert(!nns.isDependent());
 #else
       if (const auto type = nns->getAsType())
@@ -2785,7 +2791,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     struct_exprt complex_expr(complex_type);
     complex_expr.operands().push_back(gen_zero(elem_type));
     complex_expr.operands().push_back(imag_val);
-    new_expr = complex_expr;
+    new_expr = std::move(complex_expr);
 
     break;
   }
@@ -2926,7 +2932,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       /* finally, the result is (size_t)&e */
       e = address_of_exprt(e);
       e = typecast_exprt(e, size_type());
-      new_expr = e;
+      new_expr = std::move(e);
     }
 
     break;
@@ -2985,7 +2991,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         break;
       }
 
-      new_expr = sizeof_expr;
+      new_expr = std::move(sizeof_expr);
       break;
     }
 
@@ -3061,7 +3067,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     }
     set_neon_compare_zero_lane_type(function_call, call);
 
-    new_expr = call;
+    new_expr = std::move(call);
     break;
   }
 
@@ -3157,7 +3163,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       assign.copy_to_operands(new_expr, initializer);
       exprt comma("comma", t);
       comma.copy_to_operands(assign, new_expr);
-      new_expr = comma;
+      new_expr = std::move(comma);
     }
     else
     {
@@ -3211,7 +3217,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     side_effect_exprt stmt_expr("statement_expression", t);
     stmt_expr.copy_to_operands(subStmt);
 
-    new_expr = stmt_expr;
+    new_expr = std::move(stmt_expr);
     break;
   }
 
@@ -3290,7 +3296,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       location.set_column(qLoc.getColumn());
     }
 
-    new_expr = if_expr;
+    new_expr = std::move(if_expr);
     break;
   }
 
@@ -3315,7 +3321,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     side_effect_exprt gcc_ternary("gcc_conditional_expression", t);
     gcc_ternary.copy_to_operands(cond, else_expr);
 
-    new_expr = gcc_ternary;
+    new_expr = std::move(gcc_ternary);
     break;
   }
 
@@ -3337,7 +3343,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (get_expr(*convertVector.getSrcExpr(), e))
       return true;
 
-    t.arguments().push_back(code_typet::argumentt(e.type()));
+    t.arguments().emplace_back(e.type());
     fake_call.arguments().push_back(e);
 
     fake_call.function() = symbol_exprt("c:@F@__ESBMC_convertvector", t);
@@ -3367,7 +3373,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       if (get_expr(*shuffle.getExpr(j), e))
         return true;
 
-      t.arguments().push_back(code_typet::argumentt(e.type()));
+      t.arguments().emplace_back(e.type());
       fake_call.arguments().push_back(e);
     }
 
@@ -3486,11 +3492,12 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         inits.operands().at(0) = init;
 
         // set which field is being initialized
-        if (auto *fd = init_stmt.getInitializedFieldInUnion())
+        if (const auto *fd = init_stmt.getInitializedFieldInUnion())
         {
           // Name the field as its component is named: an anonymous member
           // has no source name.
-          std::string name, id;
+          std::string name;
+          std::string id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
           gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
@@ -3537,7 +3544,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     else
       return report_unsupported_init_list(init_stmt);
 
-    new_expr = inits;
+    new_expr = std::move(inits);
     break;
   }
 
@@ -3668,9 +3675,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         if (get_expr(*args[0], init))
           return true;
         inits.operands().at(0) = init;
-        if (auto *fd = init_stmt.getInitializedFieldInUnion())
+        if (const auto *fd = init_stmt.getInitializedFieldInUnion())
         {
-          std::string name, id;
+          std::string name;
+          std::string id;
           get_decl_name(*fd, name, id);
           to_union_expr(inits).set_component_name(id);
           gen_typecast(ns, inits.op0(), to_union_type(t).component_type(id));
@@ -3688,7 +3696,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         return true;
     }
 
-    new_expr = inits;
+    new_expr = std::move(inits);
     break;
   }
 
@@ -3718,7 +3726,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     exprt vaa_expr("builtin_va_arg", t);
     vaa_expr.copy_to_operands(expr);
 
-    new_expr = vaa_expr;
+    new_expr = std::move(vaa_expr);
     break;
   }
 
@@ -3755,7 +3763,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const auto &declgroup = decl.getDeclGroup();
 
     codet decls("decl-block");
-    for (auto it : declgroup)
+    for (auto *it : declgroup)
     {
       exprt single_decl;
       if (snapshot_vla_sizes(*it, decls) || get_decl(*it, single_decl))
@@ -3764,7 +3772,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       decls.operands().push_back(single_decl);
     }
 
-    new_expr = decls;
+    new_expr = std::move(decls);
     break;
   }
 
@@ -3774,7 +3782,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CompoundStmt &compound_stmt =
       static_cast<const clang::CompoundStmt &>(stmt);
 
-    code_blockt block, *old_block = current_block;
+    code_blockt block;
+    code_blockt *old_block = current_block;
     current_block = &block;
     for (auto const &stmt : compound_stmt.body())
     {
@@ -3792,7 +3801,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     block.end_location(location_end);
 
-    new_expr = block;
+    new_expr = std::move(block);
     current_block = old_block;
     break;
   }
@@ -3804,7 +3813,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CaseStmt &case_stmt =
       static_cast<const clang::CaseStmt &>(stmt);
 
-    exprt value, range_hi = nil_exprt();
+    exprt value;
+    exprt range_hi = nil_exprt();
     if (
       get_expr(*case_stmt.getLHS(), value) ||
       (case_stmt.caseStmtIsGNURange() &&
@@ -3816,14 +3826,14 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     code_switch_caset switch_case;
-    switch_case.case_op() = value;
+    switch_case.case_op() = std::move(value);
     if (range_hi.is_not_nil())
-      switch_case.case_range_hi() = range_hi;
+      switch_case.case_range_hi() = std::move(range_hi);
 
     convert_expression_to_code(sub_stmt);
     switch_case.code() = to_code(sub_stmt);
 
-    new_expr = switch_case;
+    new_expr = std::move(switch_case);
     break;
   }
 
@@ -3844,7 +3854,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     convert_expression_to_code(sub_stmt);
     switch_case.code() = to_code(sub_stmt);
 
-    new_expr = switch_case;
+    new_expr = std::move(switch_case);
     break;
   }
 
@@ -3864,7 +3874,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     label.set_label(label_stmt.getName());
     label.code() = to_code(sub_stmt);
 
-    new_expr = label;
+    new_expr = std::move(label);
     break;
   }
 
@@ -3952,10 +3962,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     if (needs_block)
     {
       block.copy_to_operands(if_expr);
-      new_expr = block;
+      new_expr = std::move(block);
     }
     else
-      new_expr = if_expr;
+      new_expr = std::move(if_expr);
     break;
   }
 
@@ -3978,8 +3988,8 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       return true;
 
     code_switcht switch_code;
-    switch_code.value() = cond;
-    switch_code.body() = body;
+    switch_code.value() = std::move(cond);
+    switch_code.body() = std::move(body);
 
     // C++17 init-statement: `switch (init; cond)`. Wrap as for IfStmt.
     if (const clang::Stmt *init_stmt = switch_stmt.getInit())
@@ -3992,10 +4002,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       code_blockt block;
       block.move_to_operands(init);
       block.copy_to_operands(switch_code);
-      new_expr = block;
+      new_expr = std::move(block);
     }
     else
-      new_expr = switch_code;
+      new_expr = std::move(switch_code);
     break;
   }
 
@@ -4040,15 +4050,15 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       guarded.copy_to_operands(body);
 
       code_while.cond() = true_exprt();
-      code_while.body() = guarded;
+      code_while.body() = std::move(guarded);
     }
     else
     {
-      code_while.cond() = cond;
-      code_while.body() = body;
+      code_while.cond() = std::move(cond);
+      code_while.body() = std::move(body);
     }
 
-    new_expr = code_while;
+    new_expr = std::move(code_while);
     break;
   }
 
@@ -4069,10 +4079,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     convert_expression_to_code(body);
 
     code_dowhilet code_while;
-    code_while.cond() = cond;
-    code_while.body() = body;
+    code_while.cond() = std::move(cond);
+    code_while.body() = std::move(body);
 
-    new_expr = code_while;
+    new_expr = std::move(code_while);
     break;
   }
 
@@ -4086,16 +4096,14 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet init = code_skipt();
     const clang::Stmt *init_stmt = for_stmt.getInit();
-    if (init_stmt)
-      if (get_expr(*init_stmt, init))
-        return true;
+    if (init_stmt && get_expr(*init_stmt, init))
+      return true;
 
     convert_expression_to_code(init);
 
     exprt cond = true_exprt();
-    if (const clang::Stmt *c = for_stmt.getCond())
-      if (get_expr(*c, cond))
-        return true;
+    if (const clang::Stmt *c = for_stmt.getCond(); c && get_expr(*c, cond))
+      return true;
 
     codet inc = code_skipt();
     const clang::Stmt *inc_stmt = for_stmt.getInc();
@@ -4106,16 +4114,15 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     codet body = code_skipt();
     const clang::Stmt *body_stmt = for_stmt.getBody();
-    if (body_stmt)
-      if (get_scoped_body(*body_stmt, body))
-        return true;
+    if (body_stmt && get_scoped_body(*body_stmt, body))
+      return true;
 
     convert_expression_to_code(body);
 
     code_fort code_for;
-    code_for.init() = init;
+    code_for.init() = std::move(init);
     code_for.cond() = cond;
-    code_for.iter() = inc;
+    code_for.iter() = std::move(inc);
     code_for.body() = body;
 
     // `for (a; T v = e; b)` re-declares v each iteration. Moving the
@@ -4141,10 +4148,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       guarded.copy_to_operands(body);
 
       code_for.cond() = true_exprt();
-      code_for.body() = guarded;
+      code_for.body() = std::move(guarded);
     }
 
-    new_expr = code_for;
+    new_expr = std::move(code_for);
     break;
   }
 
@@ -4157,7 +4164,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     code_gotot code_goto;
     code_goto.set_destination(goto_stmt.getLabel()->getName().str());
 
-    new_expr = code_goto;
+    new_expr = std::move(code_goto);
     break;
   }
 
@@ -4173,7 +4180,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       code_gotot code_goto;
       code_goto.set_destination(goto_stmt.getConstantTarget()->getName().str());
 
-      new_expr = code_goto;
+      new_expr = std::move(code_goto);
     }
     else
     {
@@ -4200,7 +4207,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       unreached.location().comment("invalid computed goto target");
       dispatch.copy_to_operands(unreached);
 
-      new_expr = dispatch;
+      new_expr = std::move(dispatch);
     }
 
     break;
@@ -4249,10 +4256,10 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         return true;
 
       gen_typecast(ns, val, return_type);
-      ret_expr.return_value() = val;
+      ret_expr.return_value() = std::move(val);
     }
 
-    new_expr = ret_expr;
+    new_expr = std::move(ret_expr);
     break;
   }
 
@@ -4397,41 +4404,40 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     // Check for loop unroll attributes
     for (const auto *attr : astmt.getAttrs())
     {
-      if (const auto *lha = llvm::dyn_cast<clang::LoopHintAttr>(attr))
-      {
-        if (
-          lha->getOption() == clang::LoopHintAttr::Unroll ||
-          lha->getOption() == clang::LoopHintAttr::UnrollCount)
-        {
-          unsigned unroll_count = 0;
+      if (
+        const auto *lha = llvm::dyn_cast<clang::LoopHintAttr>(attr);
+        lha && (lha->getOption() == clang::LoopHintAttr::Unroll ||
+                lha->getOption() == clang::LoopHintAttr::UnrollCount))
 
-          auto state = lha->getState();
-          if (
-            state == clang::LoopHintAttr::Full ||
-            state == clang::LoopHintAttr::Enable)
+      {
+        unsigned unroll_count = 0;
+
+        auto state = lha->getState();
+        if (
+          state == clang::LoopHintAttr::Full ||
+          state == clang::LoopHintAttr::Enable)
+        {
+          // Full unroll - use sentinel to indicate "no limit"
+          unroll_count = UINT_MAX;
+        }
+        else if (state == clang::LoopHintAttr::Numeric)
+        {
+          if (clang::Expr *val = lha->getValue())
           {
-            // Full unroll - use sentinel to indicate "no limit"
-            unroll_count = UINT_MAX;
-          }
-          else if (state == clang::LoopHintAttr::Numeric)
-          {
-            if (clang::Expr *val = lha->getValue())
+            if (const auto *lit = llvm::dyn_cast<clang::IntegerLiteral>(val))
+              unroll_count = lit->getValue().getZExtValue();
+            else
             {
-              if (const auto *lit = llvm::dyn_cast<clang::IntegerLiteral>(val))
-                unroll_count = lit->getValue().getZExtValue();
-              else
-              {
-                clang::Expr::EvalResult result;
-                if (val->EvaluateAsInt(result, *ASTContext))
-                  unroll_count = result.Val.getInt().getZExtValue();
-              }
+              clang::Expr::EvalResult result;
+              if (val->EvaluateAsInt(result, *ASTContext))
+                unroll_count = result.Val.getInt().getZExtValue();
             }
           }
-
-          if (unroll_count > 0)
-            new_expr.set(
-              "#pragma_unroll", irep_idt(std::to_string(unroll_count)));
         }
+
+        if (unroll_count > 0)
+          new_expr.set(
+            "#pragma_unroll", irep_idt(std::to_string(unroll_count)));
       }
     }
     break;
@@ -4511,7 +4517,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
   }
   }
 
-  new_expr.location() = location;
+  new_expr.location() = std::move(location);
   return false;
 }
 
@@ -4572,7 +4578,8 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
   if (const auto *nd = llvm::dyn_cast<clang::ValueDecl>(&d))
   {
     // Everything else should be a value decl
-    std::string name, id;
+    std::string name;
+    std::string id;
     get_decl_name(*nd, name, id);
     rewrite_builtin_ref(d, name, id);
 
@@ -4595,9 +4602,11 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
     }
 
 #if CLANG_VERSION_MAJOR >= 12
-    if (const auto *tpo = llvm::dyn_cast<clang::TemplateParamObjectDecl>(nd))
-      if (!context.find_symbol(id) && add_template_param_object(*tpo, name, id))
-        return true;
+    if (
+      const auto *tpo = llvm::dyn_cast<clang::TemplateParamObjectDecl>(nd);
+      tpo &&
+      (!context.find_symbol(id) && add_template_param_object(*tpo, name, id)))
+      return true;
 #endif
 
     new_expr = exprt("symbol", type);
@@ -4781,7 +4790,7 @@ void clang_c_convertert::convert_derived_to_base(
   const bool cur_is_pointer = ptr_mode || by_address;
 
   exprt cur = operand;
-  for (auto it = path_begin; it != path_end; ++it)
+  for (const auto *it = path_begin; it != path_end; ++it)
   {
     const clang::CXXBaseSpecifier *spec = *it;
     const clang::CXXRecordDecl *base_decl =
@@ -4791,7 +4800,8 @@ void clang_c_convertert::convert_derived_to_base(
       routed = false;
       break;
     }
-    std::string base_name, base_id;
+    std::string base_name;
+    std::string base_id;
     get_decl_name(*base_decl, base_name, base_id);
     const symbolt *base_sym = context.find_symbol(base_id);
     if (!base_sym)
@@ -4874,9 +4884,9 @@ void clang_c_convertert::convert_derived_to_base(
       side_effect_exprt stmt_expr("statement_expression", cur.type());
       stmt_expr.copy_to_operands(body);
       stmt_expr.location() = expr.location();
-      cur = stmt_expr;
+      cur = std::move(stmt_expr);
     }
-    expr = cur;
+    expr = std::move(cur);
     return;
   }
 
@@ -4957,8 +4967,8 @@ bool clang_c_convertert::get_cast_expr(
       body.move_to_operands(result);
       side_effect_exprt read("statement_expression", type);
       read.copy_to_operands(body);
-      read.location() = location;
-      expr = read;
+      read.location() = std::move(location);
+      expr = std::move(read);
     }
     gen_typecast(ns, expr, type);
     break;
@@ -4999,7 +5009,7 @@ bool clang_c_convertert::get_cast_expr(
     {
       typecast_exprt rebased(expr, type);
       rebased.set("#base_to_derived", true);
-      expr = rebased;
+      expr = std::move(rebased);
     }
     else
     {
@@ -5069,7 +5079,7 @@ bool clang_c_convertert::get_cast_expr(
   {
     exprt cmp("notequal", bool_type());
     cmp.copy_to_operands(expr, gen_zero(expr.type()));
-    expr = cmp;
+    expr = std::move(cmp);
     break;
   }
 
@@ -5108,7 +5118,7 @@ bool clang_c_convertert::get_cast_expr(
     struct_exprt complex_expr(type);
     complex_expr.operands().push_back(expr);
     complex_expr.operands().push_back(gen_zero(expr.type()));
-    expr = complex_expr;
+    expr = std::move(complex_expr);
     break;
   }
 
@@ -5133,7 +5143,7 @@ bool clang_c_convertert::get_cast_expr(
     imag_nz.copy_to_operands(imag_part, gen_zero(elem_t));
     exprt result("or", bool_type());
     result.copy_to_operands(real_nz, imag_nz);
-    expr = result;
+    expr = std::move(result);
     break;
   }
 
@@ -5152,7 +5162,7 @@ bool clang_c_convertert::get_cast_expr(
     struct_exprt complex_expr(type);
     complex_expr.operands().push_back(real_part);
     complex_expr.operands().push_back(imag_part);
-    expr = complex_expr;
+    expr = std::move(complex_expr);
     break;
   }
 
@@ -5182,7 +5192,7 @@ bool clang_c_convertert::get_cast_expr(
   }
   }
 
-  new_expr = expr;
+  new_expr = std::move(expr);
   return false;
 }
 
@@ -5917,7 +5927,7 @@ bool clang_c_convertert::get_gcc_asm_stmt(
   if (block.operands().empty())
     new_expr = code_skipt();
   else
-    new_expr = block;
+    new_expr = std::move(block);
   return false;
 }
 
@@ -5930,13 +5940,14 @@ bool clang_c_convertert::get_member_expr(
     return true;
   size_flexible_array_member(*memb.getMemberDecl(), comp_type);
 
-  if (const auto *bitfield = memb.getSourceBitField())
-  {
-    if (wrap_bitfield_type_if_needed(*bitfield, comp_type))
-      return true;
-  }
+  if (
+    const auto *bitfield = memb.getSourceBitField();
+    bitfield && wrap_bitfield_type_if_needed(*bitfield, comp_type))
 
-  std::string id, name;
+    return true;
+
+  std::string id;
+  std::string name;
   get_decl_name(*memb.getMemberDecl(), name, id);
 
   if (!is_member_decl_static(memb))
@@ -6253,7 +6264,8 @@ void clang_c_convertert::get_decl_name(
 
       if (const auto *qualifier = specialised_context(rd))
       {
-        std::string parent_name, parent_id;
+        std::string parent_name;
+        std::string parent_id;
         get_decl_name(*qualifier, parent_name, parent_id);
         name += "_" + parent_id;
       }
@@ -6311,7 +6323,8 @@ void clang_c_convertert::get_decl_name(
     {
       const clang::RecordDecl *def = rd.getDefinition();
       const clang::TagDecl &at = def ? *def : *rd.getCanonicalDecl();
-      std::string fn_name, fn_id;
+      std::string fn_name;
+      std::string fn_id;
       get_decl_name(*fn, fn_name, fn_id);
       locationt location_begin;
       get_location_from_decl(at, location_begin);
@@ -6333,7 +6346,8 @@ void clang_c_convertert::get_decl_name(
         collect_local_decls(cs->getTemplateArgs().asArray(), locals);
     for (const clang::NamedDecl *local : locals)
     {
-      std::string local_name, local_id;
+      std::string local_name;
+      std::string local_id;
       get_decl_name(*local, local_name, local_id);
       name += "_of_" + identifier_suffix(local_id);
     }
@@ -6353,7 +6367,8 @@ void clang_c_convertert::get_decl_name(
       // The type prints alike in every instantiation of a function template.
       if (const auto *context = specialised_context(vd))
       {
-        std::string context_name, context_id;
+        std::string context_name;
+        std::string context_id;
         get_decl_name(*context, context_name, context_id);
         id += "_" + context_id;
       }
@@ -6416,7 +6431,9 @@ void clang_c_convertert::get_start_location_from_stmt(
     function_name = get_decl_name(*current_functionDecl);
 
   clang::PresumedLoc PLoc;
-  get_presumed_location(stmt.getSourceRange().getBegin(), PLoc);
+  // Not the whole range: the end of a case label is found by walking the
+  // labels nested in it.
+  get_presumed_location(stmt.getBeginLoc(), PLoc);
 
   set_location(PLoc, function_name, location);
 }
@@ -6638,7 +6655,7 @@ bool clang_c_convertert::check_alignment_attributes(
 bool clang_c_convertert::is_field_global_storage(const clang::FieldDecl *field)
 {
   if (const clang::VarDecl *nd = llvm::dyn_cast<clang::VarDecl>(field))
-    return (nd->hasGlobalStorage());
+    return nd->hasGlobalStorage();
 
   return false;
 }

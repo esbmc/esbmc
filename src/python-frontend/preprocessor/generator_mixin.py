@@ -11,7 +11,7 @@ from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
-from preprocessor.binding_sites import has_yield
+from preprocessor.binding_sites import has_yield, names_in
 from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
 from preprocessor.unread_loop_targets import keeps_target
@@ -331,7 +331,7 @@ class GeneratorMixin:
         evaluated it after, so `[node for node in node.xs]` read `node.xs` off
         an element instead of the outer object.
         """
-        used = {n.id for n in ast.walk(gen_iter) if isinstance(n, ast.Name)}
+        used = names_in(gen_iter)
         if not (used & bound_names):
             return [], gen_iter
 
@@ -2582,6 +2582,11 @@ class GeneratorMixin:
                 return None
         return base
 
+    @staticmethod
+    def _items_call_as_written(node):
+        """The call that _maybe_rewrite_dict_items_call() made @p node from, or @p node."""
+        return getattr(node, "_esbmc_items_of", node)
+
     def _get_items_dict_expr(self, node, wrappers):
         """Return (dict_expr, wrapper) if node is W(X) where W in `wrappers` and X is a dict_items source.
 
@@ -2591,11 +2596,12 @@ class GeneratorMixin:
         folds to ``sorted(...)`` (list() is identity on a view) so the
         cascade matches both idioms.
         """
+        node = self._items_call_as_written(node)
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id
                 in wrappers and len(node.args) == 1 and not getattr(node, "keywords", [])):
             return None, None
         wrapper = node.func.id
-        arg = node.args[0]
+        arg = self._items_call_as_written(node.args[0])
         if wrapper == "sorted":
             if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
                     and arg.func.id == "list" and len(arg.args) == 1

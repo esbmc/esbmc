@@ -40,6 +40,118 @@ __ESBMC_HIDE:;
   return parent;
 }
 
+/* The users and groups that this process acts as, drawn when one of them is
+ * first asked for. */
+static struct
+{
+  _Bool known;
+  uid_t uid, euid;
+  gid_t gid, egid;
+} __esbmc_ids;
+
+static void __esbmc_draw_ids(void)
+{
+__ESBMC_HIDE:;
+  if (__esbmc_ids.known)
+    return;
+  __esbmc_ids.known = 1;
+  __esbmc_ids.uid = nondet_uint();
+  __esbmc_ids.euid = nondet_uint();
+  __esbmc_ids.gid = nondet_uint();
+  __esbmc_ids.egid = nondet_uint();
+}
+
+#  define __ESBMC_ID_GETTER(type, function, field)                             \
+    type function(void)                                                        \
+    {                                                                          \
+    __ESBMC_HIDE:;                                                             \
+      __ESBMC_atomic_begin();                                                  \
+      __esbmc_draw_ids();                                                      \
+      type id = __esbmc_ids.field;                                             \
+      __ESBMC_atomic_end();                                                    \
+      return id;                                                               \
+    }
+
+__ESBMC_ID_GETTER(uid_t, getuid, uid)
+__ESBMC_ID_GETTER(uid_t, geteuid, euid)
+__ESBMC_ID_GETTER(gid_t, getgid, gid)
+__ESBMC_ID_GETTER(gid_t, getegid, egid)
+#  undef __ESBMC_ID_GETTER
+
+/* Who may change an ID depends on the saved one, which is not modelled, so each
+ * call may fail. setuid() sets the real ID only for a privileged process. */
+#  define __ESBMC_ID_SETTER(type, function, field, real, sets_real)            \
+    int function(type id)                                                      \
+    {                                                                          \
+    __ESBMC_HIDE:;                                                             \
+      if (nondet_bool())                                                       \
+      {                                                                        \
+        __ESBMC_fail_errno();                                                  \
+        return -1;                                                             \
+      }                                                                        \
+      __ESBMC_atomic_begin();                                                  \
+      __esbmc_draw_ids();                                                      \
+      if (sets_real && (__esbmc_ids.euid == 0 || nondet_bool()))               \
+        __esbmc_ids.real = id;                                                 \
+      __esbmc_ids.field = id;                                                  \
+      __ESBMC_atomic_end();                                                    \
+      return 0;                                                                \
+    }
+
+__ESBMC_ID_SETTER(uid_t, setuid, euid, uid, 1)
+__ESBMC_ID_SETTER(uid_t, seteuid, euid, uid, 0)
+__ESBMC_ID_SETTER(gid_t, setgid, egid, gid, 1)
+__ESBMC_ID_SETTER(gid_t, setegid, egid, gid, 0)
+#  undef __ESBMC_ID_SETTER
+
+/* A process group is the process ID of its leader. */
+static pid_t __esbmc_any_pid(_Bool may_fail)
+{
+__ESBMC_HIDE:;
+  pid_t pid = nondet_int();
+  __ESBMC_assume(pid > 0 || (may_fail && pid == -1));
+  if (pid == -1)
+    __ESBMC_fail_errno();
+  return pid;
+}
+
+pid_t getpgrp(void)
+{
+__ESBMC_HIDE:;
+  return __esbmc_any_pid(0);
+}
+
+pid_t getpgid(pid_t pid)
+{
+__ESBMC_HIDE:;
+  return __esbmc_any_pid(1);
+}
+
+pid_t getsid(pid_t pid)
+{
+__ESBMC_HIDE:;
+  return __esbmc_any_pid(1);
+}
+
+/* The new session has the process ID of its leader, the caller. */
+pid_t setsid(void)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return getpid();
+  __ESBMC_fail_errno();
+  return -1;
+}
+
+int setpgid(pid_t pid, pid_t group)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return 0;
+  __ESBMC_fail_errno();
+  return -1;
+}
+
 /* Both processes are explored, as two separate outcomes, so neither sees what
  * the other writes to a shared mapping. */
 pid_t fork(void)

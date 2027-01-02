@@ -24,7 +24,7 @@ std::vector<uint8_t> base64_decode(const std::string &encoded_string)
   if (in_len > 1 && (encoded_string[in_len - 2] == '='))
     padding++;
 
-  size_t out_len = (in_len * 3) / 4 - padding;
+  size_t out_len = ((in_len * 3) / 4) - padding;
   std::vector<uint8_t> decoded(out_len);
 
   for (size_t i = 0, j = 0; i < in_len;)

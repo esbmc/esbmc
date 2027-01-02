@@ -10,14 +10,16 @@ a direct module-level call, and any reflection anywhere in the module, keeps the
 A call `func(a)(b)` of a factory that only returns a lambda needs no closure at all: it is one
 call of a def taking the parameters of both, which is typed from its arguments (#10343). Each such
 call gets a def of its own. The arguments are names or constants, so none can change another.
+`y = func(a)` followed by calls `y(b)` is read as `func(a)(b)` where that is the same (#14337).
 """
 
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, is_name
 from preprocessor.class_copies import _constructor_calls, _observes_classes
 from preprocessor.function_value_dispatch import _takes_positional
+from preprocessor.receiver_classes import _own_nodes
 
 # What a lambda's body may hold to be merged: arithmetic and comparisons of names and constants.
 _MERGEABLE = (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Name, ast.Constant, ast.operator,
@@ -86,6 +88,52 @@ def _fits(fn, inner, call):
             and all(isinstance(a, (ast.Name, ast.Constant)) for a in inner.args + call.args))
 
 
+def _stored_closure(stmt, factories, sites):
+    """The name `y` and the factory `func` of a statement `y = func(a)` that alone binds `y`, or
+    (None, None)."""
+    target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else None
+    if not isinstance(target, ast.Name) or sites[target.id] != 1:
+        return None, None
+    fn = factories.get(getattr(getattr(stmt.value, "func", None), "id", None))
+    return (target.id, fn) if fn else (None, None)
+
+
+def _keeps_arguments(module, index):
+    """Whether nothing binds a name that the call in the statement at `index` passes, once that
+    statement has run."""
+    later = binding_sites(module, _own_nodes(module.body[index:]))
+    for node in ast.walk(module):
+        later.update(node.names if isinstance(node, ast.Global) else [])
+    return not any(later[getattr(arg, "id", None)] for arg in module.body[index].value.args)
+
+
+def _calls_of_stored(module, index, factories, sites):
+    """The calls `y(b)` that the statement `y = func(a)` at `index` makes equal to `func(a)(b)`:
+    `y` is used only in calls below it, outside any def. Empty when some use of `y` is another."""
+    held, fn = _stored_closure(module.body[index], factories, sites)
+    if fn is None or not _keeps_arguments(module, index):
+        return []
+    calls = [
+        n for n in _own_nodes(module.body[index + 1:])
+        if isinstance(n, ast.Call) and is_name(n.func, held)
+    ]
+    uses = sum(is_name(n, held) for n in ast.walk(module)) - 1
+    fits = all(_fits(fn, module.body[index].value, call) for call in calls)
+    return calls if fits and uses == len(calls) else []
+
+
+def _apply_stored_closures(module, factories, sites):
+    """Write `func(a)(b)` for each call `y(b)` of a closure stored by `y = func(a)`."""
+    stored = []
+    for index, stmt in enumerate(module.body):
+        calls = _calls_of_stored(module, index, factories, sites)
+        for call in calls:
+            call.func = copy.deepcopy(stmt.value)
+        if calls:
+            stored.append(stmt)
+    module.body = [s for s in module.body if s not in stored]
+
+
 def merge_applied_closure_factories(module):
     """Turn each `func(a)(b)` of a factory that only returns a lambda into one call."""
     sites = binding_sites(module)
@@ -94,6 +142,7 @@ def merge_applied_closure_factories(module):
         for s in module.body
         if isinstance(s, ast.FunctionDef) and sites[s.name] == 1 and _returned_lambda(s)
     }
+    _apply_stored_closures(module, factories, sites)
     count = 0
     for call in ast.walk(module):
         inner = call.func if isinstance(call, ast.Call) else None

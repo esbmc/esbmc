@@ -7,7 +7,7 @@ int main(void)
     if (x >> (unsigned __int128)1 == (unsigned __int128)1 << 63)
       __ESBMC_assert(0, "the bound does not fit in 64 bits");
 
-  // The bounds of s | t are cut to 64 bits, which gives an empty count range
+  // The bounds of s | t, the count, do not fit in 64 bits
   unsigned __int128 s = nondet_u128(), t = nondet_u128();
   __ESBMC_assume(s >= 0xffffffffffffffffull);
   __ESBMC_assume(s <= (unsigned __int128)0xffffffffffffffffull + 4);

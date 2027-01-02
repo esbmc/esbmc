@@ -19,7 +19,7 @@ TEST_CASE(
   const type2tc stored =
     migrate_symbol_type(*p.context.find_symbol("c:@F@free"));
   const irep_idt &name = to_code_type(stored).argument_names.at(0);
-  CHECK(name != "");
+  CHECK(!name.empty());
   CHECK(name == to_code_type(f.type).argument_names.at(0));
   CHECK(p.context.find_symbol(name) != nullptr);
 }

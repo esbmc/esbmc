@@ -53,7 +53,7 @@ void assertion_cache::run_on_assert(symex_target_equationt::SSA_stept &step)
                      : weaker.size() != guard.size())
       return false;
     return std::all_of(weaker.begin(), weaker.end(), [&](const expr2tc &c) {
-      return guard.count(c) != 0;
+      return guard.contains(c);
     });
   };
 

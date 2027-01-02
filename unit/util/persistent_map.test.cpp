@@ -86,7 +86,9 @@ TEST_CASE(
   b.set(2, 22); // shared key, differing value -> changed
   b.set(4, 40); // in b, not in a  -> added
 
-  std::vector<unsigned> added, removed, changed;
+  std::vector<unsigned> added;
+  std::vector<unsigned> removed;
+  std::vector<unsigned> changed;
   a.diff(
     b,
     [&](const auto &kv) { added.push_back(kv.first); },
