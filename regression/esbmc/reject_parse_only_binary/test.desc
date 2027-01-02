@@ -1,0 +1,4 @@
+CORE
+main.c
+--parse-only --binary
+^ERROR: --parse-only requires source input, not --binary$
