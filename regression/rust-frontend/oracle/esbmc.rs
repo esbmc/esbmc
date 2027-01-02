@@ -167,3 +167,34 @@ pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
         panic!("loop invariant base case");
     }
 }
+
+/// Whether a contract clause holds: one that panics does not.
+pub fn holds<F: FnOnce() -> bool>(clause: F) -> bool {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(clause));
+    std::panic::set_hook(hook);
+    result.unwrap_or(false)
+}
+
+/// Checks a precondition at `caller`, the call of its function.
+pub fn required<F: Fn() -> bool>(caller: &std::panic::Location, condition: F) {
+    if !holds(condition) {
+        eprintln!("thread 'main' panicked at {caller}:\ncontract requires");
+        std::process::exit(101);
+    }
+}
+
+/// Runs `body`, the rest of a function, and checks its postcondition.
+#[track_caller]
+pub fn ensured<T, C: Fn(&T) -> bool, F: FnOnce() -> T>(condition: C, body: F) -> T {
+    let result = body();
+    if !holds(|| condition(&result)) {
+        panic!("contract ensures");
+    }
+    result
+}
+
+/// The clauses of a contract that ESBMC does not use, which have no effect.
+pub fn requires<F: Fn() -> bool>(_condition: F) {}
+pub fn ensures<T, F: Fn(&T) -> bool>(_condition: F) {}
