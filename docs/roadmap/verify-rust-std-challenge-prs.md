@@ -5832,6 +5832,36 @@ CBMC was not run on them again. **Bounded evidence**, with the bounds of each cr
 Next: esbmc#14390, the copy of a symbolic length through a pointer with several targets (32 crates of Ch17, Ch23, Ch24 and Ch25, by the entry of esbmc#14645), if no other PR claims it; else
 `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates).
 
+### Challenge 29 (`Box`): `from_raw` of slices and `str` (PR vrs/box-slice-from-raw)
+
+Status: done in this PR (`vrs/box-slice-from-raw`, esbmc#14808). Named next by the entries of esbmc#14723 and esbmc#14790; esbmc#14390, ranked first, is claimed by esbmc#14797.
+
+Four of the nine unsafe functions of the challenge, `Box::from_raw`, `from_raw_in`, `from_non_null` and `from_non_null_in`, take a pointer to a `T: ?Sized` and were rejected for a slice or a `str`. alloc's own bodies
+run now, after a check that the pointer is the start of a live heap allocation of the size and alignment that its length gives or, for a value of no bytes, aligned. The bodies check that it is not null.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 48 crates: each function on `[u8]` to `[u128]` and on `str`, each with a `_fail` twin. As in the older crates the length is any from 1 to the largest that fits in an
+allocation, and the value holds zeros and one nondeterministic value at a nondeterministic index.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `9982eccd9` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied).
+Plain `esbmc main.rs`, 7 GB, 2 jobs beside a build:
+
+| 48 new crates | Master | This PR, Bitwuzla, 60 s | This PR, Z3, 20 s |
+|---|---|---|---|
+| expected verdict | 0, rejected | 48 (100%), at most 4.9 s | 41 (85.4%) |
+| wrong verdict | 0 | 0 | 0 |
+| out of time | 0 | 0 | 7 (14.6%): `u128` (3), `str` (4) |
+
+CBMC was not run on these crates, for the reason in the entry of esbmc#14614. Kani 0.69.0 gives the expected verdict for 19 of the 24 new fixtures given to it (all but the leak); it has no check for the other 5 (see `COVERAGE.md`), in
+which Miri reports undefined behaviour.
+
+**What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and a pointer that `into_raw`, `into_non_null` or their `_with_allocator` forms returned: the four functions
+keep the length and the elements and have no undefined behaviour that ESBMC checks. The 7 crates without a verdict under Z3 rest on Bitwuzla alone. **What is not.** A `dyn` and a struct with a slice tail, which stay rejected, a value with
+more than one element that is not zero, that the bytes of a `str` are UTF-8, and that no second box is
+made from the pointer: that is reported only if both are dropped (esbmc#14657). The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
+`--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14390 if esbmc#14797 does not land; then, by the survey of esbmc#14723, `get_mut_unchecked` of a slice or `str` (Ch26 and Ch27, 4 crates) and the `dyn` forms of the raw-pointer functions (24).
+
 ### Challenges 23, 25 and 27: copies of a symbolic length with several targets (PR vrs/copy-several-targets)
 
 Status: done in this PR (`vrs/copy-several-targets`, esbmc#14797). Ranked first by the entry of esbmc#14645: 32 of the 180 crates of `scripts/vrs/any_length_vec_harnesses.py` stopped at a copy whose
