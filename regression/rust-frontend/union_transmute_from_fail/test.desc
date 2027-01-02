@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: w >> 24 == b\[0\] as u32$
+^VERIFICATION FAILED$

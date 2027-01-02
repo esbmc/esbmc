@@ -5,13 +5,15 @@ struct Padded {
     b: u16,
 }
 
+// Byte 1 is padding in every field.
 #[derive(Clone, Copy)]
 union Hollow {
     padded: Padded,
     first: u8,
 }
 
+const FIRST: Hollow = Hollow { first: 9 };
+
 fn main() {
-    let h = Hollow { first: 1 };
-    let _x: u32 = unsafe { std::mem::transmute(h) };
+    let _b = unsafe { FIRST.padded.b };
 }
