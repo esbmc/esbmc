@@ -5698,8 +5698,8 @@ Measured 2027-01-02 on ESBMC 9.0.3, master `dde356d02` with this PR, Linux x86_6
 
 | Expected verdict (80 new crates) | Master | This PR, Bitwuzla, 120 s | This PR, Z3, 20 s |
 |---|---|---|---|
-| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 22.2 s | 0, out of time |
-| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 37.2 s | 0, out of time |
+| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 24.1 s | 0, out of time |
+| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 43.0 s | 0, out of time |
 
 None has a wrong verdict. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates; on 30 of the 34 new fixtures Kani 0.69.0 gives the expected verdict for 23 (see
 `COVERAGE.md`).

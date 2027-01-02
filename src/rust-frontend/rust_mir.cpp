@@ -841,9 +841,7 @@ private:
   using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
   size_t content(size_t type) const;
   std::set<size_t> exposed_by(const castt &cast) const;
-  void find_exposed_padding(
-    const std::set<castt> &casts,
-    const std::set<size_t> &allocated);
+  void find_exposed_padding(const std::set<castt> &casts, bool takes_rc);
   std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
@@ -3582,22 +3580,21 @@ std::set<size_t> convertert::exposed_by(const castt &cast) const
   return result;
 }
 
-// `allocated` are types whose padding a pointer may reach without a cast.
+// The size of an `Rc` or `Arc` made from a raw pointer is checked with the
+// padding at its end, which a pointer to a longer value reaches without a cast.
 void convertert::find_exposed_padding(
   const std::set<castt> &casts,
-  const std::set<size_t> &allocated)
+  bool takes_rc)
 {
   leaves_padding.assign(types.size(), false);
   if (!mir.is_unsafe)
     return;
   std::set<size_t> exposed;
   for (size_t i = 0; i < types.size(); ++i)
-    if (kind(i) == rust_typet::union_)
+    if (takes_rc || kind(i) == rust_typet::union_)
       exposed.merge(parts(i, false));
   for (const castt &cast : casts)
     exposed.merge(exposed_by(cast));
-  for (const size_t type : allocated)
-    exposed.merge(parts(type, false));
   std::erase_if(exposed, [this](size_t t) { return !has_padding(t); });
   for (size_t i = 0; i < types.size(); ++i)
     leaves_padding[i] = std::ranges::any_of(
@@ -3619,7 +3616,6 @@ std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
 void convertert::scan_statements()
 {
   std::set<castt> casts;
-  std::set<size_t> boxed;
   bool takes_rc = false;
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
@@ -3642,9 +3638,6 @@ void convertert::scan_statements()
         mir.is_unsafe &&
         (end == rust_opt::alloc || end == rust_opt::realloc ||
          (end == rust_opt::box_new && blocks.data[j].terminator.expected));
-      if (end == rust_opt::box_new)
-        if (const auto type = pointee(blocks.data[j].terminator.dst))
-          boxed.insert(*type);
       std::for_each(
         statements.data,
         statements.data + statements.size,
@@ -3662,11 +3655,7 @@ void convertert::scan_statements()
         });
     }
   }
-  // The size of an `Rc` or `Arc` is checked with the padding at its end, which
-  // a pointer to a longer value reaches.
-  if (!takes_rc)
-    boxed.clear();
-  find_exposed_padding(casts, boxed);
+  find_exposed_padding(casts, takes_rc);
 }
 
 // Whether `pointer` points into a function. Only a cast of a fn pointer makes

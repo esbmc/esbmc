@@ -9004,7 +9004,7 @@ sized `T`. A static shared by empty `Arc`s is accepted only for a value without 
   verdict, `vec_sort_by_cached_key_string_fail`, has none in 200 s on master either, with the same GOTO program (esbmc#14740). Unit tests: 1044/1044. Built with LLVM 18.1.3.
   That was before the padding fix below; after it and a merge of master, the 390 fixtures that name one of these functions or a contract pass: 776 runs, 4 are pinned to Bitwuzla.
 - False proof fixed on the way, on master for a sized `T`: `Rc::new` and `Arc::new` move the value in without a cast, so the padding at the end of the allocation counted as initialised and
-  a read of it through `from_raw` of a larger type verified. In a crate that calls these functions the padding of every type moved into an allocation is tracked now. Miri reports the 4
+  a read of it through `from_raw` of a larger type verified. In a crate that calls these functions the padding of every type is tracked now. Miri reports the 4
   fixtures `*_{new_padding,from_raw_padding}_fail` too; without the fix they read SUCCESSFUL. The same read through the raw pointer alone, without `from_raw`, is still missed (esbmc#14742).
 - Oracles, for the other 30: of the 22 `_fail` fixtures, the native run agrees with the 4 that panic in the crate. Miri reports undefined behaviour in the other ones but `unsafe_arc_slice_raw_zero_fail` and
   `unsafe_arc_slice_raw_static_length_fail`, which break the documented contract of the functions ("the strong count must be at least 1", the same size as the original value) where alloc
