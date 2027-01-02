@@ -205,6 +205,8 @@ enum Op {
     HasTag = 120,
     RcStrong = 121,
     SameObject = 122,
+    Requires = 123,
+    Ensures = 124,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -2368,11 +2370,194 @@ fn is_bucket(tcx: TyCtxt<'_>, def: DefId) -> bool {
         .iter()
         .any(|[module, _]| runtime_item(tcx, &[module, "Slot"]) == Some(def))
 }
+// Whether `def` is `esbmc::requires` or `esbmc::ensures`.
+fn contract_clause(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local()
+        && matches!(
+            tcx.def_path_str(def).as_str(),
+            "esbmc::requires" | "esbmc::ensures"
+        )
+}
+fn monomorphic_body<'tcx>(tcx: TyCtxt<'tcx>, instance: ty::Instance<'tcx>) -> Body<'tcx> {
+    instance.instantiate_mir_and_normalize_erasing_regions(
+        tcx,
+        ty::TypingEnv::fully_monomorphized(),
+        ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
+    )
+}
+// Makes room for a parameter after the last one.
+struct ShiftLocals<'tcx> {
+    tcx: TyCtxt<'tcx>,
+    arg_count: usize,
+}
+impl<'tcx> rustc_middle::mir::visit::MutVisitor<'tcx> for ShiftLocals<'tcx> {
+    fn tcx(&self) -> TyCtxt<'tcx> {
+        self.tcx
+    }
+    fn visit_local(
+        &mut self,
+        local: &mut rustc_middle::mir::Local,
+        _: rustc_middle::mir::visit::PlaceContext,
+        _: Location,
+    ) {
+        if local.as_usize() > self.arg_count {
+            *local = rustc_middle::mir::Local::from_usize(local.as_usize() + 1);
+        }
+    }
+}
+// The parameters with a destructor that a block reads or, unless `read`, moves.
+struct DroppedParameter<'a, 'tcx> {
+    tcx: TyCtxt<'tcx>,
+    body: &'a Body<'tcx>,
+    read: bool,
+    found: bool,
+}
+impl<'tcx> rustc_middle::mir::visit::Visitor<'tcx> for DroppedParameter<'_, 'tcx> {
+    fn visit_local(
+        &mut self,
+        local: rustc_middle::mir::Local,
+        context: rustc_middle::mir::visit::PlaceContext,
+        _: Location,
+    ) {
+        use rustc_middle::mir::visit::{NonMutatingUseContext, PlaceContext};
+        let moved = context == PlaceContext::NonMutatingUse(NonMutatingUseContext::Move);
+        let env = ty::TypingEnv::fully_monomorphized();
+        self.found |= (1..=self.body.arg_count).contains(&local.as_usize())
+            && (self.read || moved)
+            && self.body.local_decls[local].ty.needs_drop(self.tcx, env);
+    }
+}
+// The body of the function that tells whether the clause `clause` of `function` holds. Its
+// parameters are those of `function` and, for `ensures`, the result. It builds the closure
+// with the statements `function` does, which only read the parameters, and calls it.
+fn clause_body<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    function: ty::Instance<'tcx>,
+    clause: ty::Instance<'tcx>,
+) -> Result<Body<'tcx>, String> {
+    let mut body = monomorphic_body(tcx, function);
+    let fail = |span, reason: &str| {
+        Err(format!(
+            "unsupported Rust contract clause {reason} at {}",
+            tcx.sess.source_map().span_to_diagnostic_string(span)
+        ))
+    };
+    let named = |local: rustc_middle::mir::Local| {
+        body.var_debug_info.iter().any(|info| {
+            matches!(info.value, VarDebugInfoContents::Place(place) if place.local == local)
+        })
+    };
+    let mut id = START_BLOCK;
+    let (mut block, mut closure) = loop {
+        let block = &body.basic_blocks[id];
+        let TerminatorKind::Call {
+            func,
+            args,
+            target: Some(target),
+            ..
+        } = &block.terminator().kind
+        else {
+            return fail(block.terminator().source_info.span, LATE_CLAUSE);
+        };
+        let &ty::FnDef(callee, callee_args) = func.ty(&body.local_decls, tcx).kind() else {
+            return fail(block.terminator().source_info.span, LATE_CLAUSE);
+        };
+        let effect = block.statements.iter().find(|s| match &s.kind {
+            StatementKind::Assign(pair) => {
+                let place = pair.0;
+                !place.projection.is_empty()
+                    || place.local.as_usize() <= body.arg_count
+                    || named(place.local)
+            }
+            StatementKind::SetDiscriminant { .. } | StatementKind::Intrinsic(_) => true,
+            _ => false,
+        });
+        if let Some(statement) = effect {
+            return fail(statement.source_info.span, LATE_CLAUSE);
+        }
+        if !contract_clause(tcx, callee) {
+            return fail(block.terminator().source_info.span, LATE_CLAUSE);
+        }
+        if (callee, callee_args) == (clause.def_id(), clause.args) {
+            break (block.clone(), args.to_vec());
+        }
+        id = *target;
+    };
+    let source_info = block.terminator().source_info;
+    let span = source_info.span;
+    let ensures = clause.args.types().count() == 2;
+    let mut dropped = DroppedParameter {
+        tcx,
+        body: &body,
+        read: ensures,
+        found: false,
+    };
+    rustc_middle::mir::visit::Visitor::visit_basic_block_data(&mut dropped, id, &block);
+    if dropped.found {
+        return fail(span, "that reads a parameter dropped before the check");
+    }
+    let result = body.return_ty();
+    if ensures && clause.args.type_at(0) != result {
+        return fail(span, "on a type other than that of the result");
+    }
+    body.var_debug_info.clear();
+    if ensures {
+        let mut shift = ShiftLocals {
+            tcx,
+            arg_count: body.arg_count,
+        };
+        use rustc_middle::mir::visit::MutVisitor;
+        shift.visit_basic_block_data(START_BLOCK, &mut block);
+        let location = Location::START;
+        for argument in &mut closure {
+            shift.visit_operand(&mut argument.node, location);
+        }
+        body.arg_count += 1;
+        let parameter = rustc_middle::mir::Local::from_usize(body.arg_count);
+        body.local_decls
+            .raw
+            .insert(body.arg_count, LocalDecl::new(result, span));
+        let erased = tcx.lifetimes.re_erased;
+        let reference = body
+            .local_decls
+            .push(LocalDecl::new(Ty::new_imm_ref(tcx, erased, result), span));
+        block.statements.push(rustc_middle::mir::Statement::new(
+            source_info,
+            StatementKind::Assign(Box::new((
+                reference.into(),
+                Rvalue::Ref(erased, BorrowKind::Shared, parameter.into()),
+            ))),
+        ));
+        closure.push(rustc_span::Spanned {
+            node: Operand::Copy(reference.into()),
+            span,
+        });
+    }
+    body.local_decls[RETURN_PLACE].ty = tcx.types.bool;
+    let evaluate = runtime_item(tcx, &["contract", tcx.item_name(clause.def_id()).as_str()]);
+    let end = BasicBlock::from_usize(1);
+    block.terminator_mut().kind = TerminatorKind::Call {
+        func: Operand::function_handle(tcx, evaluate.unwrap(), clause.args, span),
+        args: closure.into(),
+        destination: RETURN_PLACE.into(),
+        target: Some(end),
+        unwind: UnwindAction::Continue,
+        call_source: CallSource::Normal,
+        fn_span: span,
+    };
+    let mut last = block.clone();
+    last.statements.clear();
+    last.terminator_mut().kind = TerminatorKind::Return;
+    body.basic_blocks_mut().raw = vec![block, last];
+    Ok(body)
+}
+const LATE_CLAUSE: &str = "that other code of its function precedes";
 // A function of `runtime.rs` with a body to lower, unlike `any_*` and `assume`.
 fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let path = tcx.def_path(def).to_string_no_crate_verbose();
     [
         "::format::",
+        "::contract::",
         "::collections::",
         "::moving_collections::",
         "::hashed_collections::",
@@ -10167,13 +10352,15 @@ fn lower<'tcx>(
     types: &mut Types<'tcx>,
 ) -> Result<Function, String> {
     let (instance, _, entry) = ids[index];
-    let instance = collect_fallback(tcx, instance).unwrap_or(instance);
+    let clause = contract_clause(tcx, instance.def_id());
+    let (instance, mut body) = if clause {
+        let function = ids[ids[index].1].0;
+        (function, clause_body(tcx, function, instance)?)
+    } else {
+        let instance = collect_fallback(tcx, instance).unwrap_or(instance);
+        (instance, monomorphic_body(tcx, instance))
+    };
     let env = ty::TypingEnv::fully_monomorphized();
-    let mut body = instance.instantiate_mir_and_normalize_erasing_regions(
-        tcx,
-        env,
-        ty::EarlyBinder::bind(instance_body(tcx, instance.def)),
-    );
     expand_literals(tcx, &mut body);
     expand_debug_arguments(tcx, &mut body);
     expand_format(tcx, &mut body);
@@ -11451,6 +11638,35 @@ fn lower<'tcx>(
                             ..Default::default()
                         });
                         t.op = Op::Goto;
+                        t.target = target.as_usize();
+                    }
+                    ("esbmc", clause @ ("esbmc::requires" | "esbmc::ensures"), [condition], Some(target)) => {
+                        let span = term.source_info.span;
+                        if !condition.node.ty(&body.local_decls, tcx).is_closure() {
+                            return ctx.fail(span, "contract clause that is not a closure");
+                        }
+                        let Some(holds) = ctx.temp(tcx.types.bool, 0) else {
+                            return ctx.fail(span, "contract clause");
+                        };
+                        for parameter in 1..=body.arg_count {
+                            let parameter = rustc_middle::mir::Local::from_usize(parameter);
+                            call_args.push(ctx.local(parameter.into())?);
+                        }
+                        t.op = Op::Requires;
+                        if clause == "esbmc::ensures" {
+                            t.op = Op::Ensures;
+                            call_args.push(ctx.local(RETURN_PLACE.into())?);
+                        }
+                        t.dst = ctx.slot(holds, vec![]);
+                        // `lower` takes the function of the clause from its caller's index.
+                        let clause = (ty::Instance::new_raw(id, fn_args), index, None);
+                        let mut ids = ctx.ids.borrow_mut();
+                        // The type of its closure is what tells a clause from the others.
+                        if ids.contains(&clause) {
+                            return ctx.fail(span, "second contract clause of one closure type");
+                        }
+                        t.callee = ids.len();
+                        ids.push(clause);
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {
@@ -12869,8 +13085,12 @@ fn lower<'tcx>(
         .map(|p| ctx.local(p))
         .collect::<Result<_, _>>()?;
     declarations.extend(ctx.temps.into_inner());
+    let mut name = tcx.def_path_str_with_args(instance.def_id(), instance.args);
+    if clause {
+        name += "::{contract clause}";
+    }
     Ok(Function {
-        name: tcx.def_path_str_with_args(instance.def_id(), instance.args),
+        name,
         arg_count: body.arg_count,
         locals: declarations,
         blocks,

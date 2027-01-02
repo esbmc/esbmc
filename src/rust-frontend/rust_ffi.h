@@ -294,7 +294,12 @@ enum class rust_opt : uint32_t
   // strong count, which must not be zero. Asserted.
   rc_strong = 121,
   // Whether the raw pointers lhs and rhs point into one object.
-  same_object = 122
+  same_object = 122,
+  // A call, like `call`, of a function without effects that tells whether a
+  // clause of the contract of this function holds. It takes the parameters of
+  // this function and, for `ensures`, its result; dst as for loop_invariant.
+  requires_ = 123,
+  ensures = 124
 };
 
 template <typename T>
