@@ -130,10 +130,8 @@ void python_list::require_stored_types(
     return;
 
   auto stored_type_is = [&](const exprt &at, const typet &type) {
-    return equality2tc(
-      build_deref_member2(at, "type_id", size_type2()),
-      from_integer(
-        std::hash<std::string>{}(th.element_type_name(type)), size_type2()));
+    return th.tagged_scalar_has_type(
+      build_deref_member2(at, "type_id", size_type2()), type);
   };
   sizes_ok = and2tc(
     sizes_ok,

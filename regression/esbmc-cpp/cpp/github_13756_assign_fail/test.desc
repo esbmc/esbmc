@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++17 --unwind 10 --restrict-check
+^  assertion s\[0\] == .a.
+^VERIFICATION FAILED$
