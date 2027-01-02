@@ -456,6 +456,18 @@ static std::vector<expr2tc> migrate_args(const std::vector<exprt> &args)
   return args2;
 }
 
+exprt build_or(const std::vector<exprt> &ops)
+{
+  assert(!ops.empty());
+  return migrate_expr_back(disjunction(migrate_args(ops)));
+}
+
+exprt build_and(const std::vector<exprt> &ops)
+{
+  assert(!ops.empty());
+  return migrate_expr_back(conjunction(migrate_args(ops)));
+}
+
 exprt build_struct(const typet &t, const std::vector<exprt> &members)
 {
   return migrate_expr_back(

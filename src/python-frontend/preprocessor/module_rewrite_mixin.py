@@ -44,7 +44,7 @@ from preprocessor.iter_next_lowering import lower_iter_next
 from preprocessor.one_shot_iterators import lower_one_shot_iterators
 from preprocessor.mixed_class_loops import unroll_mixed_class_loops
 from preprocessor.rebound_defs import rename_rebound_defs
-from preprocessor.receiver_classes import refuse_path_dependent_receivers
+from preprocessor.receiver_classes import _own_nodes, refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_hooks import lower_class_hooks
 from preprocessor.class_value_calls import dispatch_class_value_calls
@@ -908,18 +908,6 @@ class ModuleRewriteMixin:
                 if isinstance(n.target, ast.Name) and n.target.id in intrinsics:
                     self.shadowed_nondet_collections.add(n.target.id)
 
-    @staticmethod
-    def _walk_scope(stmts):
-        """Yield AST nodes within ``stmts`` without crossing into a nested
-        function/class/lambda scope (which binds its own names)."""
-        stack = list(stmts)
-        while stack:
-            n = stack.pop()
-            yield n
-            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-                continue
-            stack.extend(ast.iter_child_nodes(n))
-
     def _collect_scope_dict_binds(self, stmts):
         """Map names bound to a dict literal in this scope to their dict[K, V]
         annotation. A name reassigned to a conflicting shape or to a non-dict is
@@ -928,7 +916,7 @@ class ModuleRewriteMixin:
         binds = {}
         poisoned = set()
         assigned = set()
-        for n in self._walk_scope(stmts):
+        for n in _own_nodes(stmts):
             if isinstance(n, ast.Assign):
                 names = [t.id for t in n.targets if isinstance(t, ast.Name)]
                 value = n.value
@@ -954,7 +942,7 @@ class ModuleRewriteMixin:
         """Record the per-call positional dict shapes for every direct call in
         this scope, resolving Name arguments against the local bindings (or the
         module bindings for free names)."""
-        for n in self._walk_scope(stmts):
+        for n in _own_nodes(stmts):
             if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name)):
                 continue
             # A *splat shifts every later argument's runtime position by

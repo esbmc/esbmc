@@ -1381,7 +1381,7 @@ exprt type_handler::tagged_scalar_type_id(const typet &type) const
 {
   constant_exprt type_id(size_type());
   type_id.set_value(integer2binary(
-    std::hash<std::string>{}(type_to_string(type)),
+    std::hash<std::string>{}(element_type_name(type)),
     config.ansi_c.address_width));
   return type_id;
 }
