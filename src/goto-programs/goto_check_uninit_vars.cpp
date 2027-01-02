@@ -357,8 +357,16 @@ bool goto_check_uninit_vars::runOnFunction(
     for (const auto &[sid, idx] : co.indexed_reads)
     {
       const shadow_record &rec = by_sid.at(sid);
+      // An out-of-range read is a bounds violation, and the shadow has no
+      // element to consult for it (#14662).
+      const expr2tc in_range = and2tc(
+        greaterthanequal2tc(idx, gen_zero(idx->type)),
+        lessthan2tc(
+          idx, typecast2tc(idx->type, to_array_type(rec.type).array_size)));
       emit_assert(
-        index2tc(get_bool_type(), symbol2tc(rec.type, sid), idx), rec);
+        implies2tc(
+          in_range, index2tc(get_bool_type(), symbol2tc(rec.type, sid), idx)),
+        rec);
     }
 
     while (!new_code.instructions.empty())
@@ -391,6 +399,7 @@ bool goto_check_uninit_vars::runOnFunction(
     auto t = body.instructions.insert(pos, ASSIGN);
     t->code = code_assign2tc(lhs, rhs);
     t->location = it->location;
+    t->location.property("uninitialised-variable");
     t->function = it->function;
     ++it;
   }

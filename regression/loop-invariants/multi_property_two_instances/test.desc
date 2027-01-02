@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --multi-property --unwind 5
+^\s+PASSED\s+\[check\.assertion\.1\]\s+line\s+4\s+v is 3$
+^VERIFICATION SUCCESSFUL$
