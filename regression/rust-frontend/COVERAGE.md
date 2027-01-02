@@ -8926,15 +8926,14 @@ Challenges 17, 23, 24 and 25 of verify-rust-std need a `Vec` of any length; the 
   `ASSIGN rust_layout_size[POINTER_OBJECT(_0)]=new_size;`. The same as on master.
 - Rust fixtures: Bitwuzla 0.9.0 4375/4375, Z3 4.13.3 4350/4350; 25 are pinned to Bitwuzla. Under Z3, 3 failed in the loaded run and pass alone
   (`chars_count_nondet_pass` in 123 s, as on master). Run before master was merged; the 8 new ones pass again after it.
-  `vec_reserve_any_length_fail` and `vec_reserve_any_length_pointers_pass` are now pinned to Bitwuzla as well: for a formula of the same size Z3 took 14 s in one build and over
-  200 s in another for the first, and over 60 s for the second. Z3 keeps the other 6 and the C tests.
 - Native oracle and Kani 0.69.0: both agree on 6 of 8. `unsafe_realloc_any_length_{oob,uninit}_fail` do not panic natively, and Miri (nightly-2026-05-01)
   reports both on concrete lengths; Kani fails the first at its value assertion, not at the access.
 - Mutation (Bitwuzla): with master's symex the 3 `_pass` fixtures fail. The index bound, the guard and the contents of the new part are pinned by the C tests.
 - Z3 4.8.12, the version of the CI job, needs 141 s for `vec_reserve_any_length_pointers_pass`, over the limit of 120 s, and 61 s with at most 64 elements. It is pinned to
   Bitwuzla (4 s). `unsafe_realloc_any_length_pointers_{pass,fail}` (new) call `realloc` itself and keep the property under Z3 (2 s). Both agree with the native oracle; Kani
   was not run on them. With the copy bounded to 128 bytes `_pass` is FAILED under Bitwuzla (no verdict from Z3 in 60 s); with the later bytes zeroed `_fail` is SUCCESSFUL under both.
-- `vec_reserve_any_length_fail` had no verdict in 170 s there; its wrong property now also has `v.capacity() > n`, as in `_pass` (45 s, and the native oracle agrees).
+- `vec_reserve_any_length_fail` had no verdict in 170 s there; its wrong property now also has `v.capacity() > n`, as in `_pass` (45 s, and the native oracle agrees). It is pinned to Bitwuzla too, as the time
+  of Z3 4.13.3 for its first form went from 14 s to over 200 s between two builds.
 - Open: Z3 4.8.12 has no verdict for `format_debug_binary_heap_fail` (`unknown: incomplete`), which master's copy decides. See the ledger.
 - Coverage: unmeasured.
 - Limitations: those in the matrix row.
