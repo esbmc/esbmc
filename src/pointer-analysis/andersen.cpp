@@ -173,7 +173,7 @@ bool passes_on(const expr2tc &e, const namest &names)
   if (is_nil_expr(e) || is_bool_type(e->type))
     return false;
   if (is_symbol2t(e))
-    return names.count(to_symbol2t(e).thename) != 0;
+    return names.contains(to_symbol2t(e).thename);
   bool found = false;
   e->foreach_operand(
     [&](const expr2tc &op) { found = found || passes_on(op, names); });
@@ -226,7 +226,7 @@ bool keeps(
         {
           if (
             !is_symbol2t(assign.target) ||
-            !locals.count(to_symbol2t(assign.target).thename))
+            !locals.contains(to_symbol2t(assign.target).thename))
             kept = false;
           else
             grew |= tracked.insert(to_symbol2t(assign.target).thename).second;
@@ -308,7 +308,7 @@ namest find_allocators(const goto_functionst &goto_functions)
     {
       const goto_functiont &f = it->second;
       if (
-        allocators.count(it->first) || !f.body_available ||
+        allocators.contains(it->first) || !f.body_available ||
         !is_code_type(f.type) ||
         !is_pointer_type(to_code_type(f.type).ret_type))
         continue;
@@ -330,16 +330,16 @@ namest find_allocators(const goto_functionst &goto_functions)
             target = to_code_assign2t(i->code).target;
             const expr2tc source =
               strip_casts(to_code_assign2t(i->code).source);
-            ok =
-              fresh_value(source) ||
-              (is_symbol2t(source) && fresh.count(to_symbol2t(source).thename));
+            ok = fresh_value(source) ||
+                 (is_symbol2t(source) &&
+                  fresh.contains(to_symbol2t(source).thename));
           }
           else if (i->is_function_call())
           {
             const code_function_call2t &call = to_code_function_call2t(i->code);
             target = call.ret;
             ok = is_symbol2t(call.function) &&
-                 allocators.count(to_symbol2t(call.function).thename);
+                 allocators.contains(to_symbol2t(call.function).thename);
           }
           if (
             !ok && !is_nil_expr(target) && is_symbol2t(target) &&
@@ -355,7 +355,7 @@ namest find_allocators(const goto_functionst &goto_functions)
         {
           const expr2tc v = strip_casts(to_code_return2t(i->code).operand);
           const bool local =
-            is_symbol2t(v) && fresh.count(to_symbol2t(v).thename);
+            is_symbol2t(v) && fresh.contains(to_symbol2t(v).thename);
           returns_fresh &= local || fresh_value(v);
           allocates |= local;
         }
@@ -551,7 +551,7 @@ void andersent::propagate_load(
 {
   // There are no nameable objects "inside" TOP to draw an edge from, so a
   // load through a may-point-anywhere pointer yields an unknown value.
-  if (targets.count(TOP) && pts[p].insert(TOP).second)
+  if (targets.contains(TOP) && pts[p].insert(TOP).second)
     enqueue(p);
 
   for (node_id o : targets)
@@ -572,7 +572,7 @@ void andersent::propagate_store(
 {
   // A store through such a pointer writes to an unknown object: pts[TOP]
   // collects it for the objects that may be addressed through it.
-  if (targets.count(TOP) && join(TOP, q))
+  if (targets.contains(TOP) && join(TOP, q))
     enqueue(TOP);
 
   for (node_id o : targets)
@@ -592,7 +592,7 @@ andersent::points_to(node_id n) const
 bool andersent::may_point_to(node_id a, node_id b) const
 {
   const auto &s = points_to(a);
-  return s.find(b) != s.end();
+  return s.contains(b);
 }
 
 andersent::node_id andersent::top_source()
@@ -941,7 +941,7 @@ void andersent::bind_call(
 
   if (is_nil_expr(ret) || !may_hold_address(ret->type))
     return;
-  if (allocators.count(callee_name))
+  if (allocators.contains(callee_name))
     assign_node(
       ret, allocation(to_pointer_type(ftype.ret_type).subtype, loc), loc);
   else
@@ -1045,7 +1045,7 @@ bool andersent::resolve_indirect_calls(const goto_functionst &goto_functions)
     // By value: binding a call interns nodes, which can reallocate pts.
     const std::unordered_set<node_id> targets = points_to(call.function);
 
-    const auto widen_once = [&]() {
+    const auto widen_once = [&] {
       if (call.widened)
         return;
       widen_call(call.ret, call.arguments, call.location_number);
@@ -1055,7 +1055,7 @@ bool andersent::resolve_indirect_calls(const goto_functionst &goto_functions)
 
     // No target known, or the pointer may point anywhere: there is no set of
     // callees to bind, so fall back to the conservative treatment.
-    if (targets.empty() || targets.count(TOP))
+    if (targets.empty() || targets.contains(TOP))
     {
       widen_once();
       continue;
@@ -1119,7 +1119,7 @@ void andersent::collect_constraints(const goto_functionst &goto_functions)
   // such as pthread_lib.c would otherwise store through TOP in every program.
   // Without an entry point every body counts.
   const bool has_entry =
-    goto_functions.function_map.count(goto_functions.main_id()) != 0;
+    goto_functions.function_map.contains(goto_functions.main_id());
   const auto reachable = has_entry
                            ? reachable_functions(goto_functions)
                            : std::unordered_set<irep_idt, irep_id_hash>();
@@ -1128,7 +1128,7 @@ void andersent::collect_constraints(const goto_functionst &goto_functions)
   {
     if (
       !f_it->second.body_available ||
-      (has_entry && !reachable.count(f_it->first)))
+      (has_entry && !reachable.contains(f_it->first)))
       continue;
 
     forall_goto_program_instructions (i_it, f_it->second.body)
@@ -1185,7 +1185,7 @@ void andersent::to_object_descriptors(node_id n, valuest &dest) const
 
   // TOP subsumes everything: report a single unnameable target so consumers
   // (is_object_descriptor2t checks) abstain / havoc conservatively.
-  if (everything_escapes || set.count(TOP))
+  if (everything_escapes || set.contains(TOP))
   {
     dest.push_back(unknown2tc(pointer_type2()));
     return;

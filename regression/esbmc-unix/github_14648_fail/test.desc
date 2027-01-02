@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  PASSED .* line 10  dereference failure: array bounds violated: heap object$
+^  FAILED .* line 11  dereference failure: array bounds violated: heap object$
+^VERIFICATION FAILED$

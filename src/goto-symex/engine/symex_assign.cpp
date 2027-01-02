@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <unordered_map>
+#include <goto-programs/loop_numbers.h>
 #include <goto-symex/engine/dynamic_allocation.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/engine/goto_symex.h>
@@ -74,6 +75,7 @@ static expr2tc struct_written_by_arms(const expr2tc &lhs)
   std::vector<expr2tc> arms;
   collect_if_arms(lhs, arms);
   std::vector<std::vector<expr2tc>> bases;
+  bases.reserve(arms.size());
   for (const expr2tc &arm : arms)
     bases.push_back(written_struct_bases(arm));
 
@@ -133,11 +135,14 @@ is_strict_prefix(const std::vector<irep_idt> &p, const std::vector<irep_idt> &q)
 }
 
 /// \p e with each subexpression equal to a key of \p values replaced, in one
-/// pass: a replacement is not searched again.
+/// pass: a replacement is not searched again. An address names an object, not
+/// the value stored in it, so nothing under an address_of is replaced.
 static expr2tc replace_subexprs(
   expr2tc e,
   const std::vector<std::pair<expr2tc, expr2tc>> &values)
 {
+  if (is_address_of2t(e))
+    return e;
   for (const auto &[from, to] : values)
     if (e == from)
       return to;
@@ -193,10 +198,10 @@ goto_symext::goto_symext(
 
   for (unsigned int idx = 0; idx < length; idx++)
   {
-    std::string::size_type next = set.find(",", idx);
+    std::string::size_type next = set.find(',', idx);
     std::string val = set.substr(idx, next - idx);
-    unsigned long id = atoi(val.substr(0, val.find(":", 0)).c_str());
-    BigInt uw(val.substr(val.find(":", 0) + 1).c_str());
+    unsigned long id = atoi(val.substr(0, val.find(':', 0)).c_str());
+    BigInt uw(val.substr(val.find(':', 0) + 1).c_str());
     unwind_set[id] = uw;
     if (next == std::string::npos)
       break;
@@ -210,17 +215,17 @@ goto_symext::goto_symext(
     std::string::size_type start = 0;
     while (start < func_set.length())
     {
-      std::string::size_type comma = func_set.find(",", start);
+      std::string::size_type comma = func_set.find(',', start);
       std::string val = func_set.substr(
         start, comma == std::string::npos ? std::string::npos : comma - start);
 
       // Parse name:index:bound from the right: only the last two fields are
       // fixed, and a USR name is itself colon-prefixed (`c:@F@f#`).
-      std::string::size_type bound_colon = val.rfind(":");
+      std::string::size_type bound_colon = val.rfind(':');
       std::string::size_type index_colon =
         bound_colon == std::string::npos || bound_colon == 0
           ? std::string::npos
-          : val.rfind(":", bound_colon - 1);
+          : val.rfind(':', bound_colon - 1);
 
       if (index_colon != std::string::npos)
       {
@@ -251,14 +256,13 @@ goto_symext::goto_symext(
   // Also populate unwind_set from #pragma unroll annotations
   for (const auto &func_pair : _goto_functions.function_map)
   {
-    unsigned loop_index = 0;
+    unsigned position = 0;
     for (const auto &instruction : func_pair.second.body.instructions)
     {
       if (instruction.is_backwards_goto())
       {
-        loop_id_to_func_index[instruction.loop_number] = std::make_pair(
-          usr_to_user_name(func_pair.first.as_string()), loop_index);
-        loop_index++;
+        loop_id_to_func_index[instruction.loop_number] =
+          loop_name(instruction, func_pair.first, position++);
 
         // Handle #pragma unroll annotations
         // pragma_unroll_count: 0 = not specified, UINT_MAX = unlimited, else =
@@ -326,12 +330,14 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   total_claims = sym.total_claims;
   remaining_claims = sym.remaining_claims;
   simplified_claims = sym.simplified_claims;
+  bounded_loop_truncations = sym.bounded_loop_truncations;
   guard_identifier_s = sym.guard_identifier_s;
-  // Both maps bind L2 generation numbers; a forked/replayed execution
+  // These maps bind L2 generation numbers; a forked/replayed execution
   // state re-allocates generations from its snapshot's counters, so it
   // must start from the snapshot's bindings, not empty or stale ones.
   guard_definitions = sym.guard_definitions;
   copy_definitions = sym.copy_definitions;
+  stored_pointer_bytes = sym.stored_pointer_bytes;
   guard_prefix_index = sym.guard_prefix_index;
   deferred_assumptions = sym.deferred_assumptions;
   depth_limit = sym.depth_limit;
@@ -386,8 +392,104 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
 
 void goto_symext::do_simplify(expr2tc &expr)
 {
-  if (!no_simplify)
+  if (no_simplify)
+    return;
+  simplify(expr);
+  if (stored_pointer_bytes.empty())
+    return;
+  restored_mapt restored;
+  if (
+    expr2tc e = restore_stored_pointers(expr, restored); e.get() != expr.get())
+  {
+    expr = e;
     simplify(expr);
+  }
+}
+
+/// \p e without the casts and bitcasts between integers around it.
+static const expr2tc &strip_integer_casts(const expr2tc &e)
+{
+  const expr2tc *p = &e;
+  while ((is_bitcast2t(*p) || is_typecast2t(*p)) && is_bv_type(*p) &&
+         is_bv_type(*(*p)->get_sub_expr(0)))
+    p = (*p)->get_sub_expr(0);
+  return *p;
+}
+
+void goto_symext::record_stored_pointer_byte(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  if (!is_array_type(rhs) || !is_with2t(rhs))
+    return;
+  const with2t &store = to_with2t(rhs);
+  const expr2tc &value = strip_integer_casts(store.update_value);
+  if (!is_constant_int2t(store.update_field) || !is_byte_extract2t(value))
+    return;
+  const expr2tc &bits = to_byte_extract2t(value).source_value;
+  if (is_bitcast2t(bits) && pointer_survives_bitcast(to_bitcast2t(bits).from))
+    stored_pointer_bytes.set(
+      irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()),
+      {store.update_field, value});
+}
+
+/// The leaves of the concatenation \p e replaced by the pointer bytes stored
+/// there; false if one is not such a byte.
+bool goto_symext::substitute_stored_bytes(expr2tc &e) const
+{
+  if (is_concat2t(e))
+  {
+    concat2t &c = to_concat2t(e);
+    return substitute_stored_bytes(c.side_1) &&
+           substitute_stored_bytes(c.side_2);
+  }
+  const expr2tc &read = strip_integer_casts(e);
+  if (!is_index2t(read) || !is_symbol2t(to_index2t(read).source_value))
+    return false;
+  const index2t &index = to_index2t(read);
+  const auto *stored = stored_pointer_bytes.find(
+    irep_idt(to_symbol2t(index.source_value).get_symbol_name()));
+  if (!stored || stored->first != index.index)
+    return false;
+  e = stored->second;
+  return true;
+}
+
+expr2tc goto_symext::restore_stored_pointers(
+  const expr2tc &e,
+  restored_mapt &restored) const
+{
+  // An array is a chain of stores, not a read.
+  if (is_nil_expr(e) || is_array_type(e))
+    return e;
+  if (auto it = restored.find(e.get()); it != restored.end())
+    return it->second;
+
+  expr2tc result = e;
+  if (is_concat2t(e))
+  {
+    if (expr2tc bytes = e; substitute_stored_bytes(bytes))
+    {
+      simplify(bytes);
+      // Anything else is not one whole pointer.
+      if (is_bitcast2t(bytes))
+        result = bytes;
+    }
+  }
+  else
+  {
+    std::vector<expr2tc> operands;
+    bool changed = false;
+    e->foreach_operand([&](const expr2tc &op) {
+      operands.push_back(restore_stored_pointers(op, restored));
+      changed |= operands.back().get() != op.get();
+    });
+    auto next = operands.begin();
+    if (changed)
+      result->Foreach_operand([&next](expr2tc &op) { op = *next++; });
+  }
+  restored.emplace(e.get(), result);
+  return result;
 }
 
 expr2tc goto_symext::branch_decision_guard(const expr2tc &guard) const
@@ -551,11 +653,11 @@ void goto_symext::symex_assign(
   // union. The rest of the model checker isn't rated for dealing with this
   // concept; perform a NOP.
   /* TODO: either we support empty classes/structs/unions, or we don't. */
-  if (is_structure_type(code.target->type))
-  {
-    if (struct_union_members(code.target->type).empty())
-      return;
-  }
+  if (
+    (is_structure_type(code.target->type)) &&
+    (struct_union_members(code.target->type).empty()))
+
+    return;
 
   expr2tc original_lhs = code.target;
   const bool through_pointer = contains_dereference(original_lhs);
@@ -605,8 +707,7 @@ void goto_symext::symex_assign(
     if (is_symbol2t(maybe_symbol))
     {
       auto const s = to_symbol2t(maybe_symbol).thename.as_string();
-      hidden_ssa |= (s.find('$') != std::string::npos) ||
-                    (s.find("__ESBMC_") != std::string::npos);
+      hidden_ssa |= (s.contains('$')) || (s.contains("__ESBMC_"));
     }
   }
 
@@ -619,7 +720,7 @@ void goto_symext::symex_assign(
   if (validate_witness && is_symbol2t(original_lhs))
   {
     const std::string nm = to_symbol2t(original_lhs).thename.as_string();
-    if (nm.find("$tmp::return_value$_") != std::string::npos)
+    if (nm.contains("$tmp::return_value$_"))
     {
       irep_idt call_line;
       if (cur_state->source.pc->is_return())
@@ -774,6 +875,7 @@ void goto_symext::symex_assign_symbol(
   // A guarded assignment wrapped rhs in an ite above, so only genuine
   // unconditional copies reach the copy-chain map.
   record_copy_definition(renamed_lhs, rhs);
+  record_stored_pointer_byte(renamed_lhs, rhs);
 
   // Special case when the lhs is an array access, we need to get the
   // right symbol for the index
@@ -1028,7 +1130,8 @@ void goto_symext::symex_assign_typecast(
   // these may come from dereferencing on the lhs
   assert(lhs->type->type_id == rhs->type->type_id);
 
-  expr2tc rhs_typecasted, from;
+  expr2tc rhs_typecasted;
+  expr2tc from;
   if (is_typecast2t(lhs))
   {
     assert(!is_array_type(lhs));
@@ -1234,7 +1337,8 @@ expr2tc goto_symext::merge_member_stores(
     auto found = stores_of.find(type.member_names[i]);
     if (found != stores_of.end())
     {
-      std::vector<const member_store *> whole, inside;
+      std::vector<const member_store *> whole;
+      std::vector<const member_store *> inside;
       for (const member_store *store : found->second)
         (store->path.size() == depth + 1 ? whole : inside).push_back(store);
       if (!inside.empty())
@@ -1512,7 +1616,7 @@ void goto_symext::symex_assign_if(
   guard.add(not_cond);
   symex_assign_rec(
     ifval.false_value, full_lhs, rhs_copy, full_rhs, guard, hidden);
-  guard = old_guard;
+  guard = std::move(old_guard);
 }
 
 void goto_symext::symex_assign_member_arms(
@@ -1555,6 +1659,7 @@ void goto_symext::symex_assign_member_arms(
   // were before the assignment, and at most one store's guard holds. Each
   // store's guard already includes the assignment's guard.
   std::vector<const member_store *> stores;
+  stores.reserve(collector.stores.size());
   for (const member_store &store : collector.stores)
     stores.push_back(&store);
   expr2tc new_rhs = merge_member_stores(base, 0, stores, true);
@@ -1797,7 +1902,9 @@ void goto_symext::symex_assign_bitfield(
   const expr2tc &shft = to_lshr2t(shft_expr).side_2;
   const expr2tc &mask = to_bitand2t(lhs).side_2;
 
-  expr2tc neg_mask, rhs_shft, new_rhs;
+  expr2tc neg_mask;
+  expr2tc rhs_shft;
+  expr2tc new_rhs;
 
   neg_mask = typecast2tc(get_uint_type(val->type->get_width()), mask);
   neg_mask = shl2tc(neg_mask->type, neg_mask, shft);
@@ -1811,7 +1918,7 @@ void goto_symext::symex_assign_bitfield(
   new_rhs = bitor2tc(new_rhs->type, new_rhs, rhs_shft);
   new_rhs = typecast2tc(val->type, new_rhs);
 
-  return symex_assign_rec(val, full_lhs, new_rhs, full_rhs, guard, hidden);
+  symex_assign_rec(val, full_lhs, new_rhs, full_rhs, guard, hidden);
 }
 
 void goto_symext::replace_nondet(expr2tc &expr)

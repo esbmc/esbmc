@@ -28,19 +28,18 @@ void python_class::parse(const json &class_def)
         if (stmt.contains("name") && stmt["name"].is_string())
           methods_.insert(stmt["name"].get<std::string>());
       }
-      else if (stmt_type == "Assign")
+      else if (
+        (stmt_type == "Assign") &&
+        (stmt.contains("targets") && stmt["targets"].is_array()))
+
       {
-        if (stmt.contains("targets") && stmt["targets"].is_array())
+        for (const auto &t : stmt["targets"])
         {
-          for (const auto &t : stmt["targets"])
-          {
-            if (
-              t.is_object() && t.value("_type", "") == "Name" &&
-              t.contains("id"))
-              attrs_.insert(t["id"].get<std::string>());
-          }
+          if (
+            t.is_object() && t.value("_type", "") == "Name" && t.contains("id"))
+            attrs_.insert(t["id"].get<std::string>());
         }
-      }
+        }
     }
   }
 

@@ -85,7 +85,7 @@ bool all_hold(const symex_target_equationt &eq, valuation v, const timest &t)
     if (
       is_equality2t(cond) && is_symbol2t(to_equality2t(cond).side_1) &&
       id2string(to_symbol2t(to_equality2t(cond).side_1).thename)
-          .rfind("__ESBMC_po_round_value$", 0) == 0)
+        .starts_with("__ESBMC_po_round_value$"))
     {
       expr2tc value = to_equality2t(cond).side_2;
       substitute(value, v, t);
@@ -113,7 +113,8 @@ timest at(const std::vector<std::pair<unsigned, unsigned>> &round_thread)
   {
     const auto [round, thread] = round_thread[id];
     t["__ESBMC_po_round$" + std::to_string(id)] = round;
-    t["__ESBMC_po_clock$" + std::to_string(id)] = (round * 2 + thread) * n + id;
+    t["__ESBMC_po_clock$" + std::to_string(id)] =
+      (((round * 2) + thread) * n) + id;
   }
   return t;
 }

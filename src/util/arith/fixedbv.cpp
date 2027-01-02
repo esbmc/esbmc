@@ -86,7 +86,7 @@ void fixedbvt::round(const fixedbv_spect &dest_spec)
         ++div;
     }
 
-    result = div;
+    result = std::move(div);
   }
 
   unsigned old_integer_bits = spec.integer_bits;
@@ -109,7 +109,7 @@ void fixedbvt::round(const fixedbv_spect &dest_spec)
 
   // Increasing integer bits requires no additional changes to representation.
 
-  v = result;
+  v = std::move(result);
   spec = dest_spec;
 }
 
@@ -136,7 +136,7 @@ void fixedbvt::truncate_to(const fixedbv_spect &dest_spec)
   if (result >= modulus / 2)
     result -= modulus;
 
-  v = result;
+  v = std::move(result);
   spec = dest_spec;
 }
 

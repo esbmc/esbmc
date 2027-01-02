@@ -299,7 +299,7 @@ static const std::set<std::string> &type_keywords()
 
 static bool is_type_keyword(const std::string &s)
 {
-  return type_keywords().count(s) > 0;
+  return type_keywords().contains(s);
 }
 
 // C keywords that can appear before '(' but are NOT function names.
@@ -341,7 +341,7 @@ static bool is_non_func_keyword(const std::string &s)
     "__builtin_va_arg",
     "__builtin_offsetof",
     "__builtin_types_compatible_p"};
-  return kw.count(s) > 0;
+  return kw.contains(s);
 }
 
 // -----------------------------------------------------------------------
@@ -380,7 +380,7 @@ static bool try_parse_func_def(
     if (t.kind == tok_kind::identifier && is_type_keyword(t.text))
     {
       if (!return_type.empty())
-        return_type += " ";
+        return_type += ' ';
       return_type += t.text;
       has_type_keyword = true;
       idx = next + 1;
@@ -552,7 +552,7 @@ static size_t parse_decl_at(
     if (t.kind == tok_kind::identifier && is_type_keyword(t.text))
     {
       if (!type_str.empty())
-        type_str += " ";
+        type_str += ' ';
       type_str += t.text;
       found_type = true;
       try_idx = next + 1;
@@ -611,7 +611,7 @@ static size_t parse_decl_at(
         t2 < end && toks[t2].kind == tok_kind::identifier &&
         !is_type_keyword(toks[t2].text) &&
         !is_non_func_keyword(toks[t2].text) &&
-        !nested_func_names.count(toks[t2].text))
+        !nested_func_names.contains(toks[t2].text))
       {
         size_t t3 = skip_ws(toks, t2 + 1);
         if (
@@ -649,7 +649,7 @@ static size_t parse_decl_at(
     std::string var_name = toks[name_idx].text;
 
     // Nested function definition: skip params + body, do not add as var.
-    if (nested_func_names.count(var_name))
+    if (nested_func_names.contains(var_name))
     {
       size_t skip = skip_ws(toks, name_idx + 1);
       if (
@@ -838,7 +838,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           for (const auto &tp : type_parts)
           {
             if (!type.empty())
-              type += " ";
+              type += ' ';
             type += tp;
           }
           vars.push_back({type, last_ident});
@@ -863,7 +863,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           for (const auto &tp : type_parts)
           {
             if (!type.empty())
-              type += " ";
+              type += ' ';
             type += tp;
           }
           vars.push_back({type, last_ident});
@@ -879,7 +879,7 @@ static std::vector<local_var> collect_params(const std::string &params_text)
           type_parts.push_back(last_ident);
           last_ident.clear();
         }
-        type_parts.push_back("*");
+        type_parts.emplace_back("*");
         continue;
       }
     }
@@ -1077,7 +1077,7 @@ struct scope_walker
   bool declares(const std::string &name) const
   {
     for (const auto &s : scopes)
-      if (s.count(name))
+      if (s.contains(name))
         return true;
     return false;
   }
@@ -1144,7 +1144,7 @@ struct scope_walker
     bool scope = is_block_brace(idx);
     brace_pushed_scope.push_back(scope);
     if (scope)
-      scopes.push_back({});
+      scopes.emplace_back();
     else
       ++nonscope_depth;
   }
@@ -1166,7 +1166,7 @@ struct scope_walker
   }
   void enter_for_scope(size_t stmt_end)
   {
-    scopes.push_back({});
+    scopes.emplace_back();
     for_pop_at.push_back(stmt_end);
   }
 };
@@ -1275,7 +1275,7 @@ static std::vector<local_var> find_captures(
   std::set<std::string> no_nested;
   scope_walker w(body_toks, 0, body_toks.size(), no_nested, param_names);
   scope_walk(w, [&](size_t idx, const std::string &name) {
-    if (!enclosing_names.count(name))
+    if (!enclosing_names.contains(name))
       return;
     if (w.declares(name))
       return;
@@ -1295,14 +1295,14 @@ static std::vector<local_var> find_captures(
   // Also check params_text for uses inside VLA parameter types.
   for (const auto &t : params_toks)
     if (
-      t.kind == tok_kind::identifier && enclosing_names.count(t.text) &&
-      !param_names.count(t.text))
+      t.kind == tok_kind::identifier && enclosing_names.contains(t.text) &&
+      !param_names.contains(t.text))
       referenced.insert(t.text);
 
   // Emit in the original enclosing_vars order.
   std::vector<local_var> captures;
   for (const auto &ev : enclosing_vars)
-    if (referenced.count(ev.name))
+    if (referenced.contains(ev.name))
       captures.push_back(ev);
   return captures;
 }
@@ -1451,7 +1451,7 @@ static std::string rewrite_identifiers(
       if (it != replacements.end())
       {
         bool shadowed = false;
-        if (scope_aware_names && scope_aware_names->count(t.text))
+        if (scope_aware_names && scope_aware_names->contains(t.text))
           shadowed = w.declares(t.text);
         if (!shadowed)
         {
@@ -1564,7 +1564,7 @@ static std::set<std::string> find_sibling_callees(
   scope_walker w(body_toks, 0, body_toks.size(), no_nested, param_names);
 
   scope_walk(w, [&](size_t idx, const std::string &name) {
-    if (!sibling_names.count(name))
+    if (!sibling_names.contains(name))
       return;
     if (w.declares(name))
       return;
@@ -1651,7 +1651,7 @@ static void compute_effective_captures(
       {
         auto pit = pos_of.find(name);
         if (pit != pos_of.end())
-          ordered.push_back({pit->second, &enc_vars[pit->second]});
+          ordered.emplace_back(pit->second, &enc_vars[pit->second]);
       }
       std::sort(
         ordered.begin(), ordered.end(), [](const auto &a, const auto &b) {
@@ -1935,7 +1935,8 @@ static std::string transform_one_pass(const std::string &src)
           enclosing_vars.insert(
             enclosing_vars.end(), params.begin(), params.end());
 
-          size_t body_start_tok = 0, body_end_tok = end_tok;
+          size_t body_start_tok = 0;
+          size_t body_end_tok = end_tok;
           for (size_t j = i; j < end_tok; ++j)
           {
             if (toks[j].kind == tok_kind::punctuation && toks[j].text == "{")
@@ -1950,7 +1951,8 @@ static std::string transform_one_pass(const std::string &src)
           enclosing_vars.insert(
             enclosing_vars.end(), locals.begin(), locals.end());
 
-          size_t def_start_tok = 0, def_end_tok_local = 0;
+          size_t def_start_tok = 0;
+          size_t def_end_tok_local = 0;
           for (size_t j = body_start_tok; j < body_end_tok; ++j)
           {
             if (toks[j].pos == nf.def_start)
@@ -2018,7 +2020,8 @@ static std::string transform_one_pass(const std::string &src)
     if (!seen_enclosing.insert(nf.enclosing).second)
       continue;
 
-    size_t enc_body_start = 0, enc_body_end = mod_toks.size();
+    size_t enc_body_start = 0;
+    size_t enc_body_end = mod_toks.size();
     for (size_t ei = 0; ei < mod_toks.size(); ++ei)
     {
       if (mod_toks[ei].kind != tok_kind::identifier)
@@ -2151,7 +2154,8 @@ static std::string transform_one_pass(const std::string &src)
       std::string params_inner = inner_params(nf.params_text);
       std::string trimmed_params;
       {
-        size_t s = 0, e = params_inner.size();
+        size_t s = 0;
+        size_t e = params_inner.size();
         while (s < e &&
                std::isspace(static_cast<unsigned char>(params_inner[s])))
           ++s;
@@ -2191,7 +2195,7 @@ static std::string transform_one_pass(const std::string &src)
             new_params += ", ";
           new_params += trimmed_params;
         }
-        new_params += ")";
+        new_params += ')';
       }
 
       preamble += "static " + nf.return_type + " " + lname + new_params + " " +

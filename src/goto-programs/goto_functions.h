@@ -143,7 +143,28 @@ public:
 
 void get_local_identifiers(const goto_functiont &, std::set<irep_idt> &dest);
 
+/// Every function whose address the program takes, whether in a function
+/// body or in a static initialiser -- a virtual table is the latter. A call
+/// through a pointer can only land on one of these.
+std::set<irep_idt>
+collect_address_taken(const goto_functionst &gf, const contextt &context);
+
 bool spawns_threads(const goto_functionst &goto_functions);
+
+/// Whether \p ins calls a library function that does not return.
+bool ends_program(const goto_programt::instructiont &ins);
+
+/// Whether \p call returns or ends the program, and assigns nothing, as calling
+/// `void f(int c) { if (!c) abort(); }` does.
+bool call_has_no_effect(
+  const goto_programt::instructiont &call,
+  const goto_functionst &goto_functions);
+
+/// Whether the whole effect of \p call, `f(c);`, is to fail an assertion when c
+/// is zero, whether or not it then ends the program.
+bool asserts_argument(
+  const expr2tc &call,
+  const goto_functionst &goto_functions);
 
 /// The functions the entry point may reach, calls through function pointers
 /// included: every function named in a reachable body.

@@ -27,6 +27,16 @@ macro(SUBDIRLIST result curdir)
   set(${result} ${dirlist})
 endmacro()
 
+# Adds the outputs of a custom command in the current directory to the
+# generated_sources target (scripts/cmake/ClangTidy.cmake).
+function(add_generated_sources)
+  list(GET ARGN 0 first)
+  file(RELATIVE_PATH name ${CMAKE_BINARY_DIR} ${first})
+  string(MAKE_C_IDENTIFIER "generated_${name}" name)
+  add_custom_target(${name} DEPENDS ${ARGN})
+  add_dependencies(generated_sources ${name})
+endfunction()
+
 function(mangle output_c dir)
   # optional flags
   set(kw0 SINGLE           # accumulate all outputs in the single .c file ${output_c}
@@ -75,8 +85,10 @@ function(mangle output_c dir)
                        WORKING_DIRECTORY ${dir}
                        COMMENT "Converting ${single_file_desc} to data"
                        VERBATIM)
+    add_generated_sources(${outputs})
   else()
     set(result_c "")
+    set(all_outputs "")
     set(includes "")
     foreach(in_f ${inputs})
       set(out "${CMAKE_CURRENT_BINARY_DIR}/${in_f}")
@@ -97,7 +109,9 @@ function(mangle output_c dir)
         VERBATIM
         )
       list(APPEND result_c ${out}.c)
+      list(APPEND all_outputs ${outputs})
     endforeach()
+    add_generated_sources(${all_outputs})
     set(${output_c} "${result_c}" PARENT_SCOPE)
     if(MANGLE_ACC_HEADERS_INTO)
       list(JOIN includes "\n" includes)

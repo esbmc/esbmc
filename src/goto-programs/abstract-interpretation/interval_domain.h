@@ -45,7 +45,7 @@ public:
     goto_programt::const_targett from,
     goto_programt::const_targett to,
     ai_baset &ai,
-    const namespacet &ns) final override;
+    const namespacet &ns) final;
 
   void output(std::ostream &out) const override;
 
@@ -149,30 +149,30 @@ public:
   }
 
   // no states
-  void make_bottom() final override
+  void make_bottom() final
   {
     clear_state();
     bottom = true;
   }
 
   // all states
-  void make_top() final override
+  void make_top() final
   {
     clear_state();
     bottom = false;
   }
 
-  void make_entry() final override
+  void make_entry() final
   {
     make_top();
   }
 
-  bool is_bottom() const override final
+  bool is_bottom() const final
   {
     return bottom;
   }
 
-  bool is_top() const override final
+  bool is_top() const final
   {
     return !bottom && intervals->empty();
   }
@@ -280,8 +280,7 @@ public:
    * results. For example negating a disjunction makes it easier for assume to
    * handle.
    */
-  virtual bool
-  ai_simplify(expr2tc &condition, const namespacet &ns) const override;
+  bool ai_simplify(expr2tc &condition, const namespacet &ns) const override;
 
   std::shared_ptr<interval_map> intervals;
   bool copied = false;
@@ -306,7 +305,7 @@ public:
       return;
     std::shared_ptr<interval_map> cpy = std::make_shared<interval_map>();
     *cpy = *intervals;
-    intervals = cpy;
+    intervals = std::move(cpy);
     copied = true;
   }
 
@@ -353,8 +352,14 @@ protected:
    * This recomputes the interval of the LHS to be of RHS, i.e. LHS == RHS.
    *
    * @param assignment
+   * @param recursive Join the interval with the one the LHS has
+   * @param ai The analysis, if a LHS that is no symbol may keep what
+   *           havoc_target keeps
    */
-  void assign(const expr2tc &assignment, const bool recursive = false);
+  void assign(
+    const expr2tc &assignment,
+    bool recursive = false,
+    const ai_baset *ai = nullptr);
 
   /**
    * @brief Applies LHS <= RHS and RHS <= LHS from assignment instructions
@@ -486,6 +491,12 @@ public:
   Interval
   get_interval_from_typecast(const typecast2t &cast, Interval result) const;
 
+  /// The values of \p cast, whose operand has the values \p from: exact for
+  /// integers and booleans, unless they wrap around to more than one range.
+  integer_intervalt cast_integer_interval(
+    const integer_intervalt &from,
+    const typecast2t &cast) const;
+
   template <class Interval>
   Interval get_top_interval_from_expr(const expr2tc &sym) const;
 
@@ -506,7 +517,7 @@ protected:
   bool join(
     IntervalMap &new_map,
     const IntervalMap &previous_map,
-    const bool is_guard_instruction = true);
+    bool is_guard_instruction = true);
 
   /**
    * @brief Sets new interval for symbol

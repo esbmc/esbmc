@@ -119,7 +119,8 @@ public:
 
   void lower(const irep_idt &fn, goto_programt &body)
   {
-    std::vector<goto_programt::targett> sites, others;
+    std::vector<goto_programt::targett> sites;
+    std::vector<goto_programt::targett> others;
     for (auto it = body.instructions.begin(); it != body.instructions.end();
          ++it)
       if (it->is_function_call())

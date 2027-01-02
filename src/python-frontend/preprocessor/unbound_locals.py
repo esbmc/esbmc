@@ -14,6 +14,7 @@ of its function or a read of a name bound in an `if` that was not taken.
 import ast
 import builtins
 
+from preprocessor.binding_sites import names_in
 from preprocessor.module_call_reach import CallReach
 # pylint: disable=too-many-return-statements,too-few-public-methods
 
@@ -89,7 +90,7 @@ def _untracked_names(node):
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return {(a.asname or a.name).split(".")[0] for a in node.names}
     if isinstance(node, _NESTED_SCOPES):
-        names = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        names = names_in(node)
         names.add(getattr(node, "name", None))
         return names
     return set()

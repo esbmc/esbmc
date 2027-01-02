@@ -66,7 +66,7 @@ expr2tc goto_symext::named_object(const expr2tc &base) const
   // The enforce harness backs a C++ `this` with one element of stack
   // (emit_receiver_backing, #6212). That object stands in for whatever the
   // caller would pass, so it states no extent a contract could rely on.
-  if (id2string(sym->id).rfind("__ESBMC_harness_ptr_", 0) == 0)
+  if (id2string(sym->id).starts_with("__ESBMC_harness_ptr_"))
     return expr2tc();
 
   return base;
@@ -173,9 +173,8 @@ bool goto_symext::resolve_dynamic_size_by_value_set(expr2tc &expr)
 /// Decide VALID_OBJECT / DEALLOCATED_OBJ against the object the pointer names.
 void goto_symext::replace_valid_object(expr2tc &expr)
 {
-  expr2tc &obj_ref = (is_valid_object2t(expr))
-                       ? to_valid_object2t(expr).value
-                       : to_deallocated_obj2t(expr).value;
+  expr2tc &obj_ref = is_valid_object2t(expr) ? to_valid_object2t(expr).value
+                                             : to_deallocated_obj2t(expr).value;
 
   if (is_valid_object2t(expr) && is_address_of2t(obj_ref))
   {
@@ -304,7 +303,7 @@ void goto_symext::replace_rust_tracked_object(expr2tc &expr)
   if (
     collect_named_objects(object, names) && !names.empty() &&
     std::none_of(names.begin(), names.end(), [this](const std::string &name) {
-      return rust_tracked_objects.count(name) != 0;
+      return rust_tracked_objects.contains(name);
     }))
     expr = gen_false_expr();
 }

@@ -1,0 +1,4 @@
+regression/python/tuple_attribute_shapes
+regression/python/tuple_attribute_shapes_fail
+regression/python/forward_method_tuple
+regression/python/forward_method_tuple_fail

@@ -185,8 +185,8 @@ attribute_writes(const nlohmann::json &node, const std::string &attr)
       "__new__",
       "vars"};
     if (
-      (kind == "Name" && reflective.count(node.value("id", ""))) ||
-      (kind == "Attribute" && reflective.count(node.value("attr", ""))))
+      (kind == "Name" && reflective.contains(node.value("id", ""))) ||
+      (kind == "Attribute" && reflective.contains(node.value("attr", ""))))
       ++n;
   }
   if (node.is_structured())
@@ -376,7 +376,7 @@ static typet resolve_operand_type(
     if (sub.id() == "symbol")
       sub = ns.follow(sub);
     if (sub.is_struct())
-      t = sub;
+      t = std::move(sub);
   }
   return t;
 }
@@ -467,7 +467,7 @@ bool python_converter::is_user_class_struct_type(const typet &t)
 bool python_converter::is_heap_migrated_class_type(const typet &t)
 {
   return is_user_class_struct_type(t) &&
-         class_name_of(t).rfind("__ESBMC", 0) != 0;
+         !class_name_of(t).starts_with("__ESBMC");
 }
 
 bool python_converter::is_user_class_pointer(const typet &t)
@@ -498,7 +498,7 @@ bool python_converter::refuse_skipped_dunder(
     dunders.begin(), dunders.end(), [&](const std::string &dunder) {
       const std::optional<std::string> owner =
         family_method_owner(name, dunder);
-      return owner ? *owner != std::string()
+      return owner ? !(*owner).empty()
                    : imported_family_may_define(name, dunder);
     });
   if (defined == dunders.end())
@@ -725,7 +725,7 @@ exprt python_converter::refuse_mixed_constructor_arg(
 {
   static const std::set<std::string> unary = {"USub", "UAdd", "Invert"};
   if (
-    (rhs.is_nil() ? !unary.count(op) : type_utils::is_relational_op(op)) ||
+    (rhs.is_nil() ? !unary.contains(op) : type_utils::is_relational_op(op)) ||
     (op == "Mod" && type_utils::is_string_type(lhs.type())) ||
     !(holds_mixed_constructor_arg(lhs) || holds_mixed_constructor_arg(rhs)))
     return nil_exprt();
@@ -765,7 +765,7 @@ std::string python_converter::new_instance_class(const exprt &operand) const
 {
   if (
     !operand.is_symbol() ||
-    operand.identifier().as_string().find("$ctor_self$") == std::string::npos)
+    !operand.identifier().as_string().contains("$ctor_self$"))
     return "";
   const std::string class_name = class_name_of(ns.follow(operand.type()));
   return class_mro(class_name) ? class_name : "";
@@ -790,6 +790,35 @@ exprt python_converter::compare_new_instances(
   }
   const bool same = lhs.identifier() == rhs.identifier();
   return gen_boolean(same == (op == "Eq" || op == "Is"));
+}
+
+// The TypeError of `lhs op rhs` when neither operand has a method for it.
+exprt python_converter::operand_type_error(
+  const std::string &op,
+  const exprt &lhs,
+  const exprt &rhs)
+{
+  const std::string names =
+    "'" + type_handler_.get_python_type_name(lhs.type()) + "' and '" +
+    type_handler_.get_python_type_name(rhs.type()) + "'";
+  static const std::map<std::string, std::string> symbols = {
+    {"Add", "+"},
+    {"Sub", "-"},
+    {"Mult", "*"},
+    {"Div", "/"},
+    {"FloorDiv", "//"},
+    {"Mod", "%"},
+    {"Pow", "**"},
+    {"Lt", "<"},
+    {"LtE", "<="},
+    {"Gt", ">"},
+    {"GtE", ">="}};
+  const std::string &symbol = symbols.at(op);
+  return get_exception_handler().gen_exception_raise(
+    "TypeError",
+    type_utils::is_ordered_comparison(op)
+      ? "'" + symbol + "' not supported between instances of " + names
+      : "unsupported operand type(s) for " + symbol + ": " + names);
 }
 
 exprt python_converter::dispatch_dunder_operator(
@@ -870,19 +899,7 @@ exprt python_converter::dispatch_dunder_operator(
 
   if (!lacks_binary_dunder(op, lhs, rhs))
     return compare_new_instances(op, lhs, rhs);
-  static const std::map<std::string, std::string> symbols = {
-    {"Add", "+"},
-    {"Sub", "-"},
-    {"Mult", "*"},
-    {"Div", "/"},
-    {"FloorDiv", "//"},
-    {"Mod", "%"},
-    {"Pow", "**"}};
-  return get_exception_handler().gen_exception_raise(
-    "TypeError",
-    "unsupported operand type(s) for " + symbols.at(op) + ": '" +
-      type_handler_.get_python_type_name(lhs.type()) + "' and '" +
-      type_handler_.get_python_type_name(rhs.type()) + "'");
+  return operand_type_error(op, lhs, rhs);
 }
 
 // A number goes by value to a number parameter, an int to an `Any` one.
@@ -1037,17 +1054,47 @@ bool python_converter::is_plain_user_class(const std::string &class_name)
   return true;
 }
 
+// Whether one of @p methods may be bound to a class of the program: by a def,
+// an assignment in a class body, a store to the class attribute, setattr,
+// type() or exec. Any mention counts.
+bool python_converter::may_bind_method(std::vector<std::string> methods) const
+{
+  methods.insert(
+    methods.end(),
+    {"setattr", "type", "exec", "eval", "__dict__", "__class__"});
+  return std::any_of(
+    methods.begin(), methods.end(), [this](const std::string &name) {
+      return mentions_string(*ast_json, name);
+    });
+}
+
+// Whether @p type, a struct, is that of an instance of a plain user class.
+bool python_converter::is_plain_instance(const typet &type)
+{
+  return type.is_struct() && !is_excluded_struct_tag(to_struct_type(type)) &&
+         is_user_class_struct_type(type) &&
+         is_plain_user_class(class_name_of(type));
+}
+
+bool python_converter::is_unordered_instance(const typet &type)
+{
+  return is_plain_instance(
+           ns.follow(type.is_pointer() ? type.subtype() : type)) &&
+         !may_bind_method({"__lt__", "__gt__"});
+}
+
 // CPython raises TypeError for `x op y` when neither x.__op__ nor y.__rop__
-// exists. Only decided for a plain user class against another one or a number:
-// a sequence operand can multiply by an instance's __index__, a NumPy array
-// broadcasts over it, and a builtin base brings its own operators.
+// exists, except for == and !=. Only decided for a plain user class against
+// another one or a number: a sequence operand can multiply by an instance's
+// __index__, a NumPy array broadcasts over it, and a builtin base brings its
+// own operators.
 bool python_converter::lacks_binary_dunder(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs)
 {
   const std::string dunder = op_to_dunder(op);
-  if (dunder.empty() || type_utils::is_relational_op(op))
+  if (dunder.empty() || op == "Eq" || op == "NotEq")
     return false;
 
   bool has_class = false;
@@ -1059,29 +1106,11 @@ bool python_converter::lacks_binary_dunder(
       is_signedbv_type(t2) || is_unsignedbv_type(t2) || is_floatbv_type(t2) ||
       is_bool_type(t2))
       continue;
-    if (
-      !t.is_struct() || is_excluded_struct_tag(to_struct_type(t)) ||
-      !is_user_class_struct_type(t) || !is_plain_user_class(class_name_of(t)))
+    if (!is_plain_instance(t))
       return false;
     has_class = true;
   }
-  if (!has_class)
-    return false;
-
-  // The method may be bound by a def, an assignment in a class body, a store
-  // to the class attribute, setattr, type() or exec; any mention bails out.
-  for (const std::string &name :
-       {dunder,
-        op_to_rdunder(op),
-        std::string("setattr"),
-        std::string("type"),
-        std::string("exec"),
-        std::string("eval"),
-        std::string("__dict__"),
-        std::string("__class__")})
-    if (mentions_string(*ast_json, name))
-      return false;
-  return true;
+  return has_class && !may_bind_method({dunder, op_to_rdunder(op)});
 }
 
 static void
@@ -1220,6 +1249,33 @@ exprt python_converter::str_dunder_call(
     to_code_type(method->get_type()).return_type(),
     {dunder_ref_arg(value)});
   call.location() = loc;
+  return call;
+}
+
+/// The call of the getter that reads @p name off @p object, the value of
+/// @p node, when @p name is a property of its class. Nil otherwise, and when
+/// the class has a subclass, whose own getter the type of @p object would miss.
+exprt python_converter::read_property(
+  const exprt &object,
+  const std::string &name,
+  const nlohmann::json &node)
+{
+  const typet type = resolve_operand_type(object, symbol_table_, ns);
+  if (is_converting_lhs || !type.is_struct())
+    return nil_exprt();
+  const std::string cls = class_name_of(type);
+  if (
+    !json_utils::is_property_method((*ast_json)["body"], cls, name) ||
+    json_utils::has_subclass(cls, *ast_json))
+    return nil_exprt();
+  const symbolt *getter = find_dunder_method(cls, name);
+  if (!getter)
+    return nil_exprt();
+  exprt call = build_call_expr(
+    *getter,
+    to_code_type(getter->get_type()).return_type(),
+    {dunder_ref_arg(object)});
+  call.location() = get_location_from_decl(node);
   return call;
 }
 

@@ -89,7 +89,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -277,8 +276,9 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
 }
 
 /// A spin loop that never exits halts its thread under --partial-order, which
-/// the race and deadlock checks would miss: the race claims of the iterations
-/// it drops, and the wait itself.
+/// the deadlock check would miss: the wait itself. The race check may use it: a
+/// race in a later idle iteration is one in the first, which is kept up to its
+/// end, when the scheduler runs it that much later.
 static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("spin-loop-reduction"))
@@ -288,14 +288,11 @@ static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
     log_error("--spin-loop-reduction needs --partial-order");
     return true;
   }
-  for (const char *incompatible :
-       {"data-races-check", "data-races-check-only", "deadlock-check"})
-    if (cmdline.isset(incompatible))
-    {
-      log_error(
-        "--spin-loop-reduction cannot be combined with --{}", incompatible);
-      return true;
-    }
+  if (cmdline.isset("deadlock-check"))
+  {
+    log_error("--spin-loop-reduction cannot be combined with --deadlock-check");
+    return true;
+  }
   return false;
 }
 
@@ -583,7 +580,7 @@ void esbmc_parseoptionst::imply_should_panic_report()
   if (cmdline.isset("report-property-class"))
     classes = cmdline.get_values("report-property-class");
   if (std::find(classes.begin(), classes.end(), "panic") == classes.end())
-    classes.push_back("panic");
+    classes.emplace_back("panic");
   cmdline.set(
     "report-property-class",
     std::vector<std::string>(classes.begin(), classes.end()),
@@ -725,22 +722,27 @@ int esbmc_parseoptionst::do_partial_order(
   return do_bmc(bmc);
 }
 
+bool esbmc_parseoptionst::strategy_requested() const
+{
+  return cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
+         cmdline.isset("falsification") || cmdline.isset("k-induction") ||
+         cmdline.isset("k-induction-parallel") ||
+         cmdline.isset("loop-invariant") || ts_strategy_requested();
+}
+
 int esbmc_parseoptionst::run_chosen_strategy(
   optionst &options,
   goto_functionst &goto_functions)
 {
-  const bool k_step =
-    cmdline.isset("termination") || cmdline.isset("incremental-bmc") ||
-    cmdline.isset("falsification") || cmdline.isset("k-induction") ||
-    cmdline.isset("loop-invariant") ||
+  const bool strategy =
+    strategy_requested() ||
     // --sv-comp switches a program that starts a thread to incremental BMC.
     options.get_bool_option("incremental-bmc");
 
   // Only a single BMC run keeps a reported check out of its verdict (#10875).
   if (
     cmdline.isset("report-property-class") &&
-    (k_step || ts_strategy_requested() ||
-     cmdline.isset("incremental-context-bound")))
+    (strategy || cmdline.isset("incremental-context-bound")))
   {
     log_error(
       "{} needs a single BMC run, not a verification strategy",
@@ -758,7 +760,7 @@ int esbmc_parseoptionst::run_chosen_strategy(
   if (ts_strategy_requested())
     return do_ts_strategy(options, goto_functions);
 
-  if (k_step)
+  if (strategy)
     return do_bmc_strategy(options, goto_functions);
 
   // No strategy chosen: rely on the simplifier and the flags set through CMD.
@@ -1155,7 +1157,7 @@ void esbmc_parseoptionst::help()
     80 - static_cast<ptrdiff_t>(
            title_start.length() + title_end.length() + esbmc_string.length()));
   auto const left_pad = std::string(inner / 2, '=');
-  auto const right_pad = std::string(inner - inner / 2, '=');
+  auto const right_pad = std::string(inner - (inner / 2), '=');
   log_status(
     "\n{}{}{}{}{}", title_start, left_pad, esbmc_string, right_pad, title_end);
 

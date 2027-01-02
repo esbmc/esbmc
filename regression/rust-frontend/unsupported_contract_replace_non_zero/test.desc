@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::one
+calls of it cannot be replaced, as its result may hold .* a value restricted to a range
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

@@ -69,14 +69,12 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 
 bool goto_symext::is_settled_violation(const std::string &msg) const
 {
-  if (
-    base_case || !options.get_bool_option("k-step-property-table") ||
-    options.get_bool_option("keep-verified-claims"))
+  if (base_case || !options.get_bool_option("k-step-property-table"))
     return false;
 
-  std::lock_guard lock(goto_functionst::reached_claims_mutex);
+  std::scoped_lock lock(goto_functionst::reached_claims_mutex);
   return !goto_functionst::reached_claims.empty() &&
-         goto_functionst::reached_claims.count(
+         goto_functionst::reached_claims.contains(
            property_key(*cur_state->source.pc, msg, claim_pointer));
 }
 
@@ -85,8 +83,8 @@ bool goto_symext::diagnosed_unproved(const std::string &msg) const
   if (!options.get_bool_option("diagnose-unknown-properties"))
     return false;
   const goto_programt::instructiont &pc = *cur_state->source.pc;
-  return verdict_table(classified_location(options, pc, msg))
-    .is_unproved(property_key(pc, msg));
+  return verdict_table(classified_location(options, pc, msg, claim_pointer))
+    .is_unproved(property_key(pc, msg, claim_pointer));
 }
 
 void goto_symext::claim(
@@ -450,6 +448,8 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
+  step_may_stay_unresolved = instruction.may_stay_unresolved;
+
   if (!cur_state->guard.is_false())
     cur_state->guard_assumed_false = false;
 
@@ -512,7 +512,8 @@ void goto_symext::symex_step(reachability_treet &art)
   case RETURN:
     if (!cur_state->guard.is_false())
     {
-      expr2tc thecode = instruction.code, assign;
+      expr2tc thecode = instruction.code;
+      expr2tc assign;
       if (make_return_assignment(assign, thecode))
       {
         auto saved_source = cur_state->source;
@@ -676,7 +677,10 @@ void goto_symext::symex_assume()
 
   replace_nondet(cond);
   // The assert before an ends_path assume already checked these dereferences.
-  dereference(cond, dereferencet::READ, ends_path);
+  // The program makes no read where k-induction assumes the entry condition.
+  const bool skip_checks =
+    ends_path || cur_state->source.pc->location.get_bool("#kind_entry");
+  dereference(cond, dereferencet::READ, skip_checks);
   replace_dynamic_allocation(cond);
   // An assume can carry an assert's condition, so lower its Python predicates
   // as symex_assert does: no SMT rule converts them.
@@ -790,6 +794,33 @@ static type2tc pointee_type_or_nil(const expr2tc &ptr)
   return is_nil_expr(ptr) ? type2tc() : to_pointer_type(ptr->type).subtype;
 }
 
+bool goto_symext::run_memory_intrinsic(
+  const code_function_call2t &func_call,
+  reachability_treet &art,
+  const std::string &symname)
+{
+  static const std::map<
+    std::string,
+    void (goto_symext::*)(reachability_treet &, const code_function_call2t &)>
+    intrinsics = {
+      {"c:@F@__ESBMC_memset", &goto_symext::intrinsic_memset},
+      {"c:@F@__ESBMC_memcpy", &goto_symext::intrinsic_memcpy},
+      {"c:@F@__ESBMC_memchr", &goto_symext::intrinsic_memchr},
+      {"c:@F@__ESBMC_memcmp", &goto_symext::intrinsic_memcmp},
+      {"c:@F@__ESBMC_memmove", &goto_symext::intrinsic_memmove}};
+  const auto it = intrinsics.find(symname);
+  if (it == intrinsics.end())
+    return false;
+
+  // Stay on the call, so that the checks get its location. bump_call moves on
+  // to the body of the function that it runs instead (#1473).
+  const auto call = --cur_state->source.pc;
+  (this->*it->second)(art, func_call);
+  if (cur_state->source.pc == call)
+    cur_state->source.pc++;
+  return true;
+}
+
 void goto_symext::run_intrinsic(
   const code_function_call2t &func_call,
   reachability_treet &art,
@@ -895,35 +926,8 @@ void goto_symext::run_intrinsic(
     return;
   }
 
-  if (symname == "c:@F@__ESBMC_memset")
-  {
-    intrinsic_memset(art, func_call);
+  if (run_memory_intrinsic(func_call, art, symname))
     return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memcpy")
-  {
-    intrinsic_memcpy(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memchr")
-  {
-    intrinsic_memchr(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memcmp")
-  {
-    intrinsic_memcmp(art, func_call);
-    return;
-  }
-
-  if (symname == "c:@F@__ESBMC_memmove")
-  {
-    intrinsic_memmove(art, func_call);
-    return;
-  }
 
   if (symname == "c:@F@__ESBMC_get_object_size")
   {
@@ -1283,9 +1287,13 @@ void goto_symext::run_intrinsic(
   if (symname == "c:@F@__ESBMC_unreachable")
   {
     if (options.get_bool_option("enable-unreachability-intrinsic"))
+    {
+      cur_state->source.pc--;
       claim(
         not2tc(cur_state->guard.as_expr()),
         "reachability: unreachable code reached");
+      cur_state->source.pc++;
+    }
     return;
   }
 
@@ -1296,6 +1304,7 @@ void goto_symext::run_intrinsic(
     has_prefix(symname, "c:@F@__ESBMC_atexit_handler") ||
     has_prefix(symname, "c:@F@__ESBMC_pylock_block_and_check"))
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
@@ -1327,6 +1336,7 @@ void goto_symext::run_intrinsic(
     has_prefix(symname, "c:@F@__ESBMC_dict") ||
     has_prefix(symname, "c:@F@__ESBMC_set"))
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
@@ -1390,7 +1400,7 @@ void goto_symext::run_intrinsic(
   // fresh infinite array of what the result points to.
   if (has_prefix(symname, "c:@F@__ESBMC_create_inf_"))
   {
-    assert(func_call.operands.size() == 0 && "Wrong signature");
+    assert(func_call.operands.empty() && "Wrong signature");
     // The guard is added to the path guard, so passing that guard here made
     // the binding `guard ? new : old` and the list's size non-constant.
     symex_mem_inf(
@@ -1452,6 +1462,7 @@ void goto_symext::run_intrinsic(
     func_it != goto_functions.function_map.end() &&
     func_it->second.body_available)
   {
+    cur_state->source.pc--;
     bump_call(func_call, symname);
     return;
   }
@@ -1897,7 +1908,7 @@ void goto_symext::add_memory_leak_checks()
          * symbols. Skipping a real root can only report a block that is still
          * reachable. */
         const std::string &lname = lv.base_name.as_string();
-        if (lname.find('$') != std::string::npos)
+        if (lname.contains('$'))
           continue;
 
         type2tc lsym_type = migrate_symbol_type(*lsym);
@@ -1993,7 +2004,7 @@ void goto_symext::add_memory_leak_checks()
       sym_expr2 = sym_expr2->with_type(migrate_symbol_type(*sym));
       const expr2tc object = sym_expr2;
 
-      assert(cur_state->call_stack.size() >= 1);
+      assert(!cur_state->call_stack.empty());
       cur_state->rename(sym_expr2);
 
       /* The suffix says which pointers of the object the entry stands for; it
@@ -2094,7 +2105,8 @@ void goto_symext::add_memory_leak_checks()
      * at most once, so `node_adr.size()` rounds suffice. On an acyclic heap the
      * rounds run dry earlier; on a cyclic one, the later rounds only derive
      * disjuncts already implied. */
-    std::map<std::string, expr2tc> reach, delta;
+    std::map<std::string, expr2tc> reach;
+    std::map<std::string, expr2tc> delta;
     for (const std::string &r : roots)
       reach.emplace(r, expr2tc());
     for (const std::string &r : local_roots)

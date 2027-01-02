@@ -360,6 +360,21 @@ interval_domaint::get_top_interval_from_expr(const expr2tc &e) const
   return result;
 }
 
+interval_domaint::integer_intervalt interval_domaint::cast_integer_interval(
+  const integer_intervalt &from,
+  const typecast2t &cast) const
+{
+  if (is_bv_type(cast.from))
+    return wrap_to_type(wrap_to_type(from, cast.from->type), cast.type);
+
+  integer_intervalt truth_values;
+  truth_values.set_lower(0);
+  truth_values.set_upper(1);
+  return is_bool_type(cast.from) && from.is_subseteq(truth_values)
+           ? wrap_to_type(from, cast.type)
+           : integer_intervalt();
+}
+
 template <class T>
 T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   const
@@ -381,6 +396,8 @@ T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   }
   if (!T::is_representable(cast.from->type))
     return result;
+  if constexpr (std::is_same_v<T, integer_intervalt>)
+    return cast_integer_interval(get_interval<T>(cast.from), cast);
   return T::cast(get_interval<T>(cast.from), cast.type);
 }
 
@@ -562,7 +579,7 @@ T interval_domaint::get_interval(const expr2tc &e) const
       lhs.type = s1->type;
       rhs.type = s2->type;
       if (is_shl2t(e))
-        result = T::left_shift(lhs, rhs);
+        result = wrap_to_type(T::left_shift(lhs, rhs), e->type);
 
       else if (is_ashr2t(e))
         result = T::arithmetic_right_shift(lhs, rhs);
@@ -699,20 +716,20 @@ template <>
 bool interval_domaint::is_mapped<interval_domaint::integer_intervalt>(
   const symbol2t &sym) const
 {
-  return intervals->find(sym.thename) != intervals->end();
+  return intervals->contains(sym.thename);
 }
 
 template <>
 bool interval_domaint::is_mapped<interval_domaint::real_intervalt>(
   const symbol2t &sym) const
 {
-  return intervals->find(sym.thename) != intervals->end();
+  return intervals->contains(sym.thename);
 }
 
 template <>
 bool interval_domaint::is_mapped<wrapped_interval>(const symbol2t &sym) const
 {
-  return intervals->find(sym.thename) != intervals->end();
+  return intervals->contains(sym.thename);
 }
 
 template <>
@@ -982,7 +999,7 @@ void interval_domaint::assign_call_parameters(const code_function_call2t &call)
       continue;
     }
 
-    bool is_recursive_arg = symbols.count(arg_symbol);
+    bool is_recursive_arg = symbols.contains(arg_symbol);
     assign(code_assign2tc(arg_symbol, arg_value), is_recursive_arg);
   }
 }
@@ -1015,14 +1032,8 @@ void interval_domaint::transform(
     break;
 
   case ASSIGN:
-  {
-    const expr2tc &target = to_code_assign2t(instruction.code).target;
-    if (is_symbol2t(target) || is_typecast2t(target))
-      assign(instruction.code);
-    else
-      havoc_target(target, &ai);
+    assign(instruction.code, false, &ai);
     break;
-  }
 
   case GOTO:
   {
@@ -1153,16 +1164,13 @@ void interval_domaint::apply_return(
   // c:callee:ret is not tracked across a self-recursive return.
   if (caller == callee)
   {
-    if (is_symbol2t(code.ret))
-      havoc_rec(code.ret);
-    else
-      clear_state();
+    havoc_target(code.ret, &ai);
     return;
   }
 
   expr2tc return_var =
     symbol2tc(code.ret->type, fmt::format("c:{}:ret", callee));
-  assign(code_assign2tc(code.ret, return_var));
+  assign(code_assign2tc(code.ret, return_var), false, &ai);
 }
 
 /// What @p callee, outside the caller's call cycle, cannot write still holds
@@ -1182,8 +1190,8 @@ void interval_domaint::restore_unwritten(
     return;
   const auto &taken = *ai.address_taken();
   const auto unwritten = [&](const irep_idt &id) {
-    return !writes.symbols.count(id) &&
-           !(writes.through_pointer && taken.count(id));
+    return !writes.symbols.contains(id) &&
+           !(writes.through_pointer && taken.contains(id));
   };
   // ponytail: takes the value before the call, so an assume in the callee on a
   // symbol it only reads is lost; meet the two if that costs precision.
@@ -1204,7 +1212,7 @@ void interval_domaint::restore_unwritten(
     return;
   }
   for (auto it = intervals->begin(); it != intervals->end();)
-    it = unwritten(it->first) && !before.intervals->count(it->first)
+    it = unwritten(it->first) && !before.intervals->contains(it->first)
            ? intervals->erase(it)
            : std::next(it);
   for (const auto &[id, value] : *before.intervals)
@@ -1409,7 +1417,10 @@ void interval_domaint::join_snapshot(
   join(*intervals, *snapshot, false);
 }
 
-void interval_domaint::assign(const expr2tc &expr, const bool recursive)
+void interval_domaint::assign(
+  const expr2tc &expr,
+  const bool recursive,
+  const ai_baset *ai)
 {
   assert(is_code_assign2t(expr));
   auto const &c = to_code_assign2t(expr);
@@ -1419,7 +1430,9 @@ void interval_domaint::assign(const expr2tc &expr, const bool recursive)
   {
     const expr2tc &object = to_typecast2t(c.target).from;
     assign(
-      code_assign2tc(object, typecast2tc(object->type, c.source)), recursive);
+      code_assign2tc(object, typecast2tc(object->type, c.source)),
+      recursive,
+      ai);
     return;
   }
 
@@ -1428,7 +1441,7 @@ void interval_domaint::assign(const expr2tc &expr, const bool recursive)
 
   if (!is_symbol2t(c.target))
   {
-    havoc_target(c.target);
+    havoc_target(c.target, ai);
     return;
   }
 
@@ -1481,7 +1494,7 @@ void interval_domaint::havoc_through_pointer(const ai_baset *ai)
   }
   copy_if_needed();
   for (auto it = intervals->begin(); it != intervals->end();)
-    it = taken->count(it->first) ? intervals->erase(it) : std::next(it);
+    it = taken->contains(it->first) ? intervals->erase(it) : std::next(it);
 }
 
 void interval_domaint::havoc_written_arguments(
@@ -1553,7 +1566,7 @@ void interval_domaint::havoc_rec(const expr2tc &expr)
     // +infinity).
     irep_idt identifier = is_symbol2t(expr) ? to_symbol2t(expr).thename
                                             : to_code_decl2t(expr).value;
-    if (intervals->count(identifier))
+    if (intervals->contains(identifier))
       copy_if_needed();
     intervals->erase(identifier);
   }
@@ -1599,10 +1612,16 @@ void interval_domaint::assume_rec(
   }
 
   if (id == expr2t::greaterthanequal_id)
-    return assume_rec(rhs, expr2t::lessthanequal_id, lhs);
+  {
+    assume_rec(rhs, expr2t::lessthanequal_id, lhs);
+    return;
+  }
 
   if (id == expr2t::greaterthan_id)
-    return assume_rec(rhs, expr2t::lessthan_id, lhs);
+  {
+    assume_rec(rhs, expr2t::lessthan_id, lhs);
+    return;
+  }
 
   if (id == expr2t::lessthan_id)
   {
@@ -1615,7 +1634,10 @@ void interval_domaint::assume_rec(
         auto new_lhs =
           add2tc(lhs->type, lhs, constant_int2tc(lhs->type, BigInt(1)));
         if (simplify(new_lhs))
-          return assume_rec(new_lhs, expr2t::lessthanequal_id, rhs);
+        {
+          assume_rec(new_lhs, expr2t::lessthanequal_id, rhs);
+          return;
+        }
       }
       else if (!is_symbol2t(rhs))
       {
@@ -1623,10 +1645,14 @@ void interval_domaint::assume_rec(
         auto new_rhs =
           sub2tc(rhs->type, rhs, constant_int2tc(rhs->type, BigInt(1)));
         if (simplify(new_rhs))
-          return assume_rec(lhs, expr2t::lessthanequal_id, new_rhs);
+        {
+          assume_rec(lhs, expr2t::lessthanequal_id, new_rhs);
+          return;
+        }
       }
     }
-    return assume_rec(lhs, expr2t::lessthanequal_id, rhs);
+    assume_rec(lhs, expr2t::lessthanequal_id, rhs);
+    return;
   }
 
   // we now have lhs <= rhs

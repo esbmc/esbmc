@@ -470,7 +470,9 @@ std::optional<unsigned int>
 struct_union_get_component_number(const type2tc &t, const irep_idt &comp)
 {
   const std::vector<irep_idt> &names = member_names_of(t);
-  unsigned int i = 0, count = 0, pos = 0;
+  unsigned int i = 0;
+  unsigned int count = 0;
+  unsigned int pos = 0;
   for (const irep_idt &it : names)
   {
     if (it == comp)

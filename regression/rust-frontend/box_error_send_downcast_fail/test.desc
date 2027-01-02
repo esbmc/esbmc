@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^  file .*main\.rs line 37 
+^  assertion failed: e\.downcast::<Other>\(\)\.unwrap\(\)\.0 < 19$
+^VERIFICATION FAILED$

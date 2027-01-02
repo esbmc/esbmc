@@ -143,7 +143,8 @@ bool extract_value_set_membership(
   out_symbol = expr2tc();
   for (const expr2tc &a : atoms)
   {
-    expr2tc lhs, rhs;
+    expr2tc lhs;
+    expr2tc rhs;
     if (atom_is_neq)
     {
       if (!is_notequal2t(a))
@@ -301,7 +302,7 @@ bool recognize_eca_main_loop(
     }
     return false;
   }
-  if (callee == irep_idt() || is_nil_expr(input_sym) || values.empty())
+  if (callee.empty() || is_nil_expr(input_sym) || values.empty())
     return false;
   input_arg = input_sym;
   valid_inputs = std::move(values);
@@ -831,18 +832,18 @@ bool updater_globals(
   }
   std::unordered_set<irep_idt, irep_id_hash> elsewhere;
   for (const auto &[name, fn] : goto_functions.function_map)
-    if (!closure.count(name) && name != fname && name != "__ESBMC_main")
+    if (!closure.contains(name) && name != fname && name != "__ESBMC_main")
       collect_writes(fn, elsewhere);
   for (const auto &[name, e] : touched)
   {
-    if (!s0.count(name))
+    if (!s0.contains(name))
       continue;
-    if (elsewhere.count(name))
+    if (elsewhere.contains(name))
       return false;
     used.insert(name);
   }
   for (auto it = written.begin(); it != written.end();)
-    it = s0.count(*it) ? std::next(it) : written.erase(it);
+    it = s0.contains(*it) ? std::next(it) : written.erase(it);
   return true;
 }
 
@@ -1174,7 +1175,8 @@ private:
     case opt::div:
     case opt::mod:
     {
-      const int64_t a = eval(n.a), b = eval(n.b);
+      const int64_t a = eval(n.a);
+      const int64_t b = eval(n.b);
       if (b == 0 || (a == INT64_MIN && b == -1))
         throw unsupportedt();
       // C11 6.5.5p6: the quotient truncates toward zero.
@@ -1413,6 +1415,7 @@ std::optional<bool> concrete_cycle_from_init(
         if (!runner.iterate(input_arg, v.to_int64()))
           continue;
         std::vector<int64_t> after;
+        after.reserve(slots.size());
         for (size_t slot : slots)
           after.push_back(runner.get(slot));
         auto [it, fresh] = index.emplace(std::move(after), states.size());
@@ -1503,6 +1506,7 @@ std::vector<statet> reachable_states(
         if (!runner.iterate(input_arg, v.to_int64()))
           continue;
         std::vector<int64_t> next;
+        next.reserve(globals.size());
         for (const auto &[name, s] : globals)
           next.push_back(runner.get(s));
         if (!seen.insert(next).second)
@@ -1654,7 +1658,8 @@ std::vector<std::pair<locationt, std::string>> assume_reachable_loop_states(
           return s0.count(to_symbol2t(w).thename);
         }))
       continue;
-    std::unordered_set<irep_idt, irep_id_hash> written, used;
+    std::unordered_set<irep_idt, irep_id_hash> written;
+    std::unordered_set<irep_idt, irep_id_hash> used;
     if (!updater_globals(
           goto_functions, f_it->first, callee_name, s0, written, used))
       continue;
@@ -1681,7 +1686,7 @@ std::vector<std::pair<locationt, std::string>> assume_reachable_loop_states(
     {
       std::vector<expr2tc> eqs;
       for (const auto &[name, value] : s)
-        if (written.count(name))
+        if (written.contains(name))
           eqs.push_back(equality2tc(symbol2tc(value->type, name), value));
       disjuncts.push_back(conjunction(eqs));
     }

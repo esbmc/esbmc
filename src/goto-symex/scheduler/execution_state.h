@@ -82,7 +82,6 @@ public:
     std::optional<parked_patht> parked;
   };
 
-public:
   /**
    *  Sets up a single thread, with a function call to the "main" function just
    *  encoded. _target and l2init may be instances of subclasses; they are
@@ -150,8 +149,9 @@ public:
       expr2tc &lhs_symbol,
       const expr2tc &const_value,
       const expr2tc &assigned_value) override;
+    void retire(const name_record &rec) override;
     std::size_t generate_l2_state_hash() const;
-    typedef std::map<irep_idt, std::size_t> current_state_hashest;
+    typedef std::map<name_record, std::size_t> current_state_hashest;
     current_state_hashest current_hashes;
   };
 
@@ -230,10 +230,8 @@ public:
    *  @param hidden Whether the assignment is hidden from the trace.
    *  @param guard A guard for the assignment.
    */
-  void symex_assign(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard) override;
+  void symex_assign(const expr2tc &code, bool hidden, const guard2tc &guard)
+    override;
 
   void symex_decl(const expr2tc &code) override;
 
@@ -446,10 +444,8 @@ public:
    *  pointer that may reach a shared global, as an update of each object
    *  written, whose old value is a fresh L2 name the memory model ties to
    *  the latest write. Returns false if \p code writes no such object. */
-  bool partial_order_update(
-    const expr2tc &code,
-    const bool hidden,
-    const guard2tc &guard);
+  bool
+  partial_order_update(const expr2tc &code, bool hidden, const guard2tc &guard);
 
   /** --partial-order: the shared globals, at L0, that an assignment to
    *  \p target updates: the array or struct it writes part of, or what the
@@ -587,12 +583,12 @@ public:
 
   /** --partial-order: one footprint per read event of \p object, which
    *  \p parts of it are read in one statement. */
-  std::vector<expr2tc>
+  std::vector<std::pair<expr2tc, bool>>
   read_footprints(const expr2tc &object, const std::set<expr2tc> &parts);
 
   /** --partial-order: the element of the array \p pointee, or the field of
-   *  the struct \p pointee, that \p root, a dereference of its type, names
-   *  by its pointer's offset, or nil. */
+   *  the struct \p pointee or of its struct elements, that \p root, a
+   *  dereference of its type, names by its pointer's offset, or nil. */
   expr2tc pointee_element(const expr2tc &root, const expr2tc &pointee);
   expr2tc pointee_field(const expr2tc &root, const expr2tc &pointee);
 
@@ -928,10 +924,18 @@ public:
 
   /**
    *  Hash the entire execution state: the value last assigned to each variable,
-   *  the active thread, and each thread's program counter and calling
-   *  locations. Requires --state-hashing.
+   *  the active thread, the assumptions made, and each thread's program
+   *  counter, calling locations and live paths. Requires --state-hashing.
    */
   std::size_t generate_hash() const;
+
+  /** Mix into h the conditions assumed so far: equal values do not make two
+   *  states equal if one is infeasible (#14416). */
+  void hash_assumptions(std::size_t &h) const;
+
+  /** Mix into h where thread tid can continue, and under which guards: its
+   *  program counter does not name its parked paths (#14416). */
+  void hash_paths(std::size_t &h, unsigned int tid) const;
 
   /** Hash an assigned value. */
   std::size_t update_hash_for_assignment(const expr2tc &rhs);
@@ -960,7 +964,6 @@ public:
    *  @see goto_symext::analyze_args */
   void analyze_args(const expr2tc &expr) override;
 
-public:
   /** State of each thread, indexed by thread ID. The reachability_treet that
    *  owns this state is reachable via the inherited goto_symext::art1. */
   std::vector<goto_symex_statet> threads_state;
@@ -1121,9 +1124,8 @@ public:
         std::move(_target),
         context,
         options.get_bool_option("state-hashing")
-          ? std::shared_ptr<state_hashing_level2t>(
-              new state_hashing_level2t(*this))
-          : std::shared_ptr<ex_state_level2t>(new ex_state_level2t(*this)),
+          ? std::make_shared<state_hashing_level2t>(*this)
+          : std::make_shared<ex_state_level2t>(*this),
         options) {};
 
   dfs_execution_statet(const dfs_execution_statet &ref) = default;

@@ -20,8 +20,7 @@ namespace
 {
 bool ends_with(const std::string &s, const std::string &tail)
 {
-  return s.size() >= tail.size() &&
-         s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+  return s.size() >= tail.size() && s.ends_with(tail);
 }
 
 /// Locates the local \p name of function \p func, or a file-scope global when
@@ -45,9 +44,8 @@ expr2tc find_symbol(
     {
       const std::string id = to_symbol2t(e).get_symbol_name();
       if (
-        global
-          ? ends_with(id, "@" + name) && id.find("@F@") == std::string::npos
-          : ends_with(id, "@" + func + "@" + name))
+        global ? ends_with(id, "@" + name) && !id.contains("@F@")
+               : ends_with(id, "@" + func + "@" + name))
         found = e;
       return;
     }

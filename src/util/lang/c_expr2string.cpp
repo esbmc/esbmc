@@ -21,7 +21,7 @@ std::string c_expr2stringt::id_shorthand(const exprt &expr) const
 
   std::string sh = id2string(identifier);
 
-  std::string::size_type pos = sh.rfind("@");
+  std::string::size_type pos = sh.rfind('@');
   if (pos != std::string::npos)
     sh.erase(0, pos + 1);
 
@@ -52,12 +52,13 @@ void c_expr2stringt::get_shorthands(const exprt &expr)
     // `operator==` uses, so two distinct elements were always unequal and the
     // old test marked every clash. Two spellings of one symbol are not a
     // collision (`symbol_expr` sets `name`, `symbol_exprt` does not).
-    if (!result.second)
-      if (result.first->second.identifier() != symbol.identifier())
-      {
-        ns_collision.insert(symbol.identifier());
-        ns_collision.insert(result.first->second.identifier());
-      }
+    if (
+      (!result.second) &&
+      (result.first->second.identifier() != symbol.identifier()))
+    {
+      ns_collision.insert(symbol.identifier());
+      ns_collision.insert(result.first->second.identifier());
+    }
   }
 }
 
@@ -76,7 +77,7 @@ std::string c_expr2stringt::convert_rec(
 
   std::string q = new_qualifiers.as_string();
 
-  std::string d = declarator == "" ? declarator : " " + declarator;
+  std::string d = declarator.empty() ? declarator : " " + declarator;
 
   if (src.is_bool())
   {
@@ -129,7 +130,7 @@ std::string c_expr2stringt::convert_rec(
     std::string dest = q;
 
     const irep_idt &tag = struct_type.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + id2string(tag);
 
     dest += " {";
@@ -150,7 +151,7 @@ std::string c_expr2stringt::convert_rec(
   {
     std::string dest = q;
     const std::string &tag = src.tag().as_string();
-    if (tag == "")
+    if (tag.empty())
       dest += "struct";
     else
       dest += " " + tag;
@@ -164,7 +165,7 @@ std::string c_expr2stringt::convert_rec(
     std::string dest = q;
 
     const irep_idt &tag = union_type.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += " " + id2string(tag);
     dest += " {";
     for (auto const &it : union_type.components())
@@ -180,7 +181,7 @@ std::string c_expr2stringt::convert_rec(
   else if (src.id() == "c_enum" || src.id() == "incomplete_c_enum")
   {
     std::string result = q + "enum";
-    if (src.name() != "")
+    if (!src.name().empty())
       result += " " + src.tag().as_string();
     result += d;
     return result;
@@ -197,7 +198,7 @@ std::string c_expr2stringt::convert_rec(
       dest += " (*)";
 
       // arguments
-      dest += "(";
+      dest += '(';
       const irept &arguments = src.subtype().arguments();
 
       forall_irep (it, arguments.get_sub())
@@ -210,14 +211,14 @@ std::string c_expr2stringt::convert_rec(
         dest += convert(argument_type);
       }
 
-      dest += ")";
+      dest += ')';
 
       return dest;
     }
 
     std::string tmp = convert(src.subtype());
 
-    if (q == "")
+    if (q.empty())
       return tmp + " *" + d;
 
     return q + " (" + tmp + " *)" + d;
@@ -249,7 +250,7 @@ std::string c_expr2stringt::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -259,7 +260,7 @@ std::string c_expr2stringt::convert_rec(
     {
       std::string dest = q;
       const std::string &tag = followed.tag().as_string();
-      if (tag != "")
+      if (!tag.empty())
         dest += " " + tag;
       dest += d;
       return dest;
@@ -273,7 +274,7 @@ std::string c_expr2stringt::convert_rec(
 
     std::string dest = convert(return_type) + " ";
 
-    dest += "(";
+    dest += '(';
     const irept &arguments = src.arguments();
 
     forall_irep (it, arguments.get_sub())
@@ -286,7 +287,7 @@ std::string c_expr2stringt::convert_rec(
       dest += convert(argument_type);
     }
 
-    dest += ")";
+    dest += ')';
     return dest;
   }
 
@@ -317,7 +318,7 @@ c_expr2stringt::convert_typecast(const exprt &src, unsigned &precedence)
   {
     std::string dest;
     const std::string &tag = type.tag().as_string();
-    assert(tag != "");
+    assert(!tag.empty());
     dest += " " + tag;
     return dest;
   }
@@ -325,7 +326,7 @@ c_expr2stringt::convert_typecast(const exprt &src, unsigned &precedence)
   {
     std::string dest;
     const std::string &tag = type.tag().as_string();
-    assert(tag != "");
+    assert(!tag.empty());
     dest += " " + tag;
   }
   else
@@ -399,7 +400,9 @@ std::string c_expr2stringt::convert_trinary(
   const exprt &op1 = *(++operands.begin());
   const exprt &op2 = operands.back();
 
-  unsigned p0, p1, p2;
+  unsigned p0;
+  unsigned p1;
+  unsigned p2;
 
   std::string s_op0 = convert(op0, p0);
   std::string s_op1 = convert(op1, p1);
@@ -448,7 +451,8 @@ std::string c_expr2stringt::convert_quantifier(
   if (src.operands().size() != 3)
     return convert_norep(src, precedence);
 
-  unsigned p0, p2;
+  unsigned p0;
+  unsigned p2;
 
   std::string op0 = convert(src.op0(), p0);
   std::string op2 = convert(src.op2(), p2);
@@ -473,7 +477,7 @@ std::string c_expr2stringt::convert_quantifier(
         dest += ", ";
       dest += inst;
     }
-    dest += ")";
+    dest += ')';
   }
 
   dest += ':';
@@ -508,8 +512,10 @@ std::string c_expr2stringt::convert_with(const exprt &src, unsigned precedence)
 
   for (unsigned i = 1; i < src.operands().size(); i += 2)
   {
-    std::string op1, op2;
-    unsigned p1, p2;
+    std::string op1;
+    std::string op2;
+    unsigned p1;
+    unsigned p2;
 
     if (i != 1)
       dest += ", ";
@@ -538,7 +544,7 @@ std::string c_expr2stringt::convert_with(const exprt &src, unsigned precedence)
     dest += op2;
   }
 
-  dest += "]";
+  dest += ']';
 
   return dest;
 }
@@ -672,13 +678,21 @@ c_expr2stringt::convert_alloca(const exprt &src, unsigned &precedence)
   return dest;
 }
 
+std::string c_expr2stringt::convert_requested_alignment(const exprt &src)
+{
+  const irept &align = src.find("alloc_alignment");
+  return align.is_nil() ? ""
+                        : ", " + convert(static_cast<const exprt &>(align));
+}
+
 std::string
 c_expr2stringt::convert_realloc(const exprt &src, unsigned &precedence)
 {
   if (src.operands().size() != 1)
     return convert_norep(src, precedence);
 
-  unsigned p0, p1;
+  unsigned p0;
+  unsigned p1;
   std::string op0 = convert(src.op0(), p0);
   std::string size = convert((const exprt &)src.cmt_size(), p1);
 
@@ -687,6 +701,7 @@ c_expr2stringt::convert_realloc(const exprt &src, unsigned &precedence)
   dest += op0;
   dest += ", ";
   dest += size;
+  dest += convert_requested_alignment(src);
   dest += ')';
 
   return dest;
@@ -706,6 +721,7 @@ c_expr2stringt::convert_malloc(const exprt &src, unsigned &precedence)
   dest += convert((const typet &)src.cmt_type());
   dest += ", ";
   dest += op0;
+  dest += convert_requested_alignment(src);
   dest += ')';
 
   return dest;
@@ -714,7 +730,7 @@ c_expr2stringt::convert_malloc(const exprt &src, unsigned &precedence)
 std::string
 c_expr2stringt::convert_nondet(const exprt &src, unsigned &precedence)
 {
-  if (src.operands().size() != 0)
+  if (!src.operands().empty())
     return convert_norep(src, precedence);
 
   return "NONDET(" + convert(src.type()) + ")";
@@ -1056,7 +1072,7 @@ std::string c_expr2stringt::convert_symbol(const exprt &src, unsigned &)
   const irep_idt &id = src.identifier();
   std::string dest;
 
-  if (ns_collision.find(id) == ns_collision.end())
+  if (!ns_collision.contains(id))
     dest = id_shorthand(src);
   else
     dest = id2string(id);
@@ -1064,7 +1080,7 @@ std::string c_expr2stringt::convert_symbol(const exprt &src, unsigned &)
   if (src.id() == "next_symbol")
     dest = "NEXT(" + dest + ")";
 
-  if (dest.find("__ESBMC_") == 0)
+  if (dest.starts_with("__ESBMC_"))
     dest.erase(0, 8); // Remove __ESBMC_
 
   return dest;
@@ -1117,7 +1133,7 @@ std::string c_expr2stringt::convert_object_descriptor(
   result += ", ";
   result += convert(src.type());
 
-  result += ">";
+  result += '>';
 
   return result;
 }
@@ -1130,7 +1146,7 @@ c_expr2stringt::convert_constant(const exprt &src, unsigned &precedence)
   const std::string &value = src.value().as_string();
   std::string dest;
 
-  if (cformat != "")
+  if (!cformat.empty())
     dest = cformat;
   else if (src.id() == "string-constant")
   {
@@ -1195,14 +1211,14 @@ c_expr2stringt::convert_constant(const exprt &src, unsigned &precedence)
     }
     dest = flt.format(format);
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (type.id() == "fixedbv")
   {
     dest = fixedbvt(to_constant_expr(src)).to_ansi_c_string();
 
-    if (dest != "" && isdigit(dest[dest.size() - 1]))
+    if (!dest.empty() && isdigit(dest[dest.size() - 1]))
       dest += c_float_literal_suffix(src.type());
   }
   else if (is_array_like(type))
@@ -1272,12 +1288,12 @@ std::string c_expr2stringt::convert_struct_union_body(
       first = false;
     else
     {
-      dest += ",";
+      dest += ',';
 
       if (newline)
         dest += "\n    ";
       else
-        dest += " ";
+        dest += ' ';
     }
 
     std::string tmp = convert(operand);
@@ -1290,9 +1306,9 @@ std::string c_expr2stringt::convert_struct_union_body(
     else
       newline = false;
 
-    dest += ".";
+    dest += '.';
     dest += component.pretty_name().as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
   }
 
@@ -1335,9 +1351,9 @@ c_expr2stringt::convert_union(const exprt &src, unsigned &precedence)
 
     std::string tmp = convert(src.op0());
 
-    dest += ".";
+    dest += '.';
     dest += init.as_string();
-    dest += "=";
+    dest += '=';
     dest += tmp;
 
     dest += " }";
@@ -1432,7 +1448,7 @@ std::string c_expr2stringt::convert_function_call(const exprt &src, unsigned &)
     dest += function_str;
   }
 
-  dest += "(";
+  dest += '(';
 
   unsigned i = 0;
 
@@ -1449,7 +1465,7 @@ std::string c_expr2stringt::convert_function_call(const exprt &src, unsigned &)
     i++;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -1461,7 +1477,7 @@ c_expr2stringt::convert_overflow(const exprt &src, unsigned &precedence)
 
   std::string dest = "overflow(\"";
   dest += src.id().c_str() + 9;
-  dest += "\"";
+  dest += '\"';
 
   forall_operands (it, src)
   {
@@ -1473,7 +1489,7 @@ c_expr2stringt::convert_overflow(const exprt &src, unsigned &precedence)
     dest += arg_str;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -1513,7 +1529,7 @@ c_expr2stringt::convert_code_while(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.op1()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1540,7 +1556,7 @@ c_expr2stringt::convert_code_dowhile(const codet &src, unsigned indent)
 
   dest += "while(" + convert(src.op0()) + ");\n";
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1572,7 +1588,7 @@ c_expr2stringt::convert_code_ifthenelse(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.operands().back()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1580,7 +1596,7 @@ c_expr2stringt::convert_code_ifthenelse(const codet &src, unsigned indent)
 std::string
 c_expr2stringt::convert_code_return(const codet &src, unsigned indent)
 {
-  if (src.operands().size() != 0 && src.operands().size() != 1)
+  if (!src.operands().empty() && src.operands().size() != 1)
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -1630,7 +1646,7 @@ std::string c_expr2stringt::convert_code_break(const codet &, unsigned indent)
 std::string
 c_expr2stringt::convert_code_switch(const codet &src, unsigned indent)
 {
-  if (src.operands().size() < 1)
+  if (src.operands().empty())
   {
     unsigned precedence;
     return convert_norep(src, precedence);
@@ -1660,7 +1676,7 @@ c_expr2stringt::convert_code_switch(const codet &src, unsigned indent)
     }
   }
 
-  dest += "\n";
+  dest += '\n';
   dest += indent_str(indent);
   dest += '}';
 
@@ -1685,7 +1701,7 @@ c_expr2stringt::convert_code_decl_block(const codet &src, unsigned indent)
   forall_operands (it, src)
   {
     dest += convert_code(to_code(*it), indent);
-    dest += "\n";
+    dest += '\n';
   }
 
   return dest;
@@ -1735,14 +1751,14 @@ std::string c_expr2stringt::convert_code_decl(const codet &src, unsigned indent)
   if (followed.id() == "struct")
   {
     const std::string &tag = followed.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += tag + " ";
     dest += declarator;
   }
   else if (followed.id() == "union")
   {
     const std::string &tag = followed.tag().as_string();
-    if (tag != "")
+    if (!tag.empty())
       dest += tag + " ";
     dest += declarator;
   }
@@ -1774,12 +1790,12 @@ std::string c_expr2stringt::convert_code_for(const codet &src, unsigned indent)
     if (!src.operands()[i].is_nil())
     {
       if (i != 0)
-        dest += " ";
+        dest += ' ';
       dest += convert(src.operands()[i]);
     }
 
     if (i != 2)
-      dest += ";";
+      dest += ';';
   }
 
   if (src.op3().is_nil())
@@ -1790,7 +1806,7 @@ std::string c_expr2stringt::convert_code_for(const codet &src, unsigned indent)
     dest += convert_code(to_code(src.op3()), indent + 2);
   }
 
-  dest += "\n";
+  dest += '\n';
 
   return dest;
 }
@@ -1807,11 +1823,11 @@ c_expr2stringt::convert_code_block(const codet &src, unsigned indent)
       dest += convert_code_block(to_code(*it), indent + 2);
     else
       dest += convert_code(to_code(*it), indent);
-    dest += "\n";
+    dest += '\n';
   }
 
   dest += indent_str(indent);
-  dest += "}";
+  dest += '}';
 
   return dest;
 }
@@ -1832,7 +1848,7 @@ c_expr2stringt::convert_code_expression(const codet &src, unsigned indent)
 
   dest += expr_str + ";";
 
-  dest += "\n";
+  dest += '\n';
   return dest;
 }
 
@@ -1933,7 +1949,7 @@ c_expr2stringt::convert_code_assign(const codet &src, unsigned indent)
 {
   unsigned int precedent = 15;
   std::string tmp = convert(src.op0(), precedent);
-  tmp += "=";
+  tmp += '=';
   tmp += convert(src.op1(), precedent);
 
   std::string dest = indent_str(indent) + tmp + ";";
@@ -2001,7 +2017,7 @@ std::string c_expr2stringt::convert_code_function_call(
 
     // TODO: [add] brackets, if necessary, depending on p
     dest += lhs_str;
-    dest += "=";
+    dest += '=';
   }
 
   {
@@ -2010,7 +2026,7 @@ std::string c_expr2stringt::convert_code_function_call(
     dest += function_str;
   }
 
-  dest += "(";
+  dest += '(';
 
   unsigned i = 0;
 
@@ -2029,7 +2045,7 @@ std::string c_expr2stringt::convert_code_function_call(
     i++;
   }
 
-  dest += ")";
+  dest += ')';
 
   return dest;
 }
@@ -2086,7 +2102,7 @@ c_expr2stringt::convert_code_label(const code_labelt &src, unsigned indent)
 
   irep_idt label = src.get_label();
 
-  labels_string += "\n";
+  labels_string += '\n';
   labels_string += indent_str(indent);
   labels_string += name2string(label);
   labels_string += ":\n";
@@ -2104,13 +2120,13 @@ std::string c_expr2stringt::convert_code_switch_case(
 
   if (src.is_default())
   {
-    labels_string += "\n";
+    labels_string += '\n';
     labels_string += indent_str(indent);
     labels_string += "default:\n";
   }
   else
   {
-    labels_string += "\n";
+    labels_string += '\n';
     labels_string += indent_str(indent);
     labels_string += "case ";
     labels_string += convert(src.case_op());
@@ -2146,7 +2162,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
   const codet &code = static_cast<const codet &>(src.code());
 
   std::string dest = "\n";
-  dest += "{";
+  dest += '{';
 
   if (!assumption.is_nil())
   {
@@ -2156,7 +2172,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
     dest += ");\n";
   }
   else
-    dest += "\n";
+    dest += '\n';
 
   {
     std::string code_str = convert_code(code);
@@ -2171,7 +2187,7 @@ std::string c_expr2stringt::convert_Hoare(const exprt &src)
     dest += ");\n";
   }
 
-  dest += "}";
+  dest += '}';
 
   return dest;
 }
@@ -2239,7 +2255,8 @@ static bool is_pointer_arithmetic(const exprt &e, const exprt *&ptr, exprt &idx)
   if (e.id() == "+" || e.id() == "-")
   {
     assert(e.operands().size() == 2);
-    const exprt *p = nullptr, *i = nullptr;
+    const exprt *p = nullptr;
+    const exprt *i = nullptr;
     auto categorize = [&p, &i](const exprt &e) {
       const irep_idt &tid = e.type().id();
       if (tid == "pointer")

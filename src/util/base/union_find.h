@@ -91,7 +91,8 @@ public:
   // true == already in same set
   bool make_union(const T &a, const T &b)
   {
-    unsigned na = number(a), nb = number(b);
+    unsigned na = number(a);
+    unsigned nb = number(b);
     bool is_union = find_number(na) == find_number(nb);
     uuf.make_union(na, nb);
     return is_union;

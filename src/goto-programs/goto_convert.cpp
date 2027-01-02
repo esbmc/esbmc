@@ -23,9 +23,9 @@
 
 void goto_convertt::finish_gotos(goto_programt &dest)
 {
-  for (auto it : targets.gotos)
+  for (const auto &it : targets.gotos)
   {
-    goto_programt::instructiont &i = *(it.first);
+    goto_programt::instructiont &i = *it.first;
 
     if (is_code_goto2t(i.code))
     {
@@ -196,7 +196,7 @@ void goto_convertt::convert_label(const code_labelt &code, goto_programt &dest)
 
   goto_programt::targett target;
 
-  if (error_label != "" && label == error_label)
+  if (!error_label.empty() && label == error_label)
   {
     goto_programt::targett t = dest.add_instruction(ASSERT);
     t->guard = gen_false_expr();
@@ -248,7 +248,7 @@ void goto_convertt::convert_switch_case(
     cases_mapt::iterator cases_entry = targets.cases_map.find(target);
     if (cases_entry == targets.cases_map.end())
     {
-      targets.cases.push_back(std::make_pair(target, caset()));
+      targets.cases.emplace_back(target, caset());
       cases_entry =
         targets.cases_map.insert(std::make_pair(target, --targets.cases.end()))
           .first;
@@ -410,7 +410,7 @@ value_sources(const exprt &value, const goto_programt &sideeffects)
       continue;
     const code_assign2t &assign = to_code_assign2t(it->code);
     const expr2tc &target = get_base_object(assign.target);
-    if (!is_symbol2t(target) || !sources.count(to_symbol2t(target).thename))
+    if (!is_symbol2t(target) || !sources.contains(to_symbol2t(target).thename))
       continue;
     collect_whole_reads(assign.source, sources);
   }
@@ -713,7 +713,7 @@ void goto_convertt::convert_catch(const codet &code, goto_programt &dest)
     std::any_of(
       stack.begin() + old_throw_stack_size, stack.end(), runs_at_exit))
   {
-    exception_list.push_back("ellipsis");
+    exception_list.emplace_back("ellipsis");
     convert_throw(side_effect_exprt("cpp-throw", empty_typet()), tmp);
     catch_push_instruction->targets.push_back(tmp.instructions.begin());
     dest.destructive_append(tmp);
@@ -879,7 +879,7 @@ bool goto_convertt::rewrite_vla_decl_size(exprt &size, goto_programt &dest)
   // We have to replace the symbol by a temporary, because it might
   // change its value in the future
   // Don't create a symbol for temporary symbols
-  if (size.identifier().as_string().find("__ESBMC_tmp_") == std::string::npos)
+  if (!size.identifier().as_string().contains("__ESBMC_tmp_"))
   {
     // Old size symbol
     exprt old_size = size;
@@ -1356,12 +1356,12 @@ void goto_convertt::destroy_unextended_temporaries(
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
       const irep_idt id = destructor_entry_symbol(entry);
-      return comma_operand_temporaries.count(id) == 0 &&
-             (extends_all || call_temporaries.count(id) == 0);
+      return !comma_operand_temporaries.contains(id) &&
+             (extends_all || !call_temporaries.contains(id));
     });
   const bool ends_call_temporary =
     std::any_of(kept, stack.end(), [&](const codet &entry) {
-      return call_temporaries.count(destructor_entry_symbol(entry)) != 0;
+      return call_temporaries.contains(destructor_entry_symbol(entry));
     });
   const std::size_t size = kept - stack.begin();
   if (
@@ -1414,7 +1414,7 @@ std::size_t goto_convertt::keep_reference_member_temporaries(
   auto &stack = targets.destructor_stack;
   const auto kept = std::stable_partition(
     stack.begin() + stack_size, stack.end(), [&](const codet &entry) {
-      return temporaries.count(destructor_entry_symbol(entry)) != 0;
+      return temporaries.contains(destructor_entry_symbol(entry));
     });
   return kept - stack.begin();
 }
@@ -1726,7 +1726,8 @@ void goto_convertt::convert_assign(
     abort();
   }
 
-  exprt lhs = code.lhs(), rhs = code.rhs();
+  exprt lhs = code.lhs();
+  exprt rhs = code.rhs();
 
   remove_sideeffects(lhs, dest);
 
@@ -1766,7 +1767,11 @@ void goto_convertt::convert_assign(
   else
   {
     if (lhs.get_bool("#member_init"))
+    {
+      if (construct_in_place(lhs, rhs, dest))
+        return;
       remove_initializer_sideeffects(lhs, rhs, dest);
+    }
     else
       remove_sideeffects(rhs, dest);
 
@@ -1789,8 +1794,8 @@ void goto_convertt::convert_assign(
     }
 
     code_assignt new_assign(code);
-    new_assign.lhs() = lhs;
-    new_assign.rhs() = rhs;
+    new_assign.lhs() = std::move(lhs);
+    new_assign.rhs() = std::move(rhs);
     copy(new_assign, ASSIGN, dest);
   }
 }
@@ -1880,7 +1885,7 @@ void goto_convertt::convert_cpp_delete(const codet &code, goto_programt &dest)
       loop.cond() =
         binary_relation_exprt(index, "notequal", from_integer(0, size_type()));
       loop.iter() = code_assignt(index, prev);
-      loop.body() = tmp_code;
+      loop.body() = std::move(tmp_code);
       loop.location() = code.location();
 
       // C++ [expr.delete]/7: deleting a null pointer invokes no destructor.
@@ -2297,7 +2302,7 @@ void goto_convertt::convert_dowhile(const codet &code, goto_programt &dest)
   // y: if(c) goto w;
   y->make_goto(w);
   migrate_expr(cond, y->guard);
-  y->location = condition_location;
+  y->location = std::move(condition_location);
 
   // Propagate pragma unroll count
   if (!code.get("#pragma_unroll").empty())
@@ -2345,7 +2350,7 @@ void goto_convertt::case_guard(
     dest.move_to_operands(eq_expr);
   }
 
-  assert(dest.operands().size() != 0);
+  assert(!dest.operands().empty());
 
   if (dest.operands().size() == 1)
   {
@@ -2408,7 +2413,8 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
   goto_programt tmp;
   convert(to_code_switch(code).body(), tmp);
 
-  goto_programt tmp_cases, stubs;
+  goto_programt tmp_cases;
+  goto_programt stubs;
 
   for (auto &it : targets.cases)
   {
@@ -2425,7 +2431,7 @@ void goto_convertt::convert_switch(const codet &code, goto_programt &dest)
     x->location = code.location();
     if (
       options.get_bool_option("validate-violation-witness") ||
-      options.get_option("witness-output-yaml") != "")
+      !options.get_option("witness-output-yaml").empty())
       for (const auto &op : case_ops)
       {
         // A GNU case range is named by its low bound.
@@ -2516,7 +2522,7 @@ void goto_convertt::remove_return_value_sideeffects(
         stack.end(),
         [&sources](const codet &entry) {
           const irep_idt id = destructor_entry_symbol(entry);
-          return id.empty() || sources.count(id);
+          return id.empty() || sources.contains(id);
         }),
       stack.end());
   }
@@ -2594,7 +2600,7 @@ void goto_convertt::convert_return(
       // function We replaced it with nondet
       exprt ret = exprt("sideeffect", code.op0().type());
       ret.statement("nondet");
-      new_code.return_value() = ret;
+      new_code.return_value() = std::move(ret);
     }
 
     // Now add a return node to set the return value.
@@ -2644,7 +2650,7 @@ void goto_convertt::convert_goto(const codet &code, goto_programt &dest)
   migrate_expr(code, t->code);
 
   // remember it to do the target later
-  targets.gotos.push_back(std::make_pair(t, targets.destructor_stack));
+  targets.gotos.emplace_back(t, targets.destructor_stack);
 }
 
 void goto_convertt::convert_non_deterministic_goto(
@@ -2656,7 +2662,7 @@ void goto_convertt::convert_non_deterministic_goto(
 
 void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_begin expects no operands");
     abort();
@@ -2671,7 +2677,7 @@ void goto_convertt::convert_atomic_begin(const codet &code, goto_programt &dest)
 
 void goto_convertt::convert_atomic_end(const codet &code, goto_programt &dest)
 {
-  if (code.operands().size() != 0)
+  if (!code.operands().empty())
   {
     log_error("atomic_end expects no operands");
     abort();
@@ -2774,8 +2780,11 @@ void goto_convertt::generate_ifthenelse(
 
   // Flip around if no 'true' case code.
   if (true_case.instructions.empty())
-    return generate_ifthenelse(
+  {
+    generate_ifthenelse(
       boolean_negate(guard), false_case, true_case, location, dest);
+    return;
+  }
 
   bool has_else = !false_case.instructions.empty();
 
@@ -2865,15 +2874,17 @@ void goto_convertt::convert_ifthenelse(const codet &c, goto_programt &dest)
   if (!has_else && splits_and_condition(code.cond()))
   {
     // if(a && b) XX --> if(a) if(b) XX
-    code_ifthenelset new_if0, new_if1;
+    code_ifthenelset new_if0;
+    code_ifthenelset new_if1;
     new_if0.op0() = code.cond().op0();
     new_if1.op0() = code.cond().op1();
     new_if0.location() = new_if1.location() = short_circuit_operand(location);
     new_if0.set("#short_circuit", true);
     new_if1.set("#short_circuit", true);
     new_if1.op1() = code.then_case();
-    new_if0.op1() = new_if1;
-    return convert_ifthenelse(to_code(new_if0), dest);
+    new_if0.op1() = std::move(new_if1);
+    convert_ifthenelse(to_code(new_if0), dest);
+    return;
   }
 
   exprt tmp_guard = code.op0();
@@ -3090,7 +3101,8 @@ void goto_convertt::kill_condition_temporaries(
     std::any_of(stack.begin() + stack_size, stack.end(), is_destructor_entry))
     return;
 
-  goto_programt body_dead, exit_dead;
+  goto_programt body_dead;
+  goto_programt exit_dead;
   unwind_destructor_stack(location, stack_size, body_dead);
   unwind_destructor_stack(location, stack_size, exit_dead);
   stack.resize(stack_size);

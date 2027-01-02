@@ -45,87 +45,55 @@ bool is_signed_int(const typet &t)
   return is_signedbv_type(probe(t));
 }
 
-// Reconcile `value` to exactly `target_type`'s width. `c_implicit_typecast_
-// arithmetic` (the same arithmetic promotion clang_cpp_adjust's adjust_expr_rel
-// applies) buckets operands into coarse C ranks with a minimum promotion of
-// `int` (src/util/c_typecast.cpp), so it does NOT preserve a sub-`int` target
-// (e.g. a numpy int8/uint8/int16/uint16 dtype, which -- unlike a plain C
-// integer -- keeps its declared width across `%`/`//`). Apply it for
-// correctness against `value`'s own type, then narrow/widen the result back to
-// `target_type` explicitly so the width-asserting IREP2 constructors
-// (modulus2t/sub2t/if2t's then-branch-typed result) always see exactly
-// `target_type`. Skipping the typecast when already equal keeps the common
-// (already-matching-width) case a byte-identical, idempotent no-op.
-exprt reconcile_operand(
+// `value` in exactly `target_type`. c_implicit_typecast_arithmetic promotes to
+// at least `int`, so the result is cast back when `target_type` is narrower: a
+// numpy int8/uint8/int16/uint16 keeps its width across `%` and `//`.
+expr2tc reconcile_operand(
   const namespacet &ns,
-  const exprt &value,
-  const typet &target_type)
+  const expr2tc &value,
+  const type2tc &target_type)
 {
-  exprt op0 = value;
-  exprt op1 = gen_zero(target_type);
+  expr2tc op0 = value;
+  expr2tc op1 = gen_zero(target_type);
   c_implicit_typecast_arithmetic(op0, op1, ns);
-  if (op0.type() == target_type)
-    return op0;
-  return python_expr::build_typecast(op0, target_type);
+  return op0->type == target_type ? op0 : typecast2tc(target_type, op0);
 }
 
-// Build the sign test `value < 0` in IREP2 (V.1k keystone, W). `value` and the
-// zero literal can have mismatched bit-widths (the operand may be narrower than
-// the division result type), so reconcile them before building lessthan2t.
-exprt build_sign_test(
-  const namespacet &ns,
-  const exprt &value,
-  const exprt &zero)
-{
-  return python_expr::build_less_than(
-    reconcile_operand(ns, value, zero.type()), zero);
-}
-
-// Build `lhs % rhs : mod_type` in IREP2 (V.1k keystone). Operands may have
-// mismatched bit-widths (same hazard as build_sign_test), so reconcile each
-// against mod_type before building modulus2t.
-exprt build_remainder(
+// Python's `lhs // rhs`, or `lhs % rhs` if `modulo`, from `truncated`, the same
+// operation in C. C truncates the quotient and Python floors it, so they differ
+// when the remainder is not zero and the signs of the operands differ: the
+// quotient is then one lower, and the remainder higher by `rhs`. The signs take
+// a boolean xor: a bool-typed `bitxor` crashes Bitwuzla (GitHub #4548).
+exprt floor_truncated(
   const namespacet &ns,
   const exprt &lhs,
   const exprt &rhs,
-  const typet &mod_type)
+  const exprt &truncated,
+  bool modulo)
 {
-  return python_expr::build_mod(
-    reconcile_operand(ns, lhs, mod_type),
-    reconcile_operand(ns, rhs, mod_type),
-    mod_type);
-}
+  expr2tc dividend;
+  expr2tc divisor;
+  expr2tc truncated2;
+  migrate_expr(lhs, dividend);
+  migrate_expr(rhs, divisor);
+  migrate_expr(truncated, truncated2);
+  const type2tc &type = truncated2->type;
+  dividend = reconcile_operand(ns, dividend, type);
+  divisor = reconcile_operand(ns, divisor, type);
 
-// V.3: build an IREP2 expression-context call `func(args...)` returning
-// `return_type` (side_effect_function_call2tc + symbol_expr2tc), back-migrated
-// for the legacy adjust/goto-convert seam. Behaviour-preserving exact
-// round-trip of the side_effect_expr_function_callt the call sites hand-built.
-// Caller sets `.location()` on the result where the legacy code did.
-exprt build_c_math_call_expr(
-  const symbolt &func_sym,
-  const typet &return_type,
-  const std::vector<exprt> &args)
-{
-  std::vector<expr2tc> args2;
-  args2.reserve(args.size());
-  for (const exprt &a : args)
-  {
-    expr2tc a2;
-    migrate_expr(a, a2);
-    args2.push_back(std::move(a2));
-  }
-  return migrate_expr_back(side_effect_function_call2tc(
-    migrate_type(return_type), symbol_expr2tc(func_sym), args2));
-}
+  const expr2tc zero = gen_zero(type);
+  const expr2tc remainder =
+    modulo ? truncated2 : modulus2tc(type, dividend, divisor);
+  const expr2tc differs = and2tc(
+    notequal2tc(remainder, zero),
+    xor2tc(lessthan2tc(dividend, zero), lessthan2tc(divisor, zero)));
 
-// V.3: IREP2 struct-component access (exact round-trip of member_exprt). The
-// source is struct-typed (the caller reads its .components()), so the member2t
-// precondition holds.
-exprt math_member(const exprt &base, const irep_idt &name, const typet &t)
-{
-  expr2tc base2;
-  migrate_expr(base, base2);
-  return migrate_expr_back(member2tc(migrate_type(t), base2, name));
+  exprt result = migrate_expr_back(
+    modulo
+      ? add2tc(type, truncated2, if2tc(type, differs, divisor, zero))
+      : sub2tc(type, truncated2, if2tc(type, differs, gen_one(type), zero)));
+  result.type() = truncated.type();
+  return result;
 }
 
 std::string make_math_dispatch_cache_key(
@@ -204,14 +172,14 @@ bool python_math::is_math_dispatch_target(
   const auto &math_wrapper_names =
     math_guard_utils::math_wrapper_function_names();
   if (caller != "math")
-    return math_wrapper_names.count(func_name) != 0;
+    return math_wrapper_names.contains(func_name);
 
-  if (math_module_names.count(func_name) != 0)
+  if (math_module_names.contains(func_name))
   {
     return true;
   }
 
-  return math_wrapper_names.count(func_name) != 0;
+  return math_wrapper_names.contains(func_name);
 }
 
 bool python_math::is_math_dispatch_target_cached(
@@ -493,7 +461,7 @@ exprt python_math::build_unary_c_math_call(
   exprt operand,
   const nlohmann::json &element)
 {
-  exprt call = build_c_math_call_expr(
+  exprt call = python_expr::build_call_expr(
     get_c_math_symbol_cached(symbol_id, display_name),
     double_type(),
     {promote_to_double_if_needed(std::move(operand))});
@@ -561,7 +529,7 @@ exprt python_math::handle_power_symbolic(exprt base, exprt exp)
 
   // Create the function call.
   // Always return double result: Python power with float operands returns float
-  return build_c_math_call_expr(
+  return python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@pow", "pow"),
     double_type(),
     {double_base, double_exp});
@@ -774,7 +742,8 @@ python_math::try_fold_float_divmod(const exprt &lhs, const exprt &rhs) const
     const std::optional<double> negated = try_resolve_constant_double(e.op0());
     return negated ? std::optional<double>(-*negated) : std::nullopt;
   };
-  const std::optional<double> x = value(lhs), y = value(rhs);
+  const std::optional<double> x = value(lhs);
+  const std::optional<double> y = value(rhs);
   if (!x || !y || *y == 0.0)
     return std::nullopt;
   return python_float_divmod(*x, *y);
@@ -792,7 +761,7 @@ exprt python_math::handle_modulo(
   exprt double_lhs = promote_to_double_if_needed(std::move(lhs));
   exprt double_rhs = promote_to_double_if_needed(std::move(rhs));
 
-  exprt mod_call = build_c_math_call_expr(
+  exprt mod_call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@__ESBMC_float_mod", "__ESBMC_float_mod"),
     double_type(),
     {double_lhs, double_rhs});
@@ -810,7 +779,7 @@ exprt python_math::handle_floor_division(
     if (const auto folded = try_fold_float_divmod(lhs, rhs))
       return from_double(folded->first, double_type());
 
-    exprt floordiv_call = build_c_math_call_expr(
+    exprt floordiv_call = python_expr::build_call_expr(
       get_c_math_symbol_cached(
         "c:@F@__ESBMC_float_floordiv", "__ESBMC_float_floordiv"),
       double_type(),
@@ -819,53 +788,27 @@ exprt python_math::handle_floor_division(
     return floordiv_call;
   }
 
-  if (is_int(lhs.type()))
+  // Only fold direct constants; folding symbols can become unsound when
+  // symbol-table values are not kept in sync after reassignment.
+  if (
+    (is_int(lhs.type())) &&
+    (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type())))
   {
-    // Only fold direct constants; folding symbols can become unsound when
-    // symbol-table values are not kept in sync after reassignment.
-    if (lhs.is_constant() && rhs.is_constant() && is_int(rhs.type()))
-    {
-      const BigInt lhs_val = python_expr::constant_int_value(lhs);
-      const BigInt rhs_val = python_expr::constant_int_value(rhs);
+    const BigInt lhs_val = python_expr::constant_int_value(lhs);
+    const BigInt rhs_val = python_expr::constant_int_value(rhs);
 
-      if (rhs_val != 0)
-      {
-        BigInt q = lhs_val / rhs_val;
-        const BigInt rem = lhs_val % rhs_val;
-        const bool sign_diff = (lhs_val < 0) != (rhs_val < 0);
-        if (rem != 0 && sign_diff)
-          q -= 1;
-        return from_integer(q, bin_expr.type());
-      }
+    if (rhs_val != 0)
+    {
+      BigInt q = lhs_val / rhs_val;
+      const BigInt rem = lhs_val % rhs_val;
+      const bool sign_diff = (lhs_val < 0) != (rhs_val < 0);
+      if (rem != 0 && sign_diff)
+        q -= 1;
+      return from_integer(q, bin_expr.type());
     }
   }
 
-  typet div_type = bin_expr.type();
-
-  // Built in IREP2 (V.1k keystone): num/den signals, remainder = num % den,
-  // and the correction term, all width-reconciled against div_type.
-  namespacet ns(symbol_table);
-  exprt is_num_neg = build_sign_test(ns, lhs, gen_zero(div_type));
-  exprt is_den_neg = build_sign_test(ns, rhs, gen_zero(div_type));
-
-  // remainder != 0
-  exprt remainder = build_remainder(ns, lhs, rhs, div_type);
-  exprt pos_remainder =
-    python_expr::build_notequal(remainder, gen_zero(div_type));
-
-  // diff_signals = is_num_neg ^ is_den_neg;
-  // Boolean XOR — `bitxor` over bool-typed operands is malformed and
-  // crashes Bitwuzla's BV encoder ("term with unexpected sort"); GitHub #4548.
-  exprt diff_signals = python_expr::build_xor(is_num_neg, is_den_neg);
-
-  exprt cond = python_expr::build_and(pos_remainder, diff_signals);
-
-  exprt if_expr =
-    python_expr::build_if(cond, gen_one(div_type), gen_zero(div_type));
-
-  // floor_div = (lhs / rhs) - (1 if (lhs % rhs != 0) and (lhs < 0) ^ (rhs < 0)
-  // else 0)
-  return python_expr::build_sub(bin_expr, if_expr, div_type);
+  return floor_truncated(namespacet(symbol_table), lhs, rhs, bin_expr, false);
 }
 
 exprt python_math::handle_int_modulo(
@@ -873,8 +816,6 @@ exprt python_math::handle_int_modulo(
   const exprt &rhs,
   const exprt &bin_expr)
 {
-  const typet mod_type = bin_expr.type();
-
   // Fold direct constants (matching handle_floor_division's caution: only
   // literals, never symbols, whose symbol-table value may be stale).
   if (
@@ -889,32 +830,13 @@ exprt python_math::handle_int_modulo(
       const bool sign_diff = (lhs_val < 0) != (rhs_val < 0);
       if (rem != 0 && sign_diff)
         rem += rhs_val; // shift to the sign of the divisor (Python)
-      return from_integer(rem, mod_type);
+      return from_integer(rem, bin_expr.type());
     }
   }
 
-  // Symbolic: corrected = rem + (rhs if (rem != 0 and signs_differ) else 0),
-  // where rem is the C remainder already in bin_expr. Built in IREP2 (V.1k
-  // keystone); rhs is reconciled to mod_type first so the `if` branches
-  // (rhs vs. the mod_type-typed zero) share a width, per build_if's
-  // then-branch-typed result.
-  namespacet ns(symbol_table);
-  exprt is_num_neg = build_sign_test(ns, lhs, gen_zero(mod_type));
-  exprt is_den_neg = build_sign_test(ns, rhs, gen_zero(mod_type));
-
-  exprt rem_nonzero = python_expr::build_notequal(bin_expr, gen_zero(mod_type));
-
-  // Boolean XOR (not bitxor — see handle_floor_division / GitHub #4548).
-  exprt diff_signals = python_expr::build_xor(is_num_neg, is_den_neg);
-
-  exprt cond = python_expr::build_and(rem_nonzero, diff_signals);
-
-  exprt correction = python_expr::build_if(
-    cond, reconcile_operand(ns, rhs, mod_type), gen_zero(mod_type));
-
-  exprt result = python_expr::build_add(bin_expr, correction, mod_type);
+  exprt result =
+    floor_truncated(namespacet(symbol_table), lhs, rhs, bin_expr, true);
   result.location() = bin_expr.location();
-
   return result;
 }
 
@@ -968,7 +890,7 @@ void python_math::handle_float_division(
   promote_to_float(rhs);
 
   // Set the result type and operator ID to reflect float division
-  bin_expr.type() = float_type;
+  bin_expr.type() = std::move(float_type);
   bin_expr.id("ieee_div");
 }
 
@@ -1022,16 +944,14 @@ void python_math::promote_int_to_float(exprt &op, const typet &target_type)
 
 exprt python_math::handle_sqrt(exprt operand, const nlohmann::json &element)
 {
+  // Constant-fold when we have a concrete value that is either:
+  //  - non-negative finite, or
+  //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
   if (
     std::optional<double> val = try_resolve_constant_double(operand);
-    val.has_value())
-  {
-    // Constant-fold when we have a concrete value that is either:
-    //  - non-negative finite, or
-    //  - NaN or +/-infinity (IEEE-754 defines std::sqrt for these)
-    if (*val >= 0.0 || std::isnan(*val) || std::isinf(*val))
-      return from_double(std::sqrt(*val), double_type());
-  }
+    (val.has_value()) && (*val >= 0.0 || std::isnan(*val) || std::isinf(*val)))
+    return from_double(std::sqrt(*val), double_type());
+
   return build_unary_c_math_call(
     "c:@F@sqrt", "sqrt", std::move(operand), element);
 }
@@ -1061,11 +981,9 @@ exprt python_math::raise_divmod_type_error(
   raise.location() = converter.get_location_from_decl(element);
   converter.add_instruction(code_expressiont(raise));
   const typet int_t = type_handler_.get_typet(std::string("int"));
-  exprt tuple(
-    "struct",
-    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}));
-  tuple.copy_to_operands(gen_zero(int_t), gen_zero(int_t));
-  return tuple;
+  return python_expr::build_struct(
+    converter.get_tuple_handler().create_tuple_struct_type({int_t, int_t}),
+    {gen_zero(int_t), gen_zero(int_t)});
 }
 
 exprt python_math::handle_divmod(
@@ -1129,25 +1047,24 @@ exprt python_math::handle_numeric_divmod(
 {
   // Determine the result type (promote to float if either operand is float)
   typet result_type = dividend.type();
+  // Use the shared tuple struct type (content-based tag) so a divmod result is
+  // sort-compatible with a tuple literal of the same element types: a
+  // hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b); x == (q, r)`
+  // crash on the SMT tuple-sort mismatch.
+  const auto pair = [&](const exprt &q, const exprt &r) {
+    return python_expr::build_struct(
+      converter.get_tuple_handler().create_tuple_struct_type(
+        {result_type, result_type}),
+      {q, r});
+  };
   if (is_float(dividend.type()) || is_float(divisor.type()))
   {
     result_type = double_type();
     if (const auto folded = try_fold_float_divmod(dividend, divisor))
     {
-      const auto [q, r] = *folded;
-
-      // Use the shared tuple struct type (content-based tag) so a divmod
-      // result is sort-compatible with a tuple literal of the same element
-      // types: a hard-coded "tag-tuple_divmod" tag made `x = divmod(a, b);
-      // x == (q, r)` crash on the SMT tuple-sort mismatch.
-      struct_typet tuple_type =
-        converter.get_tuple_handler().create_tuple_struct_type(
-          {result_type, result_type});
-
-      exprt tuple_expr("struct", tuple_type);
-      tuple_expr.copy_to_operands(
-        from_double(q, result_type), from_double(r, result_type));
-      return tuple_expr;
+      return pair(
+        from_double(folded->first, result_type),
+        from_double(folded->second, result_type));
     }
 
     dividend = promote_to_double_if_needed(std::move(dividend));
@@ -1173,14 +1090,7 @@ exprt python_math::handle_numeric_divmod(
           r += rhs_val;
         }
 
-        struct_typet tuple_type =
-          converter.get_tuple_handler().create_tuple_struct_type(
-            {result_type, result_type});
-
-        exprt tuple_expr("struct", tuple_type);
-        tuple_expr.copy_to_operands(
-          from_integer(q, result_type), from_integer(r, result_type));
-        return tuple_expr;
+        return pair(from_integer(q, result_type), from_integer(r, result_type));
       }
     }
   }
@@ -1220,16 +1130,7 @@ exprt python_math::handle_numeric_divmod(
     remainder.copy_to_operands(dividend, quotient_times_divisor);
   }
 
-  // Create a tuple struct to hold both values
-  struct_typet tuple_type =
-    converter.get_tuple_handler().create_tuple_struct_type(
-      {result_type, result_type});
-
-  // Build the tuple expression
-  exprt tuple_expr("struct", tuple_type);
-  tuple_expr.copy_to_operands(quotient, remainder);
-
-  return tuple_expr;
+  return pair(quotient, remainder);
 }
 
 exprt python_math::handle_sin(exprt operand, const nlohmann::json &element)
@@ -1315,7 +1216,7 @@ exprt python_math::handle_atan2(
   x_operand = promote_to_double_if_needed(std::move(x_operand));
 
   // Create the function call expression
-  exprt atan2_call = build_c_math_call_expr(
+  exprt atan2_call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@atan2", "atan2"),
     double_type(),
     {y_operand, x_operand});
@@ -1414,7 +1315,7 @@ exprt python_math::handle_fmod(
   rhs = promote_to_double_if_needed(std::move(rhs));
 
   // Create the function call expression
-  exprt fmod_call = build_c_math_call_expr(
+  exprt fmod_call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@fmod", "fmod"), double_type(), {lhs, rhs});
   fmod_call.location() = converter.get_location_from_decl(element);
 
@@ -1439,7 +1340,7 @@ exprt python_math::handle_ldexp(
     binary_relation_exprt(n, ">", high),
     high,
     if_exprt(binary_relation_exprt(n, "<", low), low, n));
-  exprt call = build_c_math_call_expr(
+  exprt call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@ldexp", "ldexp"),
     double_type(),
     {promote_to_double_if_needed(std::move(x)),
@@ -1465,7 +1366,7 @@ exprt python_math::handle_copysign(
   rhs = promote_to_double_if_needed(std::move(rhs));
 
   // Create the function call expression
-  exprt copysign_call = build_c_math_call_expr(
+  exprt copysign_call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@copysign", "copysign"),
     double_type(),
     {lhs, rhs});
@@ -1623,7 +1524,7 @@ exprt python_math::handle_hypot(
   rhs = promote_to_double_if_needed(std::move(rhs));
 
   // Create the function call expression
-  exprt hypot_call = build_c_math_call_expr(
+  exprt hypot_call = python_expr::build_call_expr(
     get_c_math_symbol_cached("c:@F@hypot", "hypot"), double_type(), {lhs, rhs});
   hypot_call.location() = converter.get_location_from_decl(element);
 
@@ -1712,8 +1613,9 @@ exprt python_math::handle_dist(exprt p, exprt q, const nlohmann::json &element)
     std::string member_name = "element_" + std::to_string(i);
     const typet &comp_type = p_type.components()[i].type();
 
-    exprt pi = math_member(p, member_name, comp_type);
-    exprt qi = math_member(q, member_name, q_type.components()[i].type());
+    exprt pi = python_expr::build_member(p, member_name, comp_type);
+    exprt qi =
+      python_expr::build_member(q, member_name, q_type.components()[i].type());
 
     // Cast to double if needed
     if (!is_float(pi.type()))

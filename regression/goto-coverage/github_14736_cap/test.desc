@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-context-bound --max-context-bound 1
+^Reached --max-context-bound \(1\)
+^VERIFICATION UNKNOWN$

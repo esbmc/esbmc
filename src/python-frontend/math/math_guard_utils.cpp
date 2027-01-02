@@ -273,7 +273,7 @@ bool call_first_cpp_throw_in_args_or_keywords(
       exprt arg_expr = converter.get_expr(arg_json);
       if (is_cpp_throw(arg_expr))
       {
-        throw_expr = arg_expr;
+        throw_expr = std::move(arg_expr);
         return true;
       }
     }
@@ -289,7 +289,7 @@ bool call_first_cpp_throw_in_args_or_keywords(
       exprt kw_expr = converter.get_expr(kw_json["value"]);
       if (is_cpp_throw(kw_expr))
       {
-        throw_expr = kw_expr;
+        throw_expr = std::move(kw_expr);
         return true;
       }
     }

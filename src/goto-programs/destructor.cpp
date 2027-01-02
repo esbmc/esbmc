@@ -73,8 +73,8 @@ bool get_destructor(
   symbol_expr.identifier(component->name());
 
   code_function_callt function_call;
-  function_call.function() = symbol_expr;
+  function_call.function() = std::move(symbol_expr);
 
-  destructor = function_call;
+  destructor = std::move(function_call);
   return true;
 }

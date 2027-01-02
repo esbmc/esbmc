@@ -71,7 +71,7 @@ smt_resultt cvc5_convt::dec_solve_assuming(const ast_vec &assumptions)
 
 bool cvc5_convt::is_unsat_assumption(smt_astt a)
 {
-  return unsat_assumption_ids.count(
+  return unsat_assumption_ids.contains(
     to_solver_smt_ast<cvc5_smt_ast>(a)->a.getId());
 }
 
@@ -1370,8 +1370,8 @@ smt_sortt cvc5_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt cvc5_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  auto domain_sort = to_solver_smt_sort<cvc5::Sort>(domain);
-  auto range_sort = to_solver_smt_sort<cvc5::Sort>(range);
+  const auto *domain_sort = to_solver_smt_sort<cvc5::Sort>(domain);
+  const auto *range_sort = to_solver_smt_sort<cvc5::Sort>(range);
 
   auto t = slv.mkArraySort(domain_sort->s, range_sort->s);
   return new solver_smt_sort<cvc5::Sort>(

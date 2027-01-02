@@ -674,7 +674,7 @@ public:
 
   /// This is just to check if a value has changed. This is not the same as an
   /// interval comparation!
-  bool inline has_changed(const interval_templatet<T> &i)
+  bool has_changed(const interval_templatet<T> &i)
   {
     if (empty())
       return false;

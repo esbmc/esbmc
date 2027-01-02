@@ -74,7 +74,8 @@ static std::optional<PyConstValue> make_checked_int(const BigInt &v)
 static std::optional<PyConstValue>
 eval_int_binop(const std::string &op, long long lhs, long long rhs)
 {
-  const BigInt l(lhs), r(rhs);
+  const BigInt l(lhs);
+  const BigInt r(rhs);
   if (op == "Add")
     return make_checked_int(l + r);
   if (op == "Sub")
@@ -288,12 +289,14 @@ static bool body_has_stmt_kind(
     for (const char *k : kinds)
       if (t == k)
         return true;
-    if (stmt.contains("body") && stmt["body"].is_array())
-      if (body_has_stmt_kind(stmt["body"], kinds))
-        return true;
-    if (stmt.contains("orelse") && stmt["orelse"].is_array())
-      if (body_has_stmt_kind(stmt["orelse"], kinds))
-        return true;
+    if (
+      (stmt.contains("body") && stmt["body"].is_array()) &&
+      (body_has_stmt_kind(stmt["body"], kinds)))
+      return true;
+    if (
+      (stmt.contains("orelse") && stmt["orelse"].is_array()) &&
+      (body_has_stmt_kind(stmt["orelse"], kinds)))
+      return true;
   }
   return false;
 }
@@ -584,7 +587,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
 
       if (
         t == "Attribute" && node.contains("value") &&
-        !pure_methods.count(node.value("attr", "")))
+        !pure_methods.contains(node.value("attr", "")))
         poison(node["value"]);
       else if (
         t == "Subscript" && node.contains("value") && node.contains("ctx") &&
@@ -596,7 +599,7 @@ collect_unsafe_container_names(const nlohmann::json &ast)
         const bool pure_callee =
           node.contains("func") && node["func"].is_object() &&
           node["func"].value("_type", "") == "Name" &&
-          pure_builtins.count(node["func"].value("id", ""));
+          pure_builtins.contains(node["func"].value("id", ""));
         // A pure builtin neither mutates nor returns an alias of a bare Name
         // argument (min(l) yields an element, unaliasable by the immutable-
         // element seed gate), so those are exempt. A container-literal
@@ -732,7 +735,7 @@ void python_consteval::seed_globals(Env &env)
       if (!target.contains("_type") || target["_type"] != "Name")
         return;
       const std::string name = target["id"].get<std::string>();
-      if (write_count[name] != 1 || global_rebound.count(name))
+      if (write_count[name] != 1 || global_rebound.contains(name))
         return;
       auto val = eval_expr(value, env);
       if (!val)
@@ -744,7 +747,7 @@ void python_consteval::seed_globals(Env &env)
       // above are sufficient.
       if (val->kind == PyConstValue::LIST || val->kind == PyConstValue::TUPLE)
       {
-        if (container_unsafe.count(name))
+        if (container_unsafe.contains(name))
           return;
         for (const auto &e : val->tuple_val)
           if (!is_recursively_immutable(e))
@@ -1420,7 +1423,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
         left_val->kind == PyConstValue::INT &&
         right_val->kind == PyConstValue::INT)
       {
-        long long l = left_val->int_val, r = right_val->int_val;
+        long long l = left_val->int_val;
+        long long r = right_val->int_val;
         if (cmp_op == "Eq")
           result = l == r;
         else if (cmp_op == "NotEq")
@@ -1532,7 +1536,8 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     // Slice: s[start:stop:step]
     if (slice_type == "Slice")
     {
-      std::optional<long long> start, stop;
+      std::optional<long long> start;
+      std::optional<long long> stop;
       long long step = 1;
 
       if (slice.contains("lower") && !slice["lower"].is_null())
@@ -1864,9 +1869,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
           if (needle.size() > s.size())
             return PyConstValue::make_bool(false);
           bool ok =
-            (m == "startswith")
-              ? s.compare(0, needle.size(), needle) == 0
-              : s.compare(s.size() - needle.size(), needle.size(), needle) == 0;
+            (m == "startswith") ? s.starts_with(needle) : s.ends_with(needle);
           return PyConstValue::make_bool(ok);
         }
 
@@ -1940,7 +1943,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     const std::string &func_name = node["func"]["id"].get<std::string>();
 
     // A name bound to a value is not the builtin or the function of that name.
-    if (env.count(func_name))
+    if (env.contains(func_name))
       return std::nullopt;
 
     // Built-in: len()
@@ -2017,7 +2020,7 @@ python_consteval::eval_expr(const nlohmann::json &node, const Env &env)
     // Built-in: round()
     if (func_name == "round")
     {
-      if (node["args"].size() < 1 || node["args"].size() > 2)
+      if (node["args"].empty() || node["args"].size() > 2)
         return std::nullopt;
       auto arg = eval_expr(node["args"][0], env);
       if (!arg)
@@ -2150,7 +2153,8 @@ std::string python_consteval::slice_string(
 {
   long long len = static_cast<long long>(s.size());
 
-  long long actual_start, actual_stop;
+  long long actual_start;
+  long long actual_stop;
 
   if (step > 0)
   {

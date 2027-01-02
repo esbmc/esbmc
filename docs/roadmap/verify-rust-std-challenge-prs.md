@@ -1873,6 +1873,7 @@ asserted, and `drain`.
 
 | PR | Branch | Status |
 |---|---|---|
+| esbmc#14461 | `vrs/fix-14439-box-clone-one` | this PR (fixes esbmc#14439): `Box::clone`, `Rc::make_mut` and `Arc::make_mut` of `Copy` types that are not integers; Ch29 has the expected verdict on 289 of 290 crates under Bitwuzla and Z3 (277 on master, 12 wrong). 10 fixtures |
 | esbmc#13483 | `vrs/fix-13446-dangling-box` | this PR (fixes esbmc#13446): a read of a dangling or misaligned `Box` fails; 24 of 28 new crates with the expected verdict under both solvers (12 on master, which proves 12 wrongly). 16 fixtures |
 | esbmc#13342 | `vrs/fix-13310-stale-pointer-havoc` | this PR (fixes esbmc#13310, esbmc#13349): the loop-invariant havoc follows the pointers a loop assigns, and `--llm-invariants` reports the violations its own check finds; `for` over an integer range proved for any length with a stand-in model. 16 fixtures in `loop-invariants` and `llm` |
 | esbmc#12805 | `vrs/fix-12794-pointer-newtype-read` | merged 2026-12-24 (fixes esbmc#12794): a pointer read or written through a one-field struct keeps its target; solver, dereference and MPOR changes in shared code; 14 fixtures |
@@ -5197,6 +5198,54 @@ length and a generic `T`. No challenge is solved. A submission needs contracts i
 Next: these three challenges have no rejected crate left, so the next gain is length: a copy of integers has no loop, so `from_slice` of any
 length may be provable; `collect` and elements with a `Clone` need an invariant in alloc's loops. Otherwise esbmc#14255 (Ch28).
 
+### Challenge 28 (`flt2dec`): harnesses measured, pointers in an enum assigned to an array element (esbmc#14317)
+
+Status: done in this PR (`vrs/fix-14317-value-set-element-member`, esbmc#14318). Chosen because Ch28 is open, no crate measured it, and
+`assume_init_ref` of slices, which its 12 functions need, is now supported. The measurement exposed a false proof, which outranks a
+missing feature.
+
+**The bug.** `let mut p = [None; 2]; p[1] = Some(&a);`, read at a symbolic index, gave a pointer to no object. A write through it was lost
+(`github_14317_fail` was proved) and a read gave any value. The cause is in `value_set.cpp`, and C has it too: a pointer in a nested
+struct assigned to an array element (`regression/esbmc/github_14317_fail` was proved).
+
+**Harnesses.** `scripts/vrs/ch28_value_set_harnesses.py` writes 88 crates. `flt2dec` is behind a feature the driver does not admit (`E0725`), so the
+module is copied from `library/core/src/num/imp` of verify-rust-std `583ec8f9c776` (unchanged); the script lists the edits. The six
+functions that build strings take any float and a digit generator that returns any digits, as in verify-rust-std#760.
+
+Measured 2026-12-30 on ESBMC 9.0.2, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, plain
+`esbmc main.rs`, 4 jobs, 3.5 GB. "Before" is this PR on master `edc086e40d`, 20 s. "After" is this PR with master `2a2c93fa40` merged,
+which brings esbmc#14167 and esbmc#14291, 60 s. Crates with the expected verdict; no crate has a wrong one, the others run out of time or
+memory:
+
+| Crates | Before, Bitwuzla | Before, Z3 | After, Bitwuzla | After, Z3 |
+|---|---|---|---|---|
+| string functions, any float (12) | 12 | 8 | 12 | 11 |
+| their `_fail` twins (10) | 10 | 8 | 10 | 9 |
+| one `assume_init_ref` too long, must fail (8) | 8 | 7 | 8 | 7 |
+| string functions, each part also read, `_inspect` (10) | 0 | 0 | 2 | 0 |
+| grisu and dragon on constants (42) | 0 | 0 | 40 | 38 |
+| grisu and dragon on any `f32` (6) | 0 | 0 | 0 | 0 |
+| total (88) | 30 (34%) | 23 (26%) | 72 (82%) | 65 (74%) |
+
+Natively, the 42 constant crates agree with the expected verdict. CBMC was not run on these crates. For the constants `1.0`
+(`grisu::format_exact_opt`) and `1e23` (`grisu::format_shortest_opt`) the function returns `None`, so those two check less.
+
+**What is proved,** for the copy: `digits_to_dec_str`, `digits_to_exp_str`, `to_shortest_str`, `to_shortest_exp_str`, `to_exact_exp_str`
+and `to_exact_fixed_str` read no part that nobody wrote and do not panic, for every `f32` or `f64`, sign and precision within the bound.
+**Bounds:** at most 17 digits; `to_exact_exp_str` with a precision below 17 (below 134 in one crate); `to_exact_fixed_str` only for
+floats whose buffer needs at most 40 digits (134, which covers every `f32`, in one crate, Bitwuzla only). **Not proved:** the six grisu and dragon functions for any input but the constants, `f16`,
+core's own functions, and digits of any number. The challenge is not solved.
+
+**What stops the rest** under Bitwuzla (16): a read of an enum through a `MaybeUninit` slice costs symex 3 to 5 s (esbmc#14328), 8; the
+digit loops, on a symbolic length or value, have no bound that plain BMC finds, 6; `dragon::format_shortest` on `f64::MAX` and `1/3` as `f32`,
+memory and time, 2. The 42 constant crates had no verdict before esbmc#14167 (esbmc#14128) and esbmc#14291 (esbmc#14255).
+
+**Limitation.** A pointer written to one member of a union and read through another, nested one is not followed to its object, before and after this PR.
+A review found no program whose verdict this PR makes worse.
+
+Next: esbmc#14328, then admitting `flt2dec` in the driver so that core's own functions run, then `esbmc::loop_invariant` for the
+loops of `grisu` on any float.
+
 ### Challenge 29 (`Box`): the functions behind unstable features (PR vrs/box-allocator-api)
 
 Status: done in this PR (`vrs/box-allocator-api`, esbmc#14426). Chosen because Ch29 has the fewest features left: it is open, has no
@@ -5233,3 +5282,526 @@ needs contracts in `alloc`, run by the ESBMC `--binary` workflow, as for Challen
 
 Next: `ThinBox` (9 functions, which would pass 75%): with its feature and module admitted in a scratch build, the driver lowers `thin_box`; its header
 arithmetic, its drop and its layouts still need checks and fixtures. Then the `downcast` forms.
+
+### Challenge 29 (`Box`): `clone` of a `Box` of an array, tuple or other `Copy` type (esbmc#14439)
+
+Status: done in this PR (`vrs/fix-14439-box-clone-one`, esbmc#14461). Chosen because a wrong verdict outranks the entry above's next item,
+`ThinBox`: `Box::clone` is a safe function the challenge lists, and it failed the verification of valid programs for every `T` with a trivial
+`Clone` that is neither an integer nor of size 0 and alignment 1.
+
+core clones such a value with one `ptr::copy_nonoverlapping` in `CopySpec::clone_one`, which was `copy_nonoverlapping is not modelled`. It is now the
+checked copy that `clone_slice` had. `Rc::make_mut` and `Arc::make_mut` (Ch26, Ch27) call the same function.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `5f8e33c26` with and without this PR's driver, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). `scripts/vrs/ch29_harnesses.py` gains 28 crates, `clone`
+of 14 types and a `_fail` twin of each. Plain `esbmc main.rs`, 60 s, 7 GB, 2 jobs beside other work:
+
+| 290 crates | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 277 (95.5%) | 289 (99.7%), at most 10 s | 289 (99.7%), at most 32 s |
+| wrong verdict | 12 (4.1%) | 0 | 0 |
+| rejected, by rustc | 1 (`thin_box`) | 1 | 1 |
+
+12 of the 14 new `_fail` crates read FAILED on master too, but at the unmodelled copy and not at their assertion.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for the 34 `clone` crates; `clone_array` needs unwind 10, for the 8 bytes
+that `==` compares.
+
+**What is proved.** With the allocator `Global`, for the values each crate builds from any `u32`: `clone` of a `bool`, `char`, `f64`, `u128`, `()`, array,
+tuple, reference, raw pointer, struct or enum keeps the value in a separate allocation, with no undefined behaviour that ESBMC checks. **Bounded
+evidence:** the arrays have 0 or 2 elements. The clone of uninitialised memory stays uninitialised.
+
+**Limitations.** The clone of a `[u8; 256]` with a symbolic index has no verdict from Z3 in 60 s (Bitwuzla has one; with 32 elements Z3 needs 0.5 s). The
+functions covered are those of the entry above, 30 of the 46 safe ones (65%; the challenge asks for 75%). No challenge is solved.
+
+Next: `ThinBox`, as in the entry above.
+
+### Challenge 29 (`Box`): `ThinBox` (PR vrs/thin-box)
+
+Status: done in this PR (`vrs/thin-box`, esbmc#14483). Named next by the entries above: 9 of the 46 safe functions that Ch29 lists are those of `ThinBox` and
+`WithHeader`, and rustc rejected a crate that names the first.
+
+The driver allows the feature `thin_box` and runs alloc's own bodies. A `ThinBox<[T]>` or `ThinBox<dyn Trait>` keeps the metadata of its pointer in the
+allocation, before the value. The metadata of a `dyn` is a tag here and not an address, so a `ThinBox` of a `dyn` is rejected in a crate whose `unsafe` code
+has raw pointers, which could read it. `new_unsize` of a zero-sized value aligned to more than 8 is rejected too. That a `&dyn` in memory exposes the same tag is an older false proof, found here and filed as esbmc#14493.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `816cb966a` with this PR and with that master's driver, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). `scripts/vrs/ch29_harnesses.py` gains 62 crates: 52 for `ThinBox`
+and 10 for the `downcast` forms that no crate called. Plain `esbmc main.rs`, 60 s, 3 jobs beside other work:
+
+| 352 crates | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 299 (84.9%) | 352 (100%), at most 10.5 s | 352 (100%), at most 14.5 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected, by rustc | 53 (feature `thin_box`) | 0 | 0 |
+
+The column for master joins this run of the 65 crates for `ThinBox` and `downcast` with the 287 others of the entry above.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for 64 of those 65
+crates. It fails `thin_dyn_zero_sized`, as it has no code for the vtable of a coercion made only in a constant; Miri accepts the fixture of that shape.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: `ThinBox::new`, `try_new`, `new_unsize`, `deref`, `deref_mut` and drop,
+and through them the private `meta`, `with_header`, `WithHeader::new`, `try_new`, `new_unsize_zst` and `header`, keep the value and have no undefined
+behaviour that ESBMC checks. The crates now call 44 of the 46 safe functions (96%; the challenge asks for 75%).
+**Bounded evidence:** the slices in a `ThinBox` have 0, 2 or 3 elements; the bounds of the other crates are in the entries above.
+
+**What is not.** `into_unique` and the `try_from` listed for a `Box<T>` have no crate. Of the 9 unsafe functions, 6 are called; the three `downcast_unchecked` are
+listed for `dyn Error`, which has none at the pinned commit (those of `dyn Any` are behind a feature the driver does not admit). Allocation never fails, so
+`try_new` never returns an error. The unsafe functions have no contract annotations, which the challenge requires. No challenge is solved: a submission
+needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14493, as a false proof outranks a feature. Then the feature `downcast_unchecked`, for the three functions of `dyn Any`.
+
+### Challenge 21 (`StrSearcher`): harnesses measured, enum tags under `--incremental-bmc` (esbmc#14367)
+
+Status: done in this PR (`vrs/fix-14367-rust-enum-tag-incremental`, esbmc#14406). The fix makes Z3 slower on three existing
+fixtures, see below. Chosen because Ch21 is the last open challenge that was not measured with this frontend, and because one cause,
+esbmc#14367, stops most of its crates.
+
+**The obstacle fixed here.** A search in a symbolic text needs `--incremental-bmc`, as plain BMC finds no bound for its loops. That option
+(and `--k-induction`) made symex drop every constant of a struct once one field was written with a symbolic value. A Rust enum is such a
+struct, so its tag was lost, and symex unwound the loops of variants the program never has, such as core's `StrSearcherImpl::Empty`. Structs
+of Rust programs now keep their constants, as they do without the option; arrays, unions and other languages are unchanged.
+
+**Harnesses.** `scripts/vrs/ch21_harnesses.py` writes 66 crates: 16 stable `str` methods that run core's `next`, `next_match`,
+`next_reject`, `next_back`, `next_match_back` and `next_reject_back`, on three pairs of text and pattern, and 18 `_fail` twins. A crate compares
+the result with a naive search. Run natively over an alphabet of 11 bytes, each crate has the expected verdict.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `df153f9ba` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`,
+Bitwuzla 0.9.0, Z3 4.13.3, `esbmc main.rs --incremental-bmc`, 20 s, 4 jobs, 3.5 GB:
+
+| Expected verdict (66 crates) | Master | This PR |
+|---|---|---|
+| Bitwuzla | 29 (44%) | 66 (100%), at most 3.4 s |
+| Z3 | 23 (35%) | 25 (38%) |
+
+No crate has a wrong verdict, is rejected or loses its verdict; the others run out of time. CBMC and Kani were not run on the crates.
+
+**Bounded evidence:** a text of 3 bytes, either ASCII or one 2-byte char and an ASCII byte, and the constant patterns `a`, `ab` and `\u{e9}`. For these,
+core's six methods return the matches of a naive search, all on char boundaries, without undefined behaviour that ESBMC checks.
+**What is not proved:** a text of any length, which the challenge requires, a symbolic or an empty pattern, and `StrSearcher::new` and
+`TwoWaySearcher::new`: rustc exports no MIR for them, so the driver builds a state that tries every position. The skips of core's critical
+factorization are therefore not checked. The challenge is not solved. A submission needs a type invariant and contracts in `core`, run by
+the ESBMC `--binary` workflow, as for Challenge 30.
+
+**First obstacle of the rest.** The 41 crates without a verdict under Z3 are the 33 that go through the pieces or the matches, and 8 of the 12 that
+trim.
+
+**What it costs Z3.** Of the existing Rust fixtures with `--incremental-bmc` or `--k-induction`, Bitwuzla decides all as before, in less
+time. Z3 decides `chars_count_nondet_pass`, `chars_count_nondet_fail` and `string_remove_matches_shift_fail` in 14, 43 and 35 s on master, and
+in 127, 243 and 147 s with this PR. The first and the third now have the limit of 300 s of `THOROUGH`; the second is pinned to Bitwuzla. For `chars_count_nondet_pass` the claims are the same and the formula has 2 assignments fewer, but Z3 needs 18.3 s instead of 1.6 s
+at the forward condition of k = 2. Rules tried, Bitwuzla on the 66 crates, and Z3 on `chars_count_nondet_*`:
+
+| Structs that keep their constants | Bitwuzla | Z3, 45 to 110 s |
+|---|---|---|
+| all (this PR) | 66 | none |
+| those that hold an enum | 46 (20 s) | none |
+| those without a pointer | 25 (8 s) | none |
+| either of the two | 66 | no verdict after k = 2 in 50 s (`_pass` only) |
+| either of the two, only constants carried, with or without addresses | 66 | none |
+
+The maintainer accepted this cost. To fold only the guards of branches with the constants would leave the formula as it is; that was not tried.
+
+Next: a copy of `TwoWaySearcher::new` and its `maximal_suffix`, so that core's own factorization is checked; then `esbmc::loop_invariant` on
+that copy for a text of any length.
+
+### Challenges 26, 27 and 29: `downcast_unchecked` (PR vrs/any-downcast-unchecked)
+
+Status: done in this PR (`vrs/any-downcast-unchecked`, esbmc#14509). Named next by the `ThinBox` entry above; esbmc#14493, which that entry puts first, is
+claimed by esbmc#14506. `downcast_unchecked` is in the lists of unsafe functions of Ch26 (`Rc`) and Ch27 (`Arc`). Ch29 lists it for `dyn Error`, which has
+none at the pinned commit; `Box<dyn Any>` has it, and the safe `downcast` calls it.
+
+The driver allows the feature `downcast_unchecked` and runs std's own bodies. Where the crate calls one, ESBMC asserts the documented contract, that the
+value has the type `T`. std's `debug_assert!` of it is not in its release build, and `Rc` and `Arc` have none.
+
+Measured 2026-12-31 on ESBMC 9.0.2, master `5db6ecbe8` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12,
+verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 45 crates, 9 each for Ch26 and Ch27 and 27 for Ch29: `u8`, `u32` and
+`i64`, each with a wrong value and with another type of the same layout. Plain `esbmc main.rs`, 60 s, 2 jobs beside the fixtures:
+
+| Expected verdict | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|
+| Ch26, 93 crates | 93 (100%) | 92 (98.9%) |
+| Ch27, 93 crates | 93 (100%) | 92 (98.9%) |
+| Ch29, 379 crates | 379 (100%), at most 4.4 s | 379 (100%), at most 13.2 s |
+
+None has a wrong verdict or is rejected. The two without a verdict from Z3 are `rc_new_cyclic` and `arc_new_cyclic`, which take 97 and 104 s, on master's
+driver too. That driver rejects the 45 new crates (`E0725`).
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 3) gives the expected verdict for 30 of the 45. It verifies the 15 with another type of the same layout: Kani
+does not check the contract. A std built with debug assertions panics at its own `debug_assert!` on the fixtures of that shape for `Box` and `dyn Any`, and
+Miri reports those for `Rc` and `Arc`.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: `downcast_unchecked` of a `Box`, `Rc` or `Arc` of `dyn Any` to the
+type of the value keeps the value (and the count is 1), with no undefined behaviour that ESBMC checks. No loop, so no bound.
+**What is not.** Other types `T`, and other allocators. The functions have no contract annotations. No challenge is solved: a submission needs contracts
+and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the unsafe functions of Ch26 and Ch27 that take an allocator (`from_raw_in`, `increment_strong_count_in`, `decrement_strong_count_in`) and
+`get_mut_unchecked`, which no crate calls; then `Box::into_unique` (Ch29).
+
+### Challenges 26 and 27: the `Rc` and `Arc` functions that take an allocator, `get_mut_unchecked` (PR vrs/rc-arc-allocator-api)
+
+Status: done in this PR (`vrs/rc-arc-allocator-api`, esbmc#14521). Named next by the entry of esbmc#14509: `from_raw_in` of `Rc`, `Arc` and their `Weak`,
+`increment_strong_count_in`, `decrement_strong_count_in` and `get_mut_unchecked` are in the lists of unsafe functions of both challenges and no crate called them.
+
+alloc's own bodies run. The crate's calls get the check of the forms without an allocator: the pointer is the data pointer of an allocation of the size and
+alignment of an `RcInner<T>`. New, also for those forms: `from_raw` and the functions that change the strong count assert that it is not zero. A `Weak` keeps the
+allocation after the last `Rc`, and a second `drop(Rc::from_raw(p))` was proved on master; std's debug build panics at it. The driver allows the feature
+`get_mut_unchecked`, for a sized `T`.
+
+Measured 2027-01-01 on ESBMC 9.0.2, master `70bf7b7f8` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 228 crates, 114 each: these functions, the safe ones that take
+`Global`, the `try_new` forms and `into_array`, for `u8`, `u32` and `i64`, each with a `_fail` twin. Plain `esbmc main.rs`, 60 s, 7 GB, 3 jobs beside the fixtures:
+
+| 396 crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch26, expected verdict (198) | not run to a verdict | 198 (100%), at most 2.4 s | 197 (99.5%) |
+| Ch27, expected verdict (198) | not run to a verdict | 198 (100%), at most 2 s | 197 (99.5%) |
+| wrong verdict | | 0 | 0 |
+| rejected | 72 (18.2%): `unsafe` call 48, feature `get_mut_unchecked` 24 | 0 | 0 |
+
+The two without a verdict from Z3 are `rc_new_cyclic` and `arc_new_cyclic`, which are older and do not call these functions.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6, 20 for `into_array`; `-Z uninit-checks` for the crates that must fail at uninitialised memory) gives the expected
+verdict for 222 of the 228. It verifies the 6 of `Arc` that change a strong count of zero: that breaks the documented contract, but the atomic counter wraps
+without undefined behaviour, and Miri accepts the fixtures of that shape too.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: these functions of alloc itself keep the value and the counts and have
+no undefined behaviour that ESBMC checks. **Bounded evidence:** the slices have 2 or 3 elements. With `downcast_unchecked` (esbmc#14509) the crates call all 12
+unsafe functions of each list.
+
+**What is not.** That `T` has the size of the value is checked only through the rounded size of the allocation, so an `Rc<u8>` passes as an `Rc<u64>`. That no
+other borrow is active during `get_mut_unchecked`, and that a `Weak` still owns its count at `Weak::from_raw`, is not checked. The allocator `System`, which the
+challenges also name, and unsized `T` are rejected. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses
+in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the safe functions in both lists that no crate calls, such as `UniqueRc` (feature `unique_rc_arc`), then slices of any length.
+
+### Challenges 26 and 27: `UniqueRc` and `UniqueArc` (PR vrs/unique-rc-arc)
+
+Status: done in this PR (`vrs/unique-rc-arc`, esbmc#14561). Named next by the entry above: `into_rc` or `into_arc`, `downgrade`, `deref`, `deref_mut` and the drop of
+these types are in the lists of safe functions of both challenges, and rustc rejected a crate that names the types.
+
+The driver allows the feature `unique_rc_arc` and runs alloc's own bodies. The strong count is 0 until `into_rc`, so the check of esbmc#14521 refutes
+`Rc::from_raw` of a pointer that a `Weak` of a `UniqueRc` gives. An allocator other than `Global` is rejected.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `43b3491a6` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generators gain 132 crates, 66 each, for `u8`, `u32` and `i64`, each with a `_fail`
+twin. Plain `esbmc main.rs`, 60 s, 9 GB, 4 jobs:
+
+| 132 new crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 0 | 132 (100%), at most 1.8 s | 132 (100%), at most 4.8 s |
+| wrong verdict, or none in 60 s | 0 | 0 | 0 |
+| rejected, by rustc (feature) | 132 | 0 | 0 |
+
+For the 414 older crates of the two challenges the driver writes the same bytes as master's, so they were not verified again.
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for 126 of the 132. It verifies the 6 `from_raw` `_fail` crates, which make an `Rc` while
+the strong count is 0 and forget it: that breaks the documented contract of `from_raw` and has no check in Kani.
+
+**What is proved.** With the allocator `Global`, for every value of a `u8`, `u32` or `i64`: these functions of alloc itself keep the value and the counts, a `Weak`
+cannot be upgraded before `into_rc`, and there is no undefined behaviour that ESBMC checks. No loop, so no bound, but for the slice of 2 elements (**bounded
+evidence**).
+
+**What is not.** `map` and `try_map` (feature `smart_pointer_try_map`), which neither list names, other allocators, and the cleanup of `UniqueRcUninit` after a panic, as unwinding is not
+modelled. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
+`--binary` workflow, as for Challenge 30.
+
+Next: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (Ch27), which a probe found rejected at one constant of alloc (`unsupported Rust constant`). The
+same probe verifies the listed functions that no crate calls yet: `try_from` of a slice, `try_pin`, `try_pin_in` and the `default` of `Rc<str>`.
+
+### Challenge 27: `Default` of `Arc<str>`, `Arc<CStr>` and `Arc<[T]>` (PR vrs/arc-default-static)
+
+Status: done in this PR (`vrs/arc-default-static`, esbmc#14573). Named next by the entry of esbmc#14561: the three are in the list of safe functions of
+Ch27, and the driver rejected each at one constant of alloc (`unsupported Rust constant`).
+
+alloc's own bodies run. The empty values share the static `STATIC_INNER_SLICE`, which has interior mutability: it is now a global, initialised once at entry.
+The check of `Arc::from_raw`, `increment_strong_count`, `decrement_strong_count` and `Weak::from_raw` also accepts a pointer into it for a zero-sized `T`.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `17eeed681` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3
+4.8.12, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). The generator gains 10 crates: `[u8]`, `[u32]`, `[i64]`, `str` and `CStr`, each with a
+`_fail` twin. Plain `esbmc main.rs`, 60 s, 1 job beside the fixtures:
+
+| Ch27, 217 crates | Master | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict, 10 new | 0 | 10 | 10 |
+| expected verdict, all | older 207 not run | 217 (100%), at most 1.2 s | 217 (100%), at most 49.8 s |
+| wrong verdict, or none in 60 s | 0 of the 10 | 0 | 0 |
+| rejected | 10 of the 10 | 0 | 0 |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 4) gives the expected verdict for the 10 new crates; it was not run on the others.
+
+**What is proved.** For these types, by alloc's own code: the value is empty, two of them share the allocation, the strong count is 2 after the second is dropped, and there is
+no undefined behaviour that ESBMC checks. The crates have no input and no loop over one, so no bound.
+**What is not.** Elements that `repr(align)` aligns to more than 16 bytes are rejected. That `Arc::from_raw` of an empty `Arc` names a type of the original
+alignment, and a read of the padding of a static (esbmc#14574, a false proof on master too), are not checked. The functions have no contract annotations.
+The challenge is not solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14574, as a false proof outranks a feature; then `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Native Rust frontend: the padding of statics (esbmc#14574)
+
+Status: done in this PR (`vrs/fix-14574-static-padding`, esbmc#14578). Named next by the entry above: a read of the padding of a static verified, a false proof.
+
+The check of uninitialised memory followed a static only in functions that borrow it. The entry function assigns a `static mut` or a static with interior mutability
+without a borrow, so its padding counted as initialised. It is now followed wherever it is named. This is also the static behind `Arc::<[T]>::default()` (Ch27).
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `21579692f` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12,
+verify-rust-std `583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 60 s, 12 GB, 4 jobs:
+
+| Expected verdict | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|
+| Ch7 (atomic types), 268 crates | 268 (100%), at most 0.3 s | 268 (100%), at most 0.2 s |
+| Ch27 (`Arc`), 283 crates | 283 (100%), at most 0.6 s | 283 (100%), at most 36.4 s |
+
+None has a wrong verdict or is rejected. Their GOTO programs are the same as master's, so no earlier result of these two challenges rested on the false proof. The other
+challenges' crates were not compared, and CBMC was not run on the crates again.
+
+**What is not proved.** Nothing new of any challenge: this makes the check of uninitialised memory sound for statics. A static that is a union is still rejected.
+
+Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
+
+### Native Rust frontend: the alignment of heap allocations (esbmc#14659)
+
+Status: done in this PR (`vrs/fix-14659-heap-alignment`). Chosen by the rule that a wrong verdict outranks a missing feature: a heap object was taken to be
+aligned to 16 whatever its `Layout` asks, so a misaligned access to a buffer of the `Box`, `Rc`, `Arc`, `Vec` and `String` challenges read SUCCESSFUL.
+
+The allocation now carries the alignment of its layout to symex, which gives the object that and no more (`GlobalAlloc::alloc`). A whole packed struct
+read from or written to bytes of no alignment was reported as misaligned, also in C; that is fixed too, as a `Vec` of packed structs needs it.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `4ba53c7fc` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0,
+Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged; the crates of Ch8 copy it). The 1580 crates of Ch1 to 4, 6 to 8, 10, 13, 16 to 18 and 20 to 31 that name a
+heap type, plain `esbmc main.rs`, 5 s, 7 GB, 4 jobs:
+
+| Result (1580 crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 1436 (90.9%) | 1432 (90.6%) | 1382 (87.5%) |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict in 5 s | 140 (8.9%) | 144 (9.1%) | 194 (12.3%) |
+| rejected | 4 (0.3%) | 4 (0.3%) | 4 (0.3%) |
+
+The 6 crates of Ch4 and Ch31 that have a verdict with only one of the two ESBMCs under Bitwuzla have the same one with both in 30 s (2 to 10 s each).
+So no Bitwuzla verdict of these crates rested on the false proof; master was not run under Z3. CBMC was not run on the crates again; "expected" is
+the verdict the generators give. Kani has the same gap (model-checking/kani#5129), so it is no reference here; Miri is.
+
+**Time.** With free low bits in the address of a byte buffer, core's check that the ranges of `copy_nonoverlapping` are disjoint, a distance of two addresses,
+became slow to solve: 4 fixtures ran out of time in CI under Z3. Ranges in two objects are now disjoint without it, as a pointer that is dangling or leaves
+its object is reported by the accesses of the copy. `string_write_user_error_pass` takes 1 s under Z3, against 14 s on master and 46 s without this. The table was measured before this change.
+
+**Bounded evidence, and what is not proved.** The crates are bounded as their entries say; no challenge is solved. In a crate without `unsafe` code an
+allocation is still over-aligned if the element of some `Vec` is lowered with more alignment than rustc gives it (`Option<bool>`: 8), and so is a `Box` of such
+a value.
+
+Found on the way: a `Vec` of an enum with one variant is a false alarm in a crate with `unsafe` code, on master too (esbmc#14665).
+
+Next: esbmc#14665, then the list of the next entry.
+
+### Challenges 26, 27 and 29: slices of any length, copies of floats (PR vrs/float-copies-any-length)
+
+Status: done in this PR (`vrs/float-copies-any-length`, esbmc#14614), which also fixes esbmc#14633 and esbmc#14634. Named next by the entry above. The crates of these
+challenges had slices of 2 or 3 elements, and the challenges ask for any length, with `T` a primitive type.
+
+alloc copies the elements of a `Copy` type with one `copy_nonoverlapping`, so no loop invariant is needed. Integers, `bool` and `char` were one `memcpy` already; `f32` and `f64`
+were a loop over the elements, which symex unwound without bound. They are one `memcpy` now. Where symex cannot model it, whole floats are copied, as a float array cannot hold a
+partly copied NaN.
+
+**Found on the way, in shared code.** A `memmove` whose destination may be one of two objects copied twice if symex could model only one of them: a false proof, in C too
+(esbmc#14633). A copy of a part of an `f64` to another aborted in the solver (esbmc#14634).
+
+`scripts/vrs/any_length_slice_harnesses.py` writes 108 crates, 36 for each of `Rc`, `Arc` and `Box`: `from` a slice of each of 16 primitive types, `from` a `Vec<u32>` and
+`new_uninit_slice`, each with a `_fail` twin. The length is any from 1 to the largest that fits in an allocation; the source holds zeros and one nondeterministic value at a
+nondeterministic index, and the assertion is on a nondeterministic index.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `44e3a29b9` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 7 GB, 4 jobs:
+
+| Expected verdict | Bitwuzla, 60 s | Z3, 60 s |
+|---|---|---|
+| Ch26 `Rc`, 36 crates | 36 (100%), at most 29.3 s | 1 (2.8%) |
+| Ch27 `Arc`, 36 crates | 36 (100%), at most 23.4 s | 1 (2.8%) |
+| Ch29 `Box`, 36 crates | 36 (100%), at most 3.7 s | 21 (58.3%), at most 53.5 s |
+
+None has a wrong verdict or is rejected. The 85 without a verdict under Z3 run out of time, so those results rest on Bitwuzla alone; given more time Z3 proves the fixture
+`rc_from_slice_float_symbolic_length_pass` in 151 s.
+
+On master the 12 crates of `f32` and `f64` have no verdict in 8 s under Bitwuzla, and the loop never ends. The other 96 do not depend on this PR.
+
+Kani 0.69.0 was not run on the crates: CBMC's `memcpy` of a symbolic count loses elements that are not bytes. It denies `b[3] == 3` after `copy_nonoverlapping(a, b, n)` of
+`[u32; 4]` with `n == 4`, so it also gives the opposite verdict on the fixtures `unsafe_copy_float_symbolic_*`, where the native run agrees with ESBMC on every count.
+
+**Validation.** 22 Rust fixtures and 4 in C. The native run agrees with the 16 that it can decide. Miri reports undefined behaviour in the other 6 (`unsafe_copy_float_{align,bounds,dangling,null,overlap,uninit}_fail`),
+where the run does not stop at the same place. Kani agrees with the fixtures that panic and with the passing ones, but for the two above and the `rc_*` ones, where it had no verdict when it was stopped; of
+the 6 it fails 5 at core's own copy and has no default check for the uninitialised read.
+
+**What is proved.** With the allocator `Global`, for a slice of any length from 1, of every primitive number type, `bool` and `char`: alloc's own `RcFromSlice<T: Copy>::from_slice`,
+its `Arc` form and `Box::from` keep the length and the elements and have no undefined behaviour that ESBMC checks; so do `From<Vec<u32>>` and `new_uninit_slice` of `u32`. **No bound.**
+**What is not.** A source with more than one value that is not zero, `()`, pointers and references as `T`, elements with a `Clone` (`from_iter_exact` is a loop in alloc), `make_mut` and
+`to_rc_slice` of any length, and the payload of a copied NaN. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in
+`alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: `make_mut`, `try_from` and `str` of any length, which copy bytes as well; then `collect` and elements with a `Clone`, which need an invariant in alloc's loops.
+
+### Challenges 23 and 24: enums laid out as one variant (esbmc#14665)
+
+Status: done in this PR (`vrs/fix-14665-single-variant-enum`, esbmc#14683). Chosen by the rule that a wrong verdict outranks a missing feature: Ch23 and Ch24 ask for a
+generic `T`, and a valid `Vec` of an enum with one variant was reported as `array bounds violated` in a crate with `unsafe` code. This closes one of the types that the
+entry on esbmc#12851 excludes.
+
+rustc gives such an enum, and one whose other variants have no values (`Result<T, Infallible>`), no tag. The frontend kept a tag, so the value was larger than in Rust. It is
+now a struct of that variant's fields, also for the checks of uninitialised memory and invalid values, and raw pointer casts of it are accepted.
+
+`scripts/vrs/niche_element_harnesses.py` gains 88 crates: its 11 `Vec` operations over `enum { A(u8, u32) }`, `enum { Only }`, `Option` of `enum { A(u8, &u16) }` and
+`Result<u8, Infallible>`, each with a `_fail` twin and one read in `unsafe` code. **Bounded evidence:** 3 elements.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `9dd4a8810` with and without this PR, Linux x86_64, LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, `dedup` with `--incremental-bmc --max-k-step 8`, 60 s, 7 GB, at most 4 jobs:
+
+| 88 new crates | Master, Bitwuzla | Master, Z3 | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|---|
+| expected verdict | 55 (62.5%) | 54 (61.4%) | 88 (100%), at most 40.7 s | 86 (97.7%), at most 21.7 s |
+| wrong verdict (false alarms) | 33 (37.5%) | 32 (36.4%) | 0 | 0 |
+| none in 60 s (`dedup_single_ref`, `_fail`) | 0 | 2 (2.3%) | 0 | 2 (2.3%) |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for the 88. `dedup_single_ref` needs 40 s under Bitwuzla and ran out of time once beside other jobs.
+
+The 362 older crates of Ch23 (180), Ch24 (94) and this generator (88) under Bitwuzla, 20 s: 352 (97.2%) expected, 0 wrong, 10 without a verdict, which have none on
+master either (`append`, `extend_from_within`, `insert`, `remove` and `split_off` of the over-aligned element). They were not run under Z3.
+
+**What is proved.** For 3 elements of these four types, with any `u8` in them: the 11 operations of alloc itself give the expected result and have no undefined behaviour that
+ESBMC checks. **What is not.** Any length, and other types. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow,
+as for Challenge 30. Still laid out differently from Rust: enums with a pointer in one of several payloads (esbmc#13622), and types that hold one.
+
+Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
+
+### Challenges 26 and 27: `from_raw` and the count functions of `Rc<[T]>`, `Arc<[T]>` and their `str` forms (PR vrs/rc-arc-slice-from-raw)
+
+Status: done in this PR (`vrs/rc-arc-slice-from-raw`, esbmc#14723). Chosen by a survey of the functions that take or return a raw pointer in Challenges 26, 27 and 29, each on a sized value, a
+slice, a `str` and a `dyn` (116 crates, plain `esbmc main.rs`, Bitwuzla, 40 s). Every crate that is not rejected has the expected verdict:
+
+| Accepted, of 116 crates | Master | This PR |
+|---|---|---|
+| sized (29) | 29 | 29 |
+| slice (29) | 7 | 25 |
+| `str` (29) | 7 | 25 |
+| `dyn` (29) | 5 | 5 |
+
+Each challenge lists 12 unsafe functions. 8 of them (`from_raw`, `increment_strong_count`, `decrement_strong_count`, their `_in` forms, and `Weak::from_raw` and `from_raw_in`) take a
+pointer to a `T: ?Sized` and were rejected for a slice or a `str`. alloc's own bodies run now, after a check that the pointer is the data pointer of an allocation of the size and
+alignment that the length of the pointer gives, and that the strong count is not zero.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 80 crates: `from_raw`, the two count functions and `Weak::from_raw` of `Rc<[T]>` and `Arc<[T]>`, for `u8` to `u128`, each with a `_fail`
+twin. As in the older crates the length is any from 1 to the largest that fits in an allocation, and the slice holds zeros and one nondeterministic value at a nondeterministic index.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `dde356d02` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776`
+(unchanged, nothing is copied). Plain `esbmc main.rs`, 7 GB, 2 or 3 jobs beside other runs:
+
+| Expected verdict (80 new crates) | Master | This PR, Bitwuzla, 120 s | This PR, Z3, 20 s |
+|---|---|---|---|
+| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 24.1 s | 0, out of time |
+| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 43.0 s | 0, out of time |
+
+None has a wrong verdict. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates; on 30 of the 34 new fixtures Kani 0.69.0 gives the expected verdict for 23 (see
+`COVERAGE.md`).
+
+**What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and a pointer that `into_raw` or `as_ptr` returned: these functions keep the length, the
+elements and the counts, and have no undefined behaviour that ESBMC checks. The `_in` forms and `str` are checked for 2 elements only. **What is not.** `T: ?Sized` in general (`dyn`,
+structs with a slice tail), the strong count overflowing, a source with more than one value that is not zero, and `get_mut_unchecked` of a slice, which stays rejected. The functions have no
+contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Found on the way: a false proof on master, fixed here. The padding after a value that `Rc::new` or `Arc::new` moved in counted as initialised, so a read of it through `from_raw` of a
+larger type verified. The same read through the raw pointer alone is still missed (esbmc#14742). `vec_sort_by_cached_key_string_fail` has no verdict under Z3 4.8.12 on master too (esbmc#14740).
+
+Next: esbmc#14742, a wrong verdict. Then, by the survey: `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates), then `get_mut_unchecked` of a slice or `str` (4) and the `dyn` forms (24).
+
+### Challenges 26, 27 and 29: slice operations and strings of any length, `from_utf8_unchecked` (PR vrs/any-length-slice-operations)
+
+Status: done in this PR (`vrs/any-length-slice-operations`, esbmc#14739). Named next by the entry of esbmc#14614. The string crates need a `str` of any length, which a crate can only make
+with `str::from_utf8_unchecked`, and the driver rejected that call.
+
+The crate's calls of `str::from_utf8_unchecked`, its `_mut` form and `String::from_utf8_unchecked` now assert that the bytes are UTF-8, at one arbitrary index instead of in a loop. **Found on
+the way:** `str::get_unchecked` of a range that cuts a character was verified, though its documented contract excludes it. core does not check that and the result is no undefined behaviour of the
+language, so this is a missed contract violation, not a missed memory error. It is asserted now.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 130 crates, 48 for each of `Rc` and `Arc` and 34 for `Box`, for `u8`, `u32` and `i64`, each with a `_fail` twin: `make_mut` of a shared, a unique and a
+`Weak`-referenced slice, `downgrade` with `upgrade`, `from` a `Box`, `try_from` to an array of 4, `new_zeroed_slice`, `clone` and `into_vec` of a `Box`, and the conversions of `str`. The length is any from 1 to the
+largest that fits in an allocation. Run natively on 200 seeds with lengths up to 6, all 130 have the expected verdict.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `9f26b97de` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged,
+nothing is copied). Plain `esbmc main.rs`, 60 s, 7 GB, 4 jobs:
+
+| 130 new crates | Bitwuzla | Z3 |
+|---|---|---|
+| expected verdict: `Rc`, 48 | 41 (85.4%), at most 56.2 s | 1 (2.1%) |
+| expected verdict: `Arc`, 48 | 30 (62.5%), at most 25.0 s | 1 (2.1%) |
+| expected verdict: `Box`, 34 | 32 (94.1%), at most 19.0 s | 21 (61.8%), at most 52.9 s |
+| expected verdict, all | 103 (79.2%) | 23 (17.7%) |
+| wrong verdict | 0 | 0 |
+| none in 60 s | 25 (19.2%) | 105 (80.8%) |
+| rejected | 2 (1.5%) | 2 (1.5%) |
+
+Without this PR the 22 string crates are rejected at `from_utf8_unchecked`; 20 of them have their verdict now under Bitwuzla. The other 108 do not use what changed. So these results rest mostly on
+Bitwuzla alone. CBMC (Kani) was not run on the crates, for the reason in the entry of esbmc#14614: its `memcpy` of a symbolic count loses elements that are not bytes.
+
+**What stops the 27 under Bitwuzla.** In the 18 `make_mut` crates of `Arc` a copy falls back to the byte loop, which symex unwinds without bound. The 7 of `Rc` (`make_mut`, shared and with a `Weak`)
+have no verdict in 60 s; one of that kind was traced, and it reaches the solver. 2 are rejected at `From<String> for Box<str>`, for which rustc exports no MIR; `into_boxed_str` does the same.
+
+**What is proved** (Bitwuzla), **with no bound on the length**, for slices of zeros and one arbitrary value: `try_from`, `new_zeroed_slice`, `from` a `Box`, a `&str` and a `String`, `Rc<str>` to
+`Rc<[u8]>`, `upgrade` and the drop of one owner, each for `Rc` and `Arc`; `make_mut` of a unique `Rc`; `clone`, `into_vec`, `into_string` of a `Box`. They keep the length and the elements and have no undefined behaviour
+that ESBMC checks. **What is not.** Slices with more values that are not zero, other types, text with more than one byte that is not zero, and the crates in the table without a verdict. The functions have no contract annotations. No challenge is solved: a
+submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the copy in `Arc::make_mut` that falls back to the byte loop (18 crates), which may be the copy through a pointer with several targets of esbmc#14390, ranked first by esbmc#14645.
+
+### Challenges 17, 23, 24 and 25: `Vec`, slices and `VecDeque` of any length (PR vrs/realloc-any-length)
+
+Status: done in this PR (`vrs/realloc-any-length`, esbmc#14645). Chosen because these challenges ask for any length and their crates have 3 elements; `from_slice` of any length for
+`Rc` and `Arc`, named next above, is claimed by esbmc#14614.
+
+**The obstacle fixed here, in shared code.** A `realloc` whose size is not a constant copied the first 128 bytes and left the others nondeterministic: a false alarm for each
+`Vec` of any length that grows, and in C. The bytes are now copied by one array lambda. Solvers other than Bitwuzla, Z3 and cvc5, and `--array-flattener`, keep the old copy.
+
+`scripts/vrs/any_length_vec_harnesses.py` writes 180 crates: 45 public functions or uses of them, for `u8` and `u32`, each with a `_fail` twin. The length is any from 1 to a quarter of the
+largest that fits in an allocation; the `Vec` holds zeros and one nondeterministic value at a nondeterministic index, and the assertions are on a nondeterministic index. They
+call alloc's and core's own functions. Run natively on 300 seeds with lengths up to 6, all 180 have the expected verdict.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `71f590846` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, 4 GB, 3 or 4 jobs beside other runs:
+
+| 180 crates | Master, Bitwuzla, 30 s | This PR, Bitwuzla, 30 s | This PR, Z3, 60 s |
+|---|---|---|---|
+| expected verdict | 119 (66.1%) | 129 (71.7%) | 108 (60.0%) |
+| wrong verdict | 10 (5.6%), false alarms | 0 | 0 |
+| none: out of time or memory | 51 (28.3%) | 51 (28.3%) | 72 (40.0%) |
+| rejected | 0 | 0 | 0 |
+
+The 10 are `push`, `reserve`, `reserve_exact`, `shrink_to_fit` and `spare_capacity_mut`. For them and their twins, CBMC (Kani 0.69.0, mechanical copy, lengths up to 65536) gives the
+expected verdict on 20 of 20. With the full range CBMC stops with `vector::reserve` while it reports, so there is no verdict to compare. It was not run on the other 160.
+
+**What stops the 51 under Bitwuzla**, by crates:
+
+| First obstacle | Crates |
+|---|---|
+| a copy falls back to the byte loop, as its destination may be any of 2 or 4 heap arrays after a growth (esbmc#14390): `insert`, `append`, `extend_from_slice`, `extend_from_within`; `push_front`, `push_back`, `insert`, `append` of `VecDeque` | 32 |
+| a copy falls back to the byte loop, as its source is the stack buffer of core's `ptr_rotate_memmove`, a struct: `make_contiguous` of `VecDeque` | 4 |
+| `extend_with`, a loop in alloc: `resize` to a shorter length | 4 |
+| the solver, after symex: `remove`, `split_off`, `drain` of a middle range; `remove`, `rotate_left`, `split_off` of `VecDeque` | 11 |
+
+**What is proved** (Bitwuzla), **with no bound on the loops and any length in that range**, for `u8` and `u32`: the functions whose two crates have their verdict keep the length and
+the elements and have no undefined behaviour that ESBMC checks. Of Ch23's list: `from_raw_parts`, `into_boxed_slice`, `truncate`, `set_len`, `swap_remove`, `push`, `pop`, `clear`, `leak`,
+`spare_capacity_mut`, `deref`, `deref_mut`, `into_iter`, and `drain` of a prefix.
+**What is not.** A `Vec` with more than one value that is not zero, a generic `T`, elements with drop glue, and the crates in the table above. The functions have no contract annotations. No
+challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+The cause was traced 2027-01-02 in `memcpy_dynamic`, for the 34 crates without `_fail` that had no verdict in 10 s, on this PR merged with esbmc#14661 and esbmc#14683; a `_fail` twin is the same program but for its assertion.
+
+**Z3 4.8.12.** The CI job has it, not the 4.13.3 of the table. With it `format_debug_binary_heap_fail` lost its verdict (`unknown: incomplete`): the buffer of `format!` grows by a symbolic size, and the
+lambda was a quantified axiom. Z3 now gets its own array lambda, which has no quantifier, and the test is FAILED in 3 s. With it all Rust fixtures have their verdict under Z3 4.8.12 (120 s, 300 s for
+`THOROUGH`, 4 jobs) but `rc_from_slice_float_symbolic_length_pass`, which has none with master's copy either. The table was measured before this change.
+
+**Z3 from 4.8.15.** It gives up on that lambda (`incomplete (theory array)`) when a violation exists and the lambda is under a condition: `vec_sort_by_fail` lost its verdict under Z3 4.13.3, and so did a conditional
+`memmove` in C. 4.8.15, 4.8.16, 4.8.17, 4.12.2, 4.13.3 and 4.15.3 give up on the formula of that fixture; 4.8.10, 4.8.12, 4.8.14, 4.9.1 and 4.11.2 do not. These versions get the quantified axiom again, which
+the table was measured with. Measured 2027-01-02 on this PR merged with master `55f391029`: the 4555 Rust fixtures have their expected verdict under Z3 4.13.3, but for the 31 pinned to Bitwuzla, which were not run with it.
+
+Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
+verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.

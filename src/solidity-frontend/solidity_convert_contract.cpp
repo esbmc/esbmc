@@ -37,7 +37,7 @@ bool solidity_convertert::get_unbound_funccall(
   func_call.location() = f_sym.location;
   func_call.function() = symbol_expr(f_sym);
 
-  call = func_call;
+  call = std::move(func_call);
   return false;
 }
 
@@ -54,7 +54,8 @@ void solidity_convertert::get_static_contract_instance_ref(
   const std::string &c_name,
   exprt &new_expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   get_static_contract_instance_name(c_name, name, id);
   typet t = symbol_typet(prefix + c_name);
   new_expr = exprt("symbol", t);
@@ -67,7 +68,8 @@ void solidity_convertert::add_static_contract_instance(const std::string c_name)
 {
   log_debug("solidity", "\tAdd static instance of contract {}", c_name);
 
-  std::string ctor_ins_name, ctor_ins_id;
+  std::string ctor_ins_name;
+  std::string ctor_ins_id;
   get_static_contract_instance_name(c_name, ctor_ins_name, ctor_ins_id);
 
   // inheritance instance: make a copy of the static instance
@@ -174,7 +176,8 @@ void solidity_convertert::get_inherit_ctor_definition(
   const std::string c_name,
   exprt &new_expr)
 {
-  std::string fname, fid;
+  std::string fname;
+  std::string fid;
   get_inherit_ctor_definition_name(c_name, fname, fid);
 
   if (context.find_symbol(fid) != nullptr)
@@ -204,7 +207,7 @@ void solidity_convertert::get_inherit_ctor_definition(
   bool is_implicit_ctor = ctor_json.empty();
 
   auto old_current_functionName = current_functionName;
-  auto old_current_functionDecl = current_functionDecl;
+  const auto *old_current_functionDecl = current_functionDecl;
   ctor_json["id"] = 0;
   ctor_json["is_inherited"] = true;
   current_functionDecl = &ctor_json;
@@ -315,7 +318,8 @@ void solidity_convertert::get_inherit_static_contract_instance(
   symbolt &sym)
 {
   log_debug("solidity", "get inherit_static_contract_instance");
-  std::string ctor_ins_name, ctor_ins_id;
+  std::string ctor_ins_name;
+  std::string ctor_ins_id;
   get_inherit_static_contract_instance_name(
     bs_c_name, c_name, ctor_ins_name, ctor_ins_id);
 
@@ -355,7 +359,7 @@ void solidity_convertert::get_inherit_static_contract_instance(
   if (args_list.contains("arguments"))
   {
     // get param type
-    auto &decl_ref = find_constructor_ref(c_name);
+    const auto &decl_ref = find_constructor_ref(c_name);
     if (decl_ref.empty() || decl_ref.is_null())
     {
       log_error("cannot find ctor ref");
@@ -392,7 +396,7 @@ void solidity_convertert::get_inherit_static_contract_instance(
 
   call.arguments().push_back(true_exprt());
 
-  call.function() = new_expr;
+  call.function() = std::move(new_expr);
   call.set("constructor", 1);
   call.type() = symbol_typet(prefix + c_name);
   call.location().file(absolute_path);
@@ -420,7 +424,8 @@ void solidity_convertert::get_contract_mutex_expr(
   const exprt &this_expr,
   exprt &expr)
 {
-  std::string name, id;
+  std::string name;
+  std::string id;
   exprt _mutex;
   get_contract_mutex_name(c_name, name, id);
   if (context.find_symbol(id) == nullptr)
@@ -437,11 +442,12 @@ bool solidity_convertert::is_sol_builin_symbol(
   const std::string &cname,
   const std::string &name)
 {
-  std::string tx_name, tx_id;
+  std::string tx_name;
+  std::string tx_id;
   get_contract_mutex_name(cname, tx_name, tx_id);
   std::set<std::string> list = {
     "$address", "$codehash", "$balance", "$code", tx_name, "_ESBMC_bind_cname"};
-  if (list.count(name) != 0)
+  if (list.contains(name))
     return true;
 
   return false;
@@ -596,7 +602,8 @@ bool solidity_convertert::multi_transaction_verification(
     "Solidity", "@@@ performs transaction verification on contract {}", c_name);
 
   // 0. initialize "sol_main" body and while-loop body
-  codet func_body, while_body;
+  codet func_body;
+  codet while_body;
   static_lifetime_init(context, func_body);
   func_body.make_block();
   static_lifetime_init(context, while_body);
@@ -630,8 +637,8 @@ bool solidity_convertert::multi_transaction_verification(
 
   // while-loop statement:
   code_whilet code_while;
-  code_while.cond() = cond_expr;
-  code_while.body() = while_body;
+  code_while.cond() = std::move(cond_expr);
+  code_while.body() = std::move(while_body);
   func_body.move_to_operands(code_while);
 
   // construct _ESBMC_Main_Base
@@ -641,7 +648,7 @@ bool solidity_convertert::multi_transaction_verification(
   const std::string main_id = "sol:@C@" + c_name + "@F@" + main_name + "#";
   typet e_type = empty_typet();
   e_type.set("cpp_type", "void");
-  main_type.return_type() = e_type;
+  main_type.return_type() = std::move(e_type);
   const symbolt &_contract = *context.find_symbol(prefix + c_name);
   new_symbol.location = _contract.location;
   std::string debug_modulename = get_modulename_from_path(absolute_path);
@@ -723,7 +730,7 @@ bool solidity_convertert::register_harness_main(
   code_typet main_type;
   typet e_type = empty_typet();
   e_type.set("cpp_type", "void");
-  main_type.return_type() = e_type;
+  main_type.return_type() = std::move(e_type);
 
   new_symbol.location = contract.location;
   std::string debug_modulename =
@@ -808,7 +815,7 @@ bool solidity_convertert::multi_contract_verification_bound(
 
   code_switcht code_switch;
   code_switch.value() = nondet_uint_expr;
-  code_switch.body() = switch_body;
+  code_switch.body() = std::move(switch_body);
   func_body.move_to_operands(code_switch);
 
   std::string sol_id;

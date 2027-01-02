@@ -41,12 +41,22 @@ until a run panics, at most --random times. ESBMC reports the use of the stale
 pointer, and natively an assertion on that line or a later one fails instead. A
 SUCCESSFUL one also gets the --random runs if its inputs are exhausted.
 
-A `main` that returns `Err` has not failed: std prints the error and exits with status 1.
+A run that ends with an exit status of its own (`process::exit`, an `ExitCode` or an
+`Err` from `main`) has not failed. Kani reports `process::exit` as a failed check, so in
+its copy the call ends the path. `process::abort` names no line, natively or to Kani.
 
 A loop invariant is evaluated natively on entry to the loop only, and becomes
 Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
 `esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
 which no native run shows: only Kani checks it.
+
+A function contract that --enforce-contract or --replace-call-with-contract uses is
+checked natively where ESBMC checks it (see contracts.py), and becomes Kani's
+#[kani::requires(..)] and #[kani::ensures(..)]: `main` is the #[kani::proof_for_contract]
+of each enforced function in turn, or has a #[kani::stub_verified] for each replaced
+one. A source that contains `esbmc-oracle: abstracted` has a verdict that follows from a
+contract and not from the body of its function, which is what a native run shows: only
+Kani checks it.
 
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
@@ -63,6 +73,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from contracts import ABSTRACTED, CLAUSE, MESSAGES, Contracts
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
@@ -87,6 +99,12 @@ KANI_LOOPS = "#![feature(stmt_expr_attributes, proc_macro_hygiene)] "
 LEAK = "LeakSanitizer: detected memory leaks"
 FORGOTTEN = "dereference failure: forgotten memory"
 SIGSEGV = -11
+SIGABRT = -6
+ABORT = "abort"
+OVERFLOWED = "has overflowed its stack"
+CHOOSES_STATUS = re.compile(r"\bprocess::exit\b|\bExitCode\b")
+KANI_ABORT = "Function abort() was invoked"
+KANI_EXIT = "fn kani_exit(_: i32) -> ! { kani::assume(false); unreachable!() } "
 CLEANUP_ABORT = "panic in a destructor during cleanup"
 NON_UNWINDING = "thread caused non-unwinding panic"
 ECHO = re.compile(r"^esbmc-oracle: (\w+) (\S+)$", re.M)
@@ -109,6 +127,29 @@ ONCE = re.compile(r"\b(?:Once|OnceLock|LazyLock)\b")
 KANI_ONCE_UNWIND = 3
 # Loop iterations or recursion depth + 1, from each fixture's own bound.
 KANI_UNWIND = {
+    # core's skip search: its longest run of letters is 402, and of numeric characters 34.
+    "char_case_alphabetic_fail": 403,
+    "char_case_alphabetic_pass": 403,
+    "char_class_const_fail": 403,
+    "char_class_fn_pointer_fail": 403,
+    "char_class_fn_pointer_pass": 403,
+    "char_class_const_pass": 403,
+    "char_is_alphabetic_fail": 403,
+    "char_is_alphabetic_pass": 403,
+    "char_is_alphanumeric_fail": 403,
+    "char_is_alphanumeric_pass": 403,
+    "char_is_numeric_fail": 35,
+    "char_is_numeric_pass": 35,
+    "char_is_whitespace_fail": 403,
+    "char_is_whitespace_pass": 403,
+    "str_class_pattern_fail": 403,
+    "str_class_pattern_pass": 403,
+    "str_class_split_fail": 403,
+    "str_class_split_pass": 403,
+    "process_exit_loop_fail": 8,
+    "process_exit_loop_pass": 8,
+    "arc_default_slice_pass": 2,
+    "unsafe_arc_default_weak_from_raw_pass": 2,
     "box_new_fn_value_collect_fail": 4,
     "box_new_fn_value_collect_pass": 4,
     "format_debug_lazy_cell_fail": 34,
@@ -131,6 +172,16 @@ KANI_UNWIND = {
     "format_debug_ref_cell_pretty_pass": 60,
     "format_debug_ref_cell_symbolic_fail": 34,
     "format_debug_ref_cell_symbolic_pass": 34,
+    "io_read_to_string_fail": 4,
+    "io_read_to_string_pass": 6,
+    "io_read_until_fail": 6,
+    "io_read_until_pass": 6,
+    "io_user_reader_fail": 4,
+    "io_user_reader_pass": 6,
+    "io_user_writer_fail": 4,
+    "io_user_writer_pass": 4,
+    "io_vec_deque_pass": 4,
+    "io_write_slice_pass": 5,
     "vecdeque_append_box_pass": 6,
     "vecdeque_box_grow_fail": 6,
     "vecdeque_box_grow_pass": 6,
@@ -505,9 +556,26 @@ KANI_UNWIND = {
     "to_string_limits_fail": 22,
     "to_string_limits_pass": 22,
     "to_string_map_fail": 8,
+    "to_string_map_fn_pass": 8,
     "to_string_map_pass": 8,
     "to_string_wide_fail": 8,
     "to_string_wide_pass": 8,
+    "slice_sort_by_cached_key_calls_fail": 5,
+    "slice_sort_by_cached_key_calls_pass": 5,
+    "slice_sort_by_cached_key_fail": 5,
+    "slice_sort_by_cached_key_overflow_fail": 5,
+    "slice_sort_by_cached_key_padding_fail": 5,
+    "slice_sort_by_cached_key_pass": 5,
+    "slice_sort_by_cached_key_unit_key_pass": 5,
+    "slice_sort_by_cached_key_wide_fail": 5,
+    "slice_sort_by_cached_key_wide_pass": 5,
+    "slice_sort_by_cached_key_zst_pass": 5,
+    "vec_sort_by_cached_key_boxes_fail": 5,
+    "vec_sort_by_cached_key_boxes_pass": 5,
+    "vec_sort_by_cached_key_drop_fail": 5,
+    "vec_sort_by_cached_key_drop_pass": 5,
+    "vec_sort_by_cached_key_string_fail": 5,
+    "vec_sort_by_cached_key_string_pass": 5,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -613,10 +681,10 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    is 3 but the index is 3`, `an invalid value 0x2`) to the property ESBMC names, and ESBMC prints
     each placeholder of a formatted panic as `{}`, which matches any text."""
     pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
-    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
+    return re.fullmatch(rf"{pattern}(: .*| 0x[0-9a-f]+)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
@@ -677,7 +745,7 @@ def parse_desc(path):
     return lines[1], shlex.split(lines[2]), verdict
 
 
-def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
+def run(binary, inputs, seed=None, timeout=20, backtrace="0", chooses_status=False):
     env = dict(os.environ, ESBMC_ORACLE_INPUTS=",".join(inputs), RUST_BACKTRACE=backtrace)
     env.pop("ESBMC_ORACLE_SEED", None)
     if seed is not None:
@@ -694,7 +762,10 @@ def run(binary, inputs, seed=None, timeout=20, backtrace="0"):
     # A `main` that returns `Err` exits with status 1, which is no panic.
     returned_err = (proc.returncode == 1 and "panicked at" not in proc.stderr
                     and re.search(r"^Error: ", proc.stderr, re.MULTILINE))
-    return 0 if returned_err else proc.returncode, proc.stderr
+    # Neither is a status that a program chose which can choose one.
+    chosen = chooses_status and proc.returncode > 0 and not any(
+        mark in proc.stderr for mark in ("panicked at", "esbmc-oracle: need ", "LeakSanitizer"))
+    return 0 if returned_err or chosen else proc.returncode, proc.stderr
 
 
 class Fixture:
@@ -708,6 +779,8 @@ class Fixture:
         self.args = args
         text = (self.dir / self.source).read_text()
         self.not_inductive = NOT_INDUCTIVE in text
+        self.abstracted = ABSTRACTED in text
+        self.contracts = Contracts(text, self.flags)
         chars = {
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
@@ -718,6 +791,7 @@ class Fixture:
         self.literals = (ints | chars,
                          {float(m.replace("_", "")) for m in FLOAT_LITERAL.findall(text)})
         self.random_hasher = RANDOM_HASHER in text
+        self.chooses_status = CHOOSES_STATUS.search(text) is not None
         self.cex = None
 
     @staticmethod
@@ -763,7 +837,9 @@ class Fixture:
         names = list(
             dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
                           for m in EXTERN_STATIC.findall(block)))
-        if not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
+        if self.contracts:
+            text = self.contracts.native()
+        elif not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
             return self.dir / self.source
         text = self.extern_functions(text, False)
         defs = "".join(
@@ -845,14 +921,17 @@ class Fixture:
         self.cex = values, int(prop["line"]), prop["msg"].strip()
         return self.cex
 
+    def run(self, binary, inputs, seed=None, backtrace="0"):
+        return run(binary, inputs, seed, backtrace=backtrace, chooses_status=self.chooses_status)
+
     def check_failed(self, binary):
         values, line, msg = self.counterexample()
         for _ in range(max(1, self.args.random) if self.random_hasher else 1):
-            status, stderr = run(binary, values)
+            status, stderr = self.run(binary, values)
             if status != 0:
                 break
         panic = PANIC.search(stderr)
-        segfault = False
+        segfault = aborted = False
         if msg == FORGOTTEN:
             if status == 0 or panic or LEAK not in stderr:
                 return False, f"inputs {values}: no leak (exit {status})\n{stderr}"
@@ -861,17 +940,20 @@ class Fixture:
         # a failed unsafe-precondition check aborts without unwinding.
         elif status == SIGSEGV and msg.startswith("dereference failure"):
             segfault = True
+        elif status == SIGABRT and msg == ABORT and not panic and OVERFLOWED not in stderr:
+            aborted = True
         elif not panic or (status != 101 and CLEANUP_ABORT not in stderr
                            and NON_UNWINDING not in stderr):
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
-        # The havoc of a loop with an invariant also draws values after them.
+        # The havoc of a loop with an invariant also draws values after them, and so
+        # does a call that its contract replaces.
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
         # functions the frontend models as an enclosure, or stores a float in a
         # union; ESBMC draws the results, or the bits of a NaN, after the
         # inputs, and natively the library or the hardware computes them.
-        if self.invariants or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
+        if self.invariants or self.contracts or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
@@ -881,6 +963,8 @@ class Fixture:
             return True, f"inputs {values} leak: {LEAK}"
         if segfault:
             return True, f"inputs {values} fault natively (SIGSEGV): {msg}"
+        if aborted:
+            return True, f"inputs {values} abort natively (SIGABRT)"
         if (self.random_hasher and panic["file"].endswith(f"/{self.source}")
                 and int(panic["line"]) >= line):
             return True, (f"inputs {values} may panic at line {panic['line']} with "
@@ -889,13 +973,18 @@ class Fixture:
         # ESBMC reports the crate's line that called it, the backtrace's
         # innermost frame in the fixture.
         if panic["file"].startswith("/rustc/"):
-            _, trace = run(binary, values, backtrace="1")
+            _, trace = self.run(binary, values, backtrace="1")
             frame = re.search(rf"/{re.escape(self.source)}:(\d+):\d+$", trace, re.M)
             if frame and int(frame[1]) == line and same_property(panic["msg"], msg):
                 return True, f"inputs {values} panic in a call at line {line}: {msg}"
         # ESBMC reports a base case at the loop, not at the invariant.
         if msg in KANI_INVARIANT and panic["msg"] == msg:
             return True, f"inputs {values} break the invariant on entry"
+        # ESBMC reports a postcondition, and the precondition of a call through a
+        # pointer, at the first clause of the contract.
+        if msg in MESSAGES and panic["msg"] == msg and (msg == MESSAGES[1] or int(
+                panic["line"]) in self.contracts.lines):
+            return True, f"inputs {values} break the {msg.replace(' ', ': ')}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -908,7 +997,7 @@ class Fixture:
         failures = []
         pending = {}
         with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
-            pending[pool.submit(run, binary, [])] = []
+            pending[pool.submit(self.run, binary, [])] = []
             while pending:
                 done, _ = concurrent.futures.wait(pending,
                                                   return_when=concurrent.futures.FIRST_COMPLETED)
@@ -923,7 +1012,7 @@ class Fixture:
                             pool.shutdown(cancel_futures=True)
                             return None
                         for v in values:
-                            pending[pool.submit(run, binary, prefix + [v])] = prefix + [v]
+                            pending[pool.submit(self.run, binary, prefix + [v])] = prefix + [v]
                         continue
                     runs += 1
                     if status == 0:
@@ -949,7 +1038,7 @@ class Fixture:
             kind += f", wide boundary + {self.args.random} random"
             with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
                 seeds = {
-                    pool.submit(run, binary, [], seed): seed
+                    pool.submit(self.run, binary, [], seed): seed
                     for seed in range(self.args.random)
                 }
                 for future in concurrent.futures.as_completed(seeds):
@@ -977,23 +1066,46 @@ class Fixture:
         return self.check_successful(binary)
 
     def check_kani(self, workdir):
-        text = self.extern_functions((self.dir / self.source).read_text(), True)
+        """Kani's verdict: with contracts to enforce, that of a proof of each, which
+        fails if one does."""
+        for target in self.contracts.enforced[:-1]:
+            ok, detail = self.run_kani(workdir, target, "SUCCESSFUL")
+            if not ok and self.verdict == "SUCCESSFUL":
+                return ok, detail
+            if not ok:
+                return self.run_kani(workdir, target, self.verdict)
+        return self.run_kani(workdir, (self.contracts.enforced or [None])[-1], self.verdict)
+
+    def run_kani(self, workdir, target, expected):
+        text, proof = (self.dir / self.source).read_text(), "#[kani::proof]"
+        if self.contracts:
+            text, proof = self.contracts.kani(target)
+        else:
+            text = CLAUSE.sub("", text)
+        text = self.extern_functions(text, True)
         text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
         text = text.replace("esbmc::assume", "kani::assume")
         prints = PRINT.search(text)
         flags = ["-Zloop-contracts"] if self.invariants else []
         flags += ["-Zprint-formatting"] if prints else []
+        flags += ["-Zfunction-contracts", "-Zstubbing"] if self.contracts else []
         text = LOOP_INVARIANT.sub(
             r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else None)
         if unwind is None and ONCE.search(text):
             unwind = KANI_ONCE_UNWIND
-        attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
+        attrs = proof + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
         if "dbg!" in text:
             text = KANI_DBG + text
+        # Kani names the crate after the file.
+        text = re.sub(r"^#!\[crate_name = .*\]$", "", text, flags=re.M)
+        # With its own `mod std`, a fixture calls std's function by `::std`.
+        name = "::std::process::exit" if "mod std " in text else "std::process::exit"
+        if name in text:
+            text = KANI_EXIT + text.replace(name, "crate::kani_exit")
         harness = Path(workdir) / f"{self.name}_kani.rs"
         harness.write_text(text)
         env = {**os.environ, "RUSTFLAGS": f"--edition={self.edition()}"}
@@ -1008,9 +1120,9 @@ class Fixture:
         verdict = KANI_VERDICT.search(out)
         if not verdict:
             return False, f"Kani gave no verdict:\n{out[-2000:]}"
-        if verdict[1] != self.verdict:
+        if verdict[1] != expected:
             return False, f"Kani: VERIFICATION {verdict[1]}"
-        if self.verdict == "SUCCESSFUL":
+        if expected == "SUCCESSFUL":
             return True, "Kani: VERIFICATION SUCCESSFUL"
         _, line, msg = self.counterexample()
         failed = KANI_FAILED.search(out)
@@ -1019,6 +1131,15 @@ class Fixture:
         if msg in KANI_INVARIANT:
             ok = failed["msg"].startswith(KANI_INVARIANT[msg])
             return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
+        # Kani names a clause by its text, or the panic of one.
+        panicked = failed["msg"].removeprefix("contract clause panics: ")
+        if panicked != failed["msg"] and same_kani_property(panicked, msg):
+            return True, f"Kani: {failed['msg']}"
+        if msg in MESSAGES:
+            of_result = failed["msg"].startswith("|")
+            return of_result == (msg == MESSAGES[1]), f"Kani fails the clause {failed['msg']!r}"
+        if msg == ABORT and failed["msg"] == KANI_ABORT:
+            return True, "Kani fails at the abort"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
             return False, (f"Kani failed line {failed['line']} {failed['msg']!r}; "
                            f"ESBMC reported line {line} {msg!r}")
@@ -1070,13 +1191,17 @@ def main():
                 counts["skipped"] += 1
                 print(f"SKIP     {name}: no verdict expected", flush=True)
                 continue
-            try:
-                ok, detail = fixture.check(workdir)
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                ok, detail = False, str(e)
-            counts["agree" if ok else "disagree"] += 1
-            tag = "AGREE   " if ok else "DISAGREE"
-            print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
+            if fixture.abstracted:
+                counts["skipped"] += 1
+                print(f"SKIP     {name}: only Kani checks it", flush=True)
+            else:
+                try:
+                    ok, detail = fixture.check(workdir)
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    ok, detail = False, str(e)
+                counts["agree" if ok else "disagree"] += 1
+                tag = "AGREE   " if ok else "DISAGREE"
+                print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
             if args.kani and not (fixture.leaks and fixture.verdict == "FAILED"):
                 try:
                     ok, detail = fixture.check_kani(workdir)

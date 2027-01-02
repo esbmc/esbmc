@@ -16,7 +16,7 @@ symbol_id symbol_id::from_string(const std::string &str)
 
   const std::string prefix = "py:";
   // Check if the string starts with the expected prefix
-  if (str.rfind(prefix, 0) != 0)
+  if (!str.starts_with(prefix))
     return id; // Invalid prefix, return empty symbol_id
 
   id.set_prefix(prefix);

@@ -70,12 +70,7 @@ bool is_empty_literal(const nlohmann::json &node)
 
 exprt function_call_expr::combine_truthiness(exprt acc, exprt next, ReduceOp op)
 {
-  // V.3: build the any/all reduction fold in IREP2.
-  expr2tc a2, n2;
-  migrate_expr(acc, a2);
-  migrate_expr(next, n2);
-  return migrate_expr_back(
-    op == ReduceOp::Any ? or2tc(a2, n2) : and2tc(a2, n2));
+  return op == ReduceOp::Any ? build_or(acc, next) : build_and(acc, next);
 }
 
 exprt function_call_expr::handle_input() const
@@ -139,7 +134,7 @@ exprt function_call_expr::build_nondet_call() const
   const std::string &func_name = function_id_.get_function();
 
   // Function name pattern: nondet_(type). e.g: nondet_bool(), nondet_int()
-  size_t underscore_pos = func_name.rfind("_");
+  size_t underscore_pos = func_name.rfind('_');
   std::string type = func_name.substr(underscore_pos + 1);
 
   if (type == "str")
@@ -509,8 +504,8 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   if (
     call.value("_type", "") != "Call" ||
     call["func"].value("_type", "") != "Name" ||
-    converter_.guessed_return_functions_.count(
-      call["func"]["id"].get<std::string>()) == 0)
+    !converter_.guessed_return_functions_.contains(
+      call["func"]["id"].get<std::string>()))
     return;
   const std::string message =
     "Unsupported: the type of a value returned by a function whose return "
@@ -518,11 +513,50 @@ void function_call_expr::refuse_isinstance_on_guessed_return(
   plant_unsupported(message);
 }
 
-/// isinstance(x, list) for a `void *` x read out of a list: the element's
-/// type_id, which record_item_type stored, is the list type's, and x is not
-/// None or a list marked as a tuple. Empty when no type_id was stored.
-std::optional<exprt>
-function_call_expr::isinstance_list_item(const exprt &obj) const
+/// The Python types whose values a list object of the model holds, tuple(x)
+/// aside.
+static bool is_list_kind(const std::string &type_name)
+{
+  return type_name == "list" || type_name == "set";
+}
+
+/// Whether @p list, which may be None, is of the kind @p type_name, list or
+/// set. The model keeps both in a list object, and tuple(x) as well (#8777).
+exprt function_call_expr::list_kind_check(
+  const exprt &list,
+  const std::string &type_name) const
+{
+  python_list model(converter_, call_);
+  const exprt is_set = model.build_is_set_call(list);
+  if (type_name == "set")
+    return is_set;
+  expr2tc list2, set2;
+  migrate_expr(list, list2);
+  migrate_expr(is_set, set2);
+  return migrate_expr_back(and2tc(
+    notequal2tc(list2, gen_zero(list2->type)),
+    and2tc(not2tc(model.build_is_tuple_call2(list)), not2tc(set2))));
+}
+
+/// @p is_type, whether @p obj points to a list object, and for a `void *`
+/// @p obj also whether that object is of the kind @p type_name.
+exprt function_call_expr::refine_list_kind(
+  const exprt &is_type,
+  const exprt &obj,
+  const std::string &type_name) const
+{
+  if (!is_list_kind(type_name) || !python_expr::is_void_pointer(obj.type()))
+    return is_type;
+  const exprt list = typecast_exprt(obj, type_handler_.get_list_type());
+  return and_exprt(is_type, list_kind_check(list, type_name));
+}
+
+/// isinstance(x, list) or isinstance(x, set) for a `void *` x read out of a
+/// list: the element's type_id, which record_item_type stored, is the list
+/// type's, and x is of that kind. Empty when no type_id was stored.
+std::optional<exprt> function_call_expr::isinstance_list_item(
+  const exprt &obj,
+  const std::string &type_name) const
 {
   const symbolt *item_type_id =
     obj.is_symbol() && python_expr::is_void_pointer(obj.type())
@@ -549,19 +583,15 @@ function_call_expr::isinstance_list_item(const exprt &obj) const
     converter_.current_block->copy_to_operands(refusal, code_assumet(typed));
   }
   const exprt list = typecast_exprt(obj, list_type);
-  const expr2tc tuple2 =
-    python_list(converter_, call_).build_is_tuple_call2(list);
-  expr2tc list2;
-  migrate_expr(list, list2);
-  return migrate_expr_back(and2tc(
-    equality2tc(type_id2, list_id2),
-    and2tc(notequal2tc(list2, gen_zero(list2->type)), not2tc(tuple2))));
+  expr2tc kind2;
+  migrate_expr(list_kind_check(list, type_name), kind2);
+  return migrate_expr_back(and2tc(equality2tc(type_id2, list_id2), kind2));
 }
 
-/// isinstance(obj, list) or isinstance(obj, tuple) when either answer comes
-/// from the list model: a list that tuple(x) built is marked as a tuple
-/// (#8777), and None is neither. Empty for any other check, and for a
-/// parameter whose type was lost (`void *`), which may point to a list.
+/// isinstance(obj, list), isinstance(obj, set) or isinstance(obj, tuple) when
+/// the answer comes from the list model: a set and a list that tuple(x) built
+/// are marked (#8777), and None is none of them. Empty for any other check, and
+/// for a parameter whose type was lost (`void *`), which may point to a list.
 std::optional<exprt> function_call_expr::list_isinstance(
   const exprt &obj,
   const std::string &type_name) const
@@ -582,23 +612,20 @@ std::optional<exprt> function_call_expr::list_isinstance(
       return type_handler_.is_numeric_scalar_type(obj.type())
                ? std::optional<exprt>(false_exprt())
                : std::nullopt;
-    if (type_name != "list")
+    if (!is_list_kind(type_name))
       return std::nullopt;
-    if (std::optional<exprt> item = isinstance_list_item(obj))
+    if (std::optional<exprt> item = isinstance_list_item(obj, type_name))
       return item;
-    return untyped_parameter ? std::nullopt
-                             : std::optional<exprt>(false_exprt());
+    return untyped_parameter || type_name == "set"
+             ? std::nullopt
+             : std::optional<exprt>(false_exprt());
   }
-  if (type_name != "list" && type_name != "tuple")
-    return std::nullopt;
-  const expr2tc tuple2 =
-    python_list(converter_, call_).build_is_tuple_call2(obj);
   if (type_name == "tuple")
-    return migrate_expr_back(tuple2);
-  expr2tc obj2;
-  migrate_expr(obj, obj2);
-  return migrate_expr_back(
-    and2tc(notequal2tc(obj2, gen_zero(obj2->type)), not2tc(tuple2)));
+    return migrate_expr_back(
+      python_list(converter_, call_).build_is_tuple_call2(obj));
+  return is_list_kind(type_name)
+           ? std::optional<exprt>(list_kind_check(obj, type_name))
+           : std::nullopt;
 }
 
 /// isinstance(obj, str) answered from obj's static type. get_typet("str")
@@ -714,7 +741,7 @@ exprt function_call_expr::bind_isinstance_call(exprt &obj_expr) const
   if (binding.is_nil())
     throw std::runtime_error(
       "isinstance() on a call result is not supported here");
-  obj_expr = result;
+  obj_expr = std::move(result);
   return binding;
 }
 
@@ -751,7 +778,7 @@ static exprt tagged_isinstance_operand(
   if (types.is_tagged_scalar_type(obj.type()))
     return obj;
   static const std::set<std::string> scalars = {"bool", "int", "float", "str"};
-  if (!scalars.count(type_name))
+  if (!scalars.contains(type_name))
     return nil_exprt();
   return list_item_of_scalar_read(obj, types.get_tagged_object_type(), ns);
 }
@@ -842,7 +869,8 @@ void function_call_expr::plant_untyped_isinstance_refusal(
     !python_expr::is_void_pointer(operand.type()) ||
     !tests_type_of(answer, operand) || !converter_.can_emit_runtime_guard())
     return;
-  expr2tc value, untyped;
+  expr2tc value;
+  expr2tc untyped;
   migrate_expr(operand, value);
   untyped = gen_zero(pointer_type2tc(get_empty_type()));
   const exprt traced = migrate_expr_back(isinstance2tc(value, untyped));
@@ -1010,10 +1038,12 @@ exprt function_call_expr::handle_isinstance() const
 
     // V.3: build the isinstance node in IREP2 (isinstance2t is a 2-operand
     // custom kind with forward/back migrate arms since #3289).
-    expr2tc obj2, t2;
+    expr2tc obj2;
+    expr2tc t2;
     migrate_expr(obj_expr, obj2);
     migrate_expr(t, t2);
-    return migrate_expr_back(isinstance2tc(obj2, t2));
+    const exprt is_type = migrate_expr_back(isinstance2tc(obj2, t2));
+    return refine_list_kind(is_type, obj_expr, type_name);
   };
 
   if (types.empty())
@@ -1122,8 +1152,7 @@ static bool is_plain_identifier(const std::string &name)
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
   return !name.empty() && !std::isdigit(static_cast<unsigned char>(name[0])) &&
-         std::all_of(name.begin(), name.end(), word) &&
-         name.find("__") == std::string::npos;
+         std::all_of(name.begin(), name.end(), word) && !name.contains("__");
 }
 
 /// Whether @p node, a single AST node, could bind @p name: an attribute or
@@ -1137,15 +1166,15 @@ static bool binds_name(const nlohmann::json &node, const std::string &name)
   const bool stores =
     node.contains("ctx") && node["ctx"].value("_type", "") != "Load";
   if (type == "Attribute")
-    return hooks.count(node["attr"].get<std::string>()) ||
+    return hooks.contains(node["attr"].get<std::string>()) ||
            (stores && node["attr"] == name);
   if (type == "Name")
-    return hooks.count(node["id"].get<std::string>()) ||
+    return hooks.contains(node["id"].get<std::string>()) ||
            (stores && node["id"] == name);
   for (const char *key : {"name", "asname", "rest"})
     if (
       node.contains(key) && node[key].is_string() &&
-      (node[key] == name || hooks.count(node[key].get<std::string>())))
+      (node[key] == name || hooks.contains(node[key].get<std::string>())))
       return true;
   return false;
 }
@@ -1217,7 +1246,7 @@ user_class_of(const typet &type, const nlohmann::json &ast)
   if (type.id() != "symbol")
     return nullptr;
   const std::string tag = type.identifier().as_string();
-  if (tag.rfind("tag-", 0) != 0)
+  if (!tag.starts_with("tag-"))
     return nullptr;
   const nlohmann::json *cls = find_user_class(tag.substr(4), ast);
   if (!cls)
@@ -1360,7 +1389,7 @@ static bool runs_call(const nlohmann::json &node, const nlohmann::json &call)
   if (node.is_object())
   {
     const std::string type = node.value("_type", "");
-    if (deferred.count(type))
+    if (deferred.contains(type))
       return false;
     if (
       type == "Call" && node.value("lineno", -1) == call.value("lineno", -2) &&
@@ -1417,7 +1446,7 @@ static bool may_intercept(const nlohmann::json &node, const std::string &attr)
     const std::string name = type == "Name"        ? node.value("id", "")
                              : type == "Attribute" ? node.value("attr", "")
                                                    : node.value("name", "");
-    if (hooks.count(name) || (type == "FunctionDef" && name == attr))
+    if (hooks.contains(name) || (type == "FunctionDef" && name == attr))
       return true;
   }
   if (!node.is_object() && !node.is_array())
@@ -1918,7 +1947,7 @@ static std::vector<std::string> class_ancestors(
     ancestors.push_back(c);
 
     if (c == "bool")
-      work.push_back("int");
+      work.emplace_back("int");
 
     const auto cls_node = json_utils::find_class(ast["body"], c);
     if (!cls_node.empty() && cls_node.contains("bases"))
@@ -1982,9 +2011,11 @@ static bool is_subclass(
 
   const std::string abc = target.substr(abc_prefix.size());
   for (const std::string &c : ancestors)
-    if (const auto *supers = abc_supers(c))
-      if (std::find(supers->begin(), supers->end(), abc) != supers->end())
-        return true;
+    if (
+      const auto *supers = abc_supers(c);
+      supers &&
+      (std::find(supers->begin(), supers->end(), abc) != supers->end()))
+      return true;
 
   const auto *methods = abc_hook_methods(target);
   return methods &&
@@ -2052,7 +2083,7 @@ bool function_call_expr::is_callable_name(const std::string &name) const
   // A builtin function such as len or print, unless the program may rebind
   // its name (a star import can too).
   if (
-    python_annotation_intrinsics::builtin_functions().count(name) &&
+    python_annotation_intrinsics::builtin_functions().contains(name) &&
     json_utils::count_name_bindings(ast, name) == 0 &&
     json_utils::count_name_bindings(ast, "*") == 0)
     return true;
@@ -2168,7 +2199,9 @@ exprt function_call_expr::handle_pow() const
         return -*v;
     return std::nullopt;
   };
-  std::optional<BigInt> bb = as_int(base), eb = as_int(exp), mb = as_int(mod);
+  std::optional<BigInt> bb = as_int(base);
+  std::optional<BigInt> eb = as_int(exp);
+  std::optional<BigInt> mb = as_int(mod);
   if (!bb || !eb || !mb)
     return converter_.get_exception_handler().gen_exception_raise(
       "NotImplementedError",
@@ -2265,7 +2298,7 @@ exprt function_call_expr::handle_abs(nlohmann::json &arg) const
     // Convert the constant into an expression with the appropriate type
     typet t = type_handler_.get_typet(arg["type"], 0);
     exprt expr = converter_.get_expr(arg);
-    expr.type() = t;
+    expr.type() = std::move(t);
     return expr;
   }
 
@@ -2428,7 +2461,7 @@ exprt function_call_expr::handle_round(nlohmann::json &arg) const
       arg["type"] = "float";
       typet t = type_handler_.get_typet("float", 0);
       exprt expr = converter_.get_expr(arg);
-      expr.type() = t;
+      expr.type() = std::move(t);
       return expr;
     }
   }
@@ -2485,7 +2518,7 @@ exprt function_call_expr::handle_complex() const
     return converter_.get_exception_handler().gen_exception_raise(
       "ValueError", msg);
   };
-  auto zero = []() -> exprt { return from_double(0.0, double_type()); };
+  auto zero = [] -> exprt { return from_double(0.0, double_type()); };
   auto normalize_numeric_expr_for_complex = [this](exprt value) -> exprt {
     return converter_.get_complex_handler().normalize_numeric_expr(value);
   };
@@ -2633,7 +2666,8 @@ exprt function_call_expr::handle_complex() const
         "complex", kw_vals, {"real", "imag"});
 
       if (
-        auto *real_kw = string_call_utils::find_keyword_value(kw_vals, "real"))
+        const auto *real_kw =
+          string_call_utils::find_keyword_value(kw_vals, "real"))
       {
         if (real_json != nullptr)
           return raise_type_error(
@@ -2641,7 +2675,8 @@ exprt function_call_expr::handle_complex() const
         real_json = real_kw;
       }
       if (
-        auto *imag_kw = string_call_utils::find_keyword_value(kw_vals, "imag"))
+        const auto *imag_kw =
+          string_call_utils::find_keyword_value(kw_vals, "imag"))
       {
         if (imag_json != nullptr)
           return raise_type_error(
@@ -2678,7 +2713,8 @@ exprt function_call_expr::handle_complex() const
     std::string text;
     if (extract_constant_string(*real_json, text))
     {
-      double real = 0.0, imag = 0.0;
+      double real = 0.0;
+      double imag = 0.0;
       if (!complex_utils::parse_complex_string(text, real, imag))
         return raise_value_error("complex() arg is a malformed string");
       return make_complex(
@@ -2719,7 +2755,8 @@ exprt function_call_expr::handle_complex() const
           auto value_opt = extract_string_from_symbol(sym);
           if (value_opt)
           {
-            double real = 0.0, imag = 0.0;
+            double real = 0.0;
+            double imag = 0.0;
             if (!complex_utils::parse_complex_string(*value_opt, real, imag))
               return raise_value_error("complex() arg is a malformed string");
             return make_complex(
@@ -2748,7 +2785,8 @@ exprt function_call_expr::handle_complex() const
               -> std::optional<std::pair<double, double>> {
               if (!text)
                 return std::nullopt;
-              double real = 0.0, imag = 0.0;
+              double real = 0.0;
+              double imag = 0.0;
               if (!complex_utils::parse_complex_string(*text, real, imag))
                 return std::nullopt;
               return std::make_pair(real, imag);
@@ -3107,6 +3145,20 @@ typet common_min_max_type(
 }
 } // namespace
 
+exprt function_call_expr::bind_min_max_operand(const exprt &operand) const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  symbolt &tmp =
+    converter_.create_tmp_symbol(call_, "$min_max$", operand.type(), exprt());
+  code_declt decl(build_symbol(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(build_symbol(tmp), operand);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  return build_symbol(tmp);
+}
+
 /// The selection chain reads an operand in a comparison and again as the
 /// result, so when one operand has a side effect, each non-constant operand is
 /// evaluated once, left to right, into a temporary.
@@ -3118,21 +3170,9 @@ void function_call_expr::bind_min_max_operands(std::vector<exprt> &exprs) const
       return has_side_effect(e);
     }))
     return;
-  const locationt location = converter_.get_location_from_decl(call_);
   for (exprt &e : exprs)
-  {
-    if (e.is_constant())
-      continue;
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), e);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    e = build_symbol(tmp);
-  }
+    if (!e.is_constant())
+      e = bind_min_max_operand(e);
 }
 
 exprt function_call_expr::handle_min_max(
@@ -3193,13 +3233,15 @@ exprt function_call_expr::handle_min_max(
           // (min((3, 2.5)) wrongly became 2, not 2.5).
           // c_implicit_typecast_arithmetic is a no-op when the types already
           // match, so the same-type case stays byte-identical.
-          exprt elem_r = elem, result_r = result;
+          exprt elem_r = elem;
+          exprt result_r = result;
           if (elem_r.type() != result_r.type())
             c_implicit_typecast_arithmetic(elem_r, result_r, converter_.ns);
           if (elem_r.type() == result_r.type())
           {
             const type2tc rt2 = migrate_type(elem_r.type());
-            expr2tc elem2, result2;
+            expr2tc elem2;
+            expr2tc result2;
             migrate_expr(elem_r, elem2);
             migrate_expr(result_r, result2);
             expr2tc cond = comparison_op == exprt::i_lt
@@ -3241,24 +3283,24 @@ exprt function_call_expr::handle_min_max(
   // is dropped, matching the pre-existing single-iterable fallback, but we
   // must not reject these calls outright: doing so aborts conversion of any
   // branch containing such a call even when that branch is unreachable.
-  bool has_key_kwarg = false;
-  if (call_.contains("keywords"))
-    for (const auto &kw : call_["keywords"])
-      if (kw.value("arg", "") == "key")
-      {
-        has_key_kwarg = true;
-        break;
-      }
-  if (has_key_kwarg)
-    if (std::optional<exprt> selected = select_by_len_key(exprs, comparison_op))
-      return *selected;
+  const nlohmann::json keywords =
+    call_.value("keywords", nlohmann::json::array());
+  const bool has_key_kwarg =
+    std::ranges::any_of(keywords, [](const nlohmann::json &kw) {
+      return kw.value("arg", "") == "key";
+    });
+  // Strs and tuples are selected by their own order.
+  if (
+    std::optional<exprt> selected = has_key_kwarg
+                                      ? select_by_len_key(exprs, comparison_op)
+                                      : select_by_order(exprs, comparison_op))
+    return *selected;
 
   // The comparison chain below lowers to arithmetic </> over the operands,
-  // which is only meaningful for numeric (and bool) values. Over strings,
-  // tuples or lists it builds a bitvector/pointer comparison that the SMT
-  // backend rejects in compute_pointer_offset (a crash) or that silently
-  // yields a wrong result. Reject those cleanly and point at the single-
-  // iterable form, which the model handles lexicographically.
+  // which is only meaningful for numeric (and bool) values. Over lists it
+  // builds a pointer comparison that the SMT backend rejects in
+  // compute_pointer_offset (a crash) or that silently yields a wrong result.
+  // Reject those cleanly and point at the single-iterable form.
   if (!has_key_kwarg)
     for (const exprt &e : exprs)
     {
@@ -3296,10 +3338,12 @@ exprt function_call_expr::select_min_max(
   // `best` is a float, so once it holds a rounded int a later comparison may be
   // wrong. No float lies strictly between an int and its nearest float, so the
   // operand selected then is again an int that `exact` refuses.
-  expr2tc best, exact;
+  expr2tc best;
+  expr2tc exact;
   for (const exprt &e : exprs)
   {
-    expr2tc operand, value;
+    expr2tc operand;
+    expr2tc value;
     migrate_expr(e, operand);
     migrate_expr(
       base_type_eq(e.type(), result_type, converter_.ns)
@@ -3347,6 +3391,64 @@ exprt function_call_expr::select_min_max(
   return migrate_expr_back(best);
 }
 
+std::vector<exprt>
+function_call_expr::str_pointers(const std::vector<exprt> &exprs) const
+{
+  std::vector<exprt> strs;
+  strs.reserve(exprs.size());
+  for (const exprt &e : exprs)
+  {
+    strs.push_back(
+      e.type().is_array()
+        ? build_address_of(build_index(e, from_integer(0, size_type())))
+        : e);
+    const typet &type = strs.back().type();
+    if (
+      !type.is_pointer() || !type_utils::is_char_storage(type.subtype()) ||
+      !base_type_eq(type, strs[0].type(), converter_.ns))
+      return {};
+  }
+  return strs;
+}
+
+std::optional<exprt> function_call_expr::select_by_order(
+  const std::vector<exprt> &exprs,
+  irep_idt comparison_op) const
+{
+  if (!converter_.can_emit_operand_statement())
+    return std::nullopt;
+  const bool tuples = std::ranges::all_of(exprs, [&](const exprt &e) {
+    return tuple_handler::is_tuple_type(converter_.ns.follow(e.type())) &&
+           base_type_eq(e.type(), exprs[0].type(), converter_.ns);
+  });
+  std::vector<exprt> values = tuples ? exprs : str_pointers(exprs);
+  if (values.empty())
+    return std::nullopt;
+  for (exprt &v : values)
+    v = bind_min_max_operand(v);
+
+  const std::string op = comparison_op == exprt::i_lt ? "Lt" : "Gt";
+  exprt best = values[0];
+  for (size_t i = 1; i < values.size(); ++i)
+  {
+    exprt lhs = values[i];
+    exprt rhs = best;
+    exprt better = tuples
+                     ? converter_.handle_tuple_operations(op, lhs, rhs, call_)
+                     : converter_.handle_string_comparison(op, lhs, rhs, call_);
+    if (better.is_nil())
+    {
+      if (tuples)
+        return std::nullopt;
+      // The comparison left `strcmp(...)` and 0 in the operands.
+      better = exprt(comparison_op, bool_type());
+      better.copy_to_operands(lhs, rhs);
+    }
+    best = bind_min_max_operand(if_exprt(better, values[i], best));
+  }
+  return best;
+}
+
 /// The preprocessor packs min/max(a, b, key=len) into a list, but not when an
 /// operand is a call, whose result type it cannot infer; such operands reach
 /// here as str pointers. Each operand and its length are evaluated once into a
@@ -3366,44 +3468,22 @@ std::optional<exprt> function_call_expr::select_by_len_key(
   const bool is_builtin_len =
     key_fn.value("_type", "") == "Name" && key_fn.value("id", "") == "len" &&
     try_find_function(converter_.ast()["body"], "len").empty();
-  // A str folded to a constant is a char array: take its first element's
-  // address, so that every operand is a str pointer of one type.
-  std::vector<exprt> strs;
-  for (const exprt &e : exprs)
-    strs.push_back(
-      e.type().is_array()
-        ? build_address_of(build_index(e, from_integer(0, size_type())))
-        : e);
-  const auto is_str_pointer = [&](const exprt &e) {
-    return e.type().is_pointer() &&
-           type_utils::is_char_storage(e.type().subtype()) &&
-           base_type_eq(e.type(), strs[0].type(), converter_.ns);
-  };
-  if (
-    !is_builtin_len || !converter_.current_block ||
-    !std::all_of(strs.begin(), strs.end(), is_str_pointer))
+  const std::vector<exprt> strs = str_pointers(exprs);
+  if (!is_builtin_len || !converter_.current_block || strs.empty())
     return std::nullopt;
 
-  const locationt location = converter_.get_location_from_decl(call_);
-  const auto to_tmp = [&](const exprt &value) {
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", value.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), value);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    return build_symbol(tmp);
-  };
-  std::vector<exprt> values, lengths;
+  std::vector<exprt> values;
+  std::vector<exprt> lengths;
+  values.reserve(strs.size());
+  lengths.reserve(strs.size());
   for (const exprt &e : strs)
-    values.push_back(to_tmp(e));
+    values.push_back(bind_min_max_operand(e));
   for (const exprt &v : values)
-    lengths.push_back(
-      to_tmp(converter_.get_string_handler().codepoint_length(v)));
+    lengths.push_back(bind_min_max_operand(
+      converter_.get_string_handler().codepoint_length(v)));
 
-  exprt best = values[0], best_length = lengths[0];
+  exprt best = values[0];
+  exprt best_length = lengths[0];
   for (size_t i = 1; i < values.size(); ++i)
   {
     exprt better(comparison_op, bool_type());
@@ -3428,21 +3508,9 @@ void function_call_expr::refuse_int_lambda_min_max(
     return;
   // The selection is read twice, by the result and by the assertion, so each
   // operand is evaluated once into a temporary.
-  const locationt location = converter_.get_location_from_decl(call_);
   for (exprt &e : exprs)
-  {
-    if (e.is_constant())
-      continue;
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), e);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    e = build_symbol(tmp);
-  }
+    if (!e.is_constant())
+      e = bind_min_max_operand(e);
 
   // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
@@ -3464,7 +3532,9 @@ void function_call_expr::refuse_int_lambda_min_max(
       returns_float2);
   }
   converter_.refuse_int_lambda_result(
-    migrate_expr_back(returns_float2), *converter_.current_block, location);
+    migrate_expr_back(returns_float2),
+    *converter_.current_block,
+    converter_.get_location_from_decl(call_));
 }
 
 // Whether a print() `file=` target is a standard stream (None is stdout),
@@ -3714,7 +3784,7 @@ exprt function_call_expr::handle_math_comb() const
   // Build the function call
   locationt location = converter_.get_location_from_decl(call_);
   code_function_callt call;
-  call.location() = location;
+  call.location() = std::move(location);
   call.function() = build_symbol(*comb_func);
   call.type() = int_type();
   call.arguments().push_back(n_expr);

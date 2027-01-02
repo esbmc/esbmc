@@ -334,7 +334,7 @@ void c_linkt::typecheck()
 {
   new_context.Foreach_operand([this](symbolt &s) {
     // build module clash table
-    if (s.file_local && known_modules.find(s.module) != known_modules.end())
+    if (s.file_local && known_modules.contains(s.module))
     {
       // we could have a clash
       unsigned counter = 0;

@@ -22,7 +22,6 @@
 #include <util/symtab/namespace.h>
 #include <util/irep/std_code.h>
 #include <util/symtab/symbol_generator.h>
-#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -313,8 +312,8 @@ public:
   }
 
   /// Whether a str literal in the user's files, other than a str expression
-  /// statement, has a non-ASCII byte. Without one, a str index counts bytes,
-  /// which are its code points (#11690).
+  /// statement, has a non-ASCII byte, or a chr() may make one. Without either,
+  /// a str index counts bytes, which are its code points (#11690).
   bool has_non_ascii_str_literal() const;
 
   /// Whether some str of the program may hold a NUL, which a `char *` str is
@@ -362,7 +361,7 @@ public:
 
   bool is_list_call_escaped(const std::string &id) const
   {
-    return call_escaped_lists_.find(id) != call_escaped_lists_.end();
+    return call_escaped_lists_.contains(id);
   }
 
   /// Makes @p id, a local of a nested body that has been closed, outlive that
@@ -471,7 +470,7 @@ public:
     is_converting_rhs = outer_is_converting_rhs;
     is_converting_lhs = outer_is_converting_lhs;
     lhs_store_target_ = outer_store_target;
-    current_element_type = outer_element_type;
+    current_element_type = std::move(outer_element_type);
     return true;
   }
 
@@ -578,6 +577,10 @@ public:
     const nlohmann::json &element,
     const std::string &prefix);
 
+  /// @p list, or the variable that now holds it when it comes from a call: the
+  /// list models take a value, and read it more than once.
+  exprt hold_list_call(const exprt &list, const nlohmann::json &element);
+
   /// Before an access to `base.attr_name` through a class pointer or an
   /// Optional struct that may be None, raises AttributeError when it is, as
   /// CPython does. Planted only
@@ -607,6 +610,11 @@ public:
     const locationt &location);
   void emit_guarded_raise(
     const exprt &cond,
+    const std::string &exception,
+    const std::string &message,
+    const locationt &location);
+  void emit_guarded_raise(
+    const expr2tc &cond,
     const std::string &exception,
     const std::string &message,
     const locationt &location);
@@ -659,6 +667,23 @@ public:
     const exprt &lhs,
     const exprt &rhs,
     const nlohmann::json &element);
+
+  /// Notes that a list, set or dict of the program holds tuples of @p type.
+  void note_stored_tuple(const typet &type);
+
+  /// The result of the model's __ESBMC_tuple_equal for the tuples of types @p a
+  /// and @p b at @p a_ptr and @p b_ptr; nil if it is that for other elements.
+  exprt stored_tuple_equality(
+    const typet &a,
+    const typet &b,
+    const exprt &a_ptr,
+    const exprt &b_ptr);
+
+  /// Writes the body of the model's __ESBMC_tuple_equal, for the tuples noted.
+  void define_tuple_equality();
+
+  /// The types of note_stored_tuple(), by the name their type_id is made from.
+  std::map<std::string, typet> stored_tuples_;
 
   // Raises OverflowError (infinity) or ValueError (NaN) before a float
   // @p operand is converted to int, and with @p reject_none TypeError for a
@@ -733,7 +758,7 @@ public:
   /// Whether a straight-line retype moved @p id's value to another symbol.
   bool is_retyped(const irep_idt &id) const
   {
-    return retype_aliases_.count(id.as_string()) > 0;
+    return retype_aliases_.contains(id.as_string());
   }
   /// How one scope binds a name: by an import, by anything else, or by a
   /// `global`/`nonlocal` declaration handing it to an outer scope.
@@ -797,7 +822,7 @@ public:
   const std::string
   get_imported_module_path(const std::string &module_name) const
   {
-    if (imported_modules.find(module_name) != imported_modules.end())
+    if (imported_modules.contains(module_name))
       return imported_modules.at(module_name);
 
     return {};
@@ -965,6 +990,10 @@ public:
   // `tag-<Class>` symbol reference.
   static std::string class_name_of(const type2tc &t);
   static std::string class_name_of(const typet &t);
+
+  /// The struct of the tuple every `return` of @p function gives, or
+  /// empty_typet.
+  typet returned_tuple_shape(const nlohmann::json &function);
 
 private:
   // Hoists @p operand once and plants @p emit_guards over its value where the
@@ -1238,10 +1267,13 @@ private:
   /// still be dispatched). The caller MUST fall through to the existing
   /// handling on the empty result.
   std::string get_python_type_category(const typet &t) const;
+  bool may_be_union(const exprt &value, const nlohmann::json &node) const;
   exprt char_operand_type_error(
     const std::string &op,
     const exprt &lhs,
-    const exprt &rhs);
+    const exprt &rhs,
+    const nlohmann::json &left,
+    const nlohmann::json &right);
 
   bool is_bytes_literal(const nlohmann::json &element);
 
@@ -1388,6 +1420,21 @@ private:
 
   typet clean_attribute_type(const typet &attr_type);
 
+  /// The name under which the element types of the list in attribute @p attr of
+  /// a @p class_name are recorded: the class in its MRO that declares the
+  /// attribute, and the attribute.
+  std::string attribute_list_id(
+    const std::string &class_name,
+    const std::string &attr) const;
+
+  /// The attribute @p attr, of type @p type, of the instance @p object. A list
+  /// gets the name its element types are recorded under: without one, the lists
+  /// of all attributes would share one record.
+  exprt attribute_member(
+    const expr2tc &object,
+    const typet &type,
+    const std::string &attr) const;
+
   std::string create_normalized_self_key(const std::string &class_tag);
 
   /// The class-level symbol for `attr_name` on `class_name` or one of its
@@ -1460,6 +1507,10 @@ private:
   // as a list, so refuse it.
   void refuse_list_of_instance(const typet &t);
 
+  /// Whether an object of type @p type is an instance of a class that has
+  /// neither __lt__ nor __gt__, so that ordering two of them raises TypeError.
+  bool is_unordered_instance(const typet &type);
+
   // @p operation calls one of @p dunders on the objects it handles, but its
   // model compares them without the call, so an exception or assert in a
   // user's method would be missed. Where @p t is an instance of a class that
@@ -1526,7 +1577,7 @@ private:
 
   symbolt &create_tmp_symbol(
     const nlohmann::json &element,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1535,7 +1586,7 @@ private:
   /// rather than an AST node to derive one from.
   symbolt &create_tmp_symbol(
     const locationt &location,
-    const std::string var_name,
+    std::string var_name,
     const typet &symbol_type,
     const exprt &symbol_value);
 
@@ -1555,10 +1606,17 @@ private:
     bool hoist,
     code_blockt &planted,
     code_blockt *before_next);
+  bool is_literal_of(
+    const nlohmann::json &value,
+    const typet &type,
+    const nlohmann::json *scope);
+  /// The names is_literal_of() is looking at.
+  std::set<std::string> literal_names_;
   bool binds_only_literals(
     const nlohmann::json &node,
     const std::string &name,
-    const typet &type);
+    const typet &type,
+    const nlohmann::json *scope = nullptr);
   const nlohmann::json &scope_statements(const symbolt &symbol) const;
   bool rebound_across_scopes(const symbolt &symbol);
   bool may_be_rebound(const nlohmann::json &call, const exprt &arg);
@@ -2116,8 +2174,13 @@ private:
     const exprt &lhs,
     const exprt &rhs);
 
-  typet
-  any_attribute_type(const nlohmann::json &stmt, const std::string &attr_name);
+  using param_annotationst = std::unordered_map<std::string, nlohmann::json>;
+
+  typet any_attribute_type(
+    const nlohmann::json &stmt,
+    const std::string &attr_name,
+    const nlohmann::json &method,
+    const param_annotationst &param_annotations);
   typet dict_get_optional_type(
     const nlohmann::json &value,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations,
@@ -2226,8 +2289,61 @@ private:
     const nlohmann::json &binop,
     const std::unordered_map<std::string, nlohmann::json> &param_annotations);
 
-  /// infer_tuple_struct_from_value over every value that can reach `value` in
-  /// `method`, or empty_typet when their shapes differ.
+  /// The struct of the tuple @p value gives in @p method, as far as the syntax
+  /// tree and the annotations @p params tell, or empty_typet.
+  typet tuple_value_shape(
+    const nlohmann::json &value,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct all of @p values have, or empty_typet.
+  typet common_tuple_shape(
+    const std::vector<const nlohmann::json *> &values,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct of `l + r` and `l * n`.
+  typet computed_tuple_shape(
+    const nlohmann::json &binop,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct of `t[lower:upper:step]` with literal bounds.
+  typet sliced_tuple_shape(
+    const nlohmann::json &subscript,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct of the local @p name that one plain assignment binds.
+  typet local_tuple_shape(
+    const nlohmann::json &name,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct a function of the module, a method of self, or the `get` of a
+  /// parameter returns.
+  typet called_tuple_shape(
+    const nlohmann::json &call,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct `p.attr` holds, where the parameter `p` is annotated by a
+  /// class.
+  typet attribute_tuple_shape(
+    const nlohmann::json &attribute,
+    const param_annotationst &params);
+  /// The struct a parameter annotated `dict[K, tuple[...]]` or
+  /// `list[tuple[...]]` holds.
+  typet held_tuple_shape(
+    const nlohmann::json &container,
+    const param_annotationst &params);
+  typet annotated_tuple_shape(
+    const nlohmann::json &annotation,
+    const nlohmann::json &node);
+
+  /// The type of an attribute that @p method stores @p value in, with no
+  /// annotation: the struct of a tuple, or Any.
+  typet stored_tuple_type(
+    const nlohmann::json &value,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+
+  /// The struct of every value that can reach `value` in `method`, or
+  /// empty_typet when it is unknown or not the same.
   typet shared_tuple_struct(
     const nlohmann::json &value,
     const nlohmann::json &method,
@@ -2749,6 +2865,8 @@ private:
   std::string element_kind(const std::string &id) const;
   void take_element_types(const std::string &from, const std::string &to);
   bool element_kinds_differ(const std::string &a, const std::string &b) const;
+  void
+  record_boolop_list(const exprt &result, const exprt::operandst &operands);
   /// Carries the list element-type map from @p rhs to @p lhs on a
   /// container-level list assignment, resolving dict `.keys`/`.values`
   /// members to the dict's internal list symbol.
@@ -4257,15 +4375,6 @@ private:
     const nlohmann::json &right,
     const nlohmann::json &element);
 
-  /// TypeError for `str + number` when the str is a char pointer (a
-  /// parameter, method result or attribute); nil otherwise (#8380).
-  exprt str_pointer_add_error(
-    const std::string &op,
-    const exprt &lhs,
-    const exprt &rhs,
-    const nlohmann::json &left,
-    const nlohmann::json &right);
-
   /**
    * @brief Builds a binary expression with proper type and location.
    *
@@ -4346,7 +4455,12 @@ private:
 
   void adopt_tagged_element(symbolt *lhs_symbol, exprt &lhs, const exprt &rhs);
 
-  void adopt_array_type(symbolt &lhs_symbol, exprt &lhs, exprt &rhs);
+  void adopt_array_type(
+    symbolt &lhs_symbol,
+    exprt &lhs,
+    exprt &rhs,
+    bool rebound = false);
+  bool takes_other_strs(const symbolt &symbol, const typet &type);
 
   /// Handle Optional value access
   exprt materialize_optional(const exprt &expr, const nlohmann::json &element);
@@ -4542,6 +4656,10 @@ private:
     const std::string &cls,
     std::initializer_list<const char *> names);
   exprt str_dunder_call(const exprt &value, const locationt &loc);
+  exprt read_property(
+    const exprt &object,
+    const std::string &name,
+    const nlohmann::json &node);
   const symbolt *exact_repr_method(const nlohmann::json &node);
   void run_element_reprs(const exprt &list, const nlohmann::json &node);
   bool try_dispatch_dunder_setitem(
@@ -4555,10 +4673,14 @@ private:
     const std::string &dunder,
     const nlohmann::json &args);
   bool is_plain_user_class(const std::string &class_name);
+  bool is_plain_instance(const typet &type);
+  bool may_bind_method(std::vector<std::string> methods) const;
   bool lacks_binary_dunder(
     const std::string &op,
     const exprt &lhs,
     const exprt &rhs);
+  exprt
+  operand_type_error(const std::string &op, const exprt &lhs, const exprt &rhs);
   bool holds_mixed_constructor_arg(const exprt &operand);
   exprt refuse_mixed_constructor_arg(
     const std::string &op,
@@ -4686,6 +4808,14 @@ private:
   // The test of the assert statement being converted; see
   // lower_short_circuit_boolop.
   const nlohmann::json *asserted_test_ = nullptr;
+  // The and/or nodes whose value is only tested; see take_dict_operand_truth.
+  std::set<const nlohmann::json *> tested_boolops_;
+  static std::set<const nlohmann::json *>
+  boolops_tested_by(const nlohmann::json &test);
+  /// tested_boolops_ for the operand of the UnaryOp @p unary: `not` only needs
+  /// its truth.
+  std::set<const nlohmann::json *>
+  boolops_tested_under(const nlohmann::json &unary);
   // The value of the assignment being converted; see
   // refuse_lossy_any_boolop_operand.
   const nlohmann::json *assigned_value_ = nullptr;

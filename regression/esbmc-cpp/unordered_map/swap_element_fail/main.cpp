@@ -1,0 +1,12 @@
+#include <cassert>
+#include <unordered_map>
+
+int main()
+{
+  std::unordered_map<int, int> c, d;
+  c.insert({1, 1});
+  d.insert({2, 2});
+  auto it = c.begin();
+  c.swap(d);
+  assert(it->first == 2);
+}

@@ -45,15 +45,15 @@ class cse_domaint : public ai_domain_baset
 public:
   cse_domaint() = default;
 
-  virtual void transform(
+  void transform(
     goto_programt::const_targett from,
     goto_programt::const_targett to,
     ai_baset &ai,
     const namespacet &ns) override;
 
-  virtual void output(std::ostream &out) const override;
+  void output(std::ostream &out) const override;
 
-  virtual void make_bottom() override
+  void make_bottom() override
   {
     available_expressions.clear();
     bottom = true;
@@ -63,12 +63,12 @@ public:
   /// Conflating the two would let a merge adopt the other side's expressions
   /// wholesale, and would make ai_baset treat a function whose exit has no
   /// available expression as an unreachable exit point.
-  virtual void make_entry() override
+  void make_entry() override
   {
     available_expressions.clear();
     bottom = false;
   };
-  virtual void make_top() override
+  void make_top() override
   {
     // Theoretically there exists a TOP (all possible AE in the program).
     // In practice, there is no need for it.
@@ -76,21 +76,20 @@ public:
     abort();
   };
 
-  virtual bool is_bottom() const override
+  bool is_bottom() const override
   {
     return bottom;
   }
-  virtual bool is_top() const override
+  bool is_top() const override
   {
     // Not needed
     return false;
   }
-  virtual bool ai_simplify(expr2tc &, const namespacet &) const override
+  bool ai_simplify(expr2tc &, const namespacet &) const override
   {
     return false;
   }
 
-public:
   bool merge(
     const cse_domaint &b,
     goto_programt::const_targett,
@@ -118,6 +117,10 @@ protected:
   /// Remove every expression that may read the object `ptr` points to, which
   /// is about to be deallocated
   void havoc_pointee(expr2tc ptr, const goto_programt::const_targett &);
+
+  /// Remove every expression that `code`, when it is a printf call, may change
+  /// through its destination or the argument of a %n
+  void havoc_printf(const expr2tc &code, const goto_programt::const_targett &);
 
   // Helper function to check whether `src` depends on `taint`
   bool should_remove_expr(const expr2tc &taint, const expr2tc &src) const;
@@ -161,9 +164,8 @@ public:
     cse_domaint::vsa = vsa;
   }
 
-  virtual bool runOnProgram(goto_functionst &) override;
-  virtual bool
-  runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
+  bool runOnProgram(goto_functionst &) override;
+  bool runOnFunction(std::pair<const irep_idt, goto_functiont> &F) override;
 
   // TODO: we should have a method to convert an cse_symbol back to the original
   // expr for CE.

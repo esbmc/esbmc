@@ -8,7 +8,7 @@ import ast
 import copy
 from collections import Counter
 
-from preprocessor.binding_sites import mentions
+from preprocessor.binding_sites import mentions, names_in
 from preprocessor.check_type_lowering import _bound_names
 from preprocessor.rejection import refuse
 
@@ -594,7 +594,7 @@ def _inlined_choice(function, decorator, defined, later=frozenset()):
 
     def bind(value, kind):
         target = [ast.Name(id=name, ctx=ast.Store())]
-        unbound = sorted({n.id for n in ast.walk(value) if isinstance(n, ast.Name)} & later)
+        unbound = sorted(names_in(value) & later)
         if unbound and isinstance(value, ast.IfExp):
             return [
                 ast.If(test=renamed(value.test),

@@ -243,7 +243,7 @@ static void lift_old_over_bound_index(
     snapshotted_ptr.copy_to_operands(snapshot_ptr_cast);
 
     plus_exprt offset_ptr(snapshotted_ptr, index);
-    offset_ptr.type() = elem_ptr_type;
+    offset_ptr.type() = std::move(elem_ptr_type);
 
     exprt element("dereference", elem_type);
     element.copy_to_operands(offset_ptr);
@@ -278,13 +278,21 @@ static bool is_braced_list(const exprt &e)
   return e.id() == "struct" || e.id() == "array" || e.id() == "constant";
 }
 
-/// x=f(...), and a mem-initializer from a braced list, which initialises the
-/// member in place: convert_assign lowers both without removing the rhs first.
+static bool is_class_temporary(const exprt &e)
+{
+  return e.id() == "sideeffect" && e.statement() == "temporary_object";
+}
+
+/// x=f(...), and a mem-initializer from a braced list or a class temporary,
+/// which initialises the member in place: convert_assign lowers these without
+/// removing the rhs first.
 static bool is_assigned_whole(const exprt &assign)
 {
   const exprt &rhs = assign.op1();
-  return (rhs.id() == "sideeffect" && rhs.statement() == "function_call") ||
-         (assign.op0().get_bool("#member_init") && is_braced_list(rhs));
+  if (rhs.id() == "sideeffect" && rhs.statement() == "function_call")
+    return true;
+  return assign.op0().get_bool("#member_init") &&
+         (is_braced_list(rhs) || is_class_temporary(rhs));
 }
 
 /// A class temporary initialised from a braced list, whose class elements
@@ -591,7 +599,7 @@ bool summary_mux_pushable(const irep_idt &id)
     "bitand",
     "bitor",
     "bitxor"};
-  return ids.count(id) != 0;
+  return ids.contains(id);
 }
 
 /// Identity element of @p id over integer bitvector type @p t, or nil.
@@ -635,13 +643,15 @@ exprt summary_mux(const exprt &cond, const exprt &tv, const exprt &ev)
   if (tv == ev)
     return tv;
 
-  const exprt t = summary_normalize_sub(tv), e = summary_normalize_sub(ev);
+  const exprt t = summary_normalize_sub(tv);
+  const exprt e = summary_normalize_sub(ev);
 
   if (
     t.id() == e.id() && t.type() == e.type() && !t.operands().empty() &&
     t.operands().size() == e.operands().size() && summary_mux_pushable(t.id()))
   {
-    std::size_t diff = 0, ndiff = 0;
+    std::size_t diff = 0;
+    std::size_t ndiff = 0;
     for (std::size_t i = 0; i < t.operands().size(); i++)
       if (!(t.operands()[i] == e.operands()[i]))
       {
@@ -717,7 +727,7 @@ std::size_t summary_size(const summary_statet &st)
   return n;
 }
 
-static constexpr std::size_t max_summary_nodes = 20000;
+constexpr std::size_t max_summary_nodes = 20000;
 } // namespace
 
 /// Substitute tracked locals in @p e with their env values.  Fails when @p e
@@ -750,7 +760,7 @@ static bool summary_apply_effect(const exprt &e, summary_statet &st)
   if (e.id() != "sideeffect" || e.operands().empty() || !e.op0().is_symbol())
     return false;
   const irep_idt &id = e.op0().identifier();
-  if (!st.locals.count(id))
+  if (!st.locals.contains(id))
     return false;
   const typet &t = e.op0().type();
   const irep_idt &s = e.statement();
@@ -781,7 +791,7 @@ static bool summary_apply_effect(const exprt &e, summary_statet &st)
   summary_coerce(cur, t);
   exprt val(inc ? "+" : "-", t);
   val.copy_to_operands(cur, from_integer(1, t));
-  it->second = val;
+  it->second = std::move(val);
   return true;
 }
 
@@ -888,14 +898,16 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
     // declared inside a branch drop out of scope with the restore above.
     std::set<irep_idt> keys;
     for (const auto &kv : then_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const auto &kv : else_env)
-      if (outer.count(kv.first))
+      if (outer.contains(kv.first))
         keys.insert(kv.first);
     for (const irep_idt &k : keys)
     {
-      auto ti = then_env.find(k), ei = else_env.find(k), bi = base.find(k);
+      auto ti = then_env.find(k);
+      auto ei = else_env.find(k);
+      auto bi = base.find(k);
       const exprt *tv = ti != then_env.end() ? &ti->second
                         : bi != base.end()   ? &bi->second
                                              : nullptr;
@@ -911,7 +923,9 @@ summarize_code(const codet &code, summary_statet &st, const namespacet &ns)
 
   if (s == "for" || s == "while" || s == "dowhile")
   {
-    const exprt *cond, *init = nullptr, *iter = nullptr;
+    const exprt *cond;
+    const exprt *init = nullptr;
+    const exprt *iter = nullptr;
     const codet *body;
     if (s == "for")
     {
@@ -1292,7 +1306,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
       quant.copy_to_operands(args[0]);
       quant.copy_to_operands(args[1]);
       quant.location() = expr->find_location();
-      body = quant;
+      body = std::move(quant);
       return;
     }
   }
@@ -1303,7 +1317,7 @@ void goto_convertt::remove_sideeffects_for_quantifier_body(
   if (const exprt *se = find_sideeffect_on_bound_var(body, bound_vars))
   {
     const bool is_call = se->statement() == "function_call" &&
-                         se->operands().size() >= 1 && se->op0().is_symbol();
+                         !se->operands().empty() && se->op0().is_symbol();
     std::string why;
     if (is_call)
     {
@@ -2132,6 +2146,14 @@ static void convert_bool_bitfield_store(const exprt &lhs, exprt &rhs)
   rhs.make_typecast(rhs_type);
 }
 
+/// \p value is what an expression of type \p type was reduced to. A bit-field
+/// has a type of its own width, but the expression has the declared one.
+static void widen_bitfield_value(exprt &value, const typet &type)
+{
+  if (is_narrower_integer(value.type(), type))
+    value.make_typecast(type);
+}
+
 void goto_convertt::remove_assignment(
   exprt &expr,
   goto_programt &dest,
@@ -2209,6 +2231,7 @@ void goto_convertt::remove_assignment(
   if (result_is_used)
   {
     exprt lhs = skip_promotion(expr.op0(), expr.type());
+    widen_bitfield_value(lhs, expr.type());
     expr.swap(lhs);
   }
   else
@@ -2328,6 +2351,7 @@ void goto_convertt::remove_pre(
   {
     // revert to argument of pre-inc/pre-dec
     exprt tmp = expr.op0();
+    widen_bitfield_value(tmp, expr.type());
     expr.swap(tmp);
   }
   else
@@ -2554,13 +2578,37 @@ void goto_convertt::remove_function_call(
   expr = symbol_expr(new_symbol);
 }
 
-void goto_convertt::replace_new_object(const exprt &object, exprt &dest)
+/// Replace the reads of \p object in the initializer of a temporary that is
+/// part of its own initializer, as in `struct S { int a = 1; T t{a}; }`. The
+/// placeholders of another type name the temporary, or one inside it.
+static void
+replace_outer_object(const exprt &object, exprt &dest, const namespacet &ns)
+{
+  if (
+    dest.id() == "new_object" &&
+    ns.follow(dest.type()) == ns.follow(object.type()))
+    dest = object;
+  Forall_operands (it, dest)
+    replace_outer_object(object, *it, ns);
+  if (dest.id() == "sideeffect" && dest.initializer().is_not_nil())
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
+}
+
+void goto_convertt::replace_new_object(const exprt &object, exprt &dest) const
 {
   if (dest.id() == "new_object")
+  {
     dest = object;
-  else
-    Forall_operands (it, dest)
-      replace_new_object(object, *it);
+    return;
+  }
+  Forall_operands (it, dest)
+    replace_new_object(object, *it);
+  if (
+    is_class_temporary(dest) && dest.initializer().is_not_nil() &&
+    ns.follow(dest.type()) != ns.follow(object.type()))
+    replace_outer_object(
+      object, static_cast<exprt &>(dest.add("initializer")), ns);
 }
 
 void goto_convertt::remove_cpp_new(
@@ -2661,7 +2709,7 @@ void goto_convertt::drop_destructor(
 
 void goto_convertt::remove_temporary_object(exprt &expr, goto_programt &dest)
 {
-  if (expr.operands().size() != 1 && expr.operands().size() != 0)
+  if (expr.operands().size() != 1 && !expr.operands().empty())
     throw "temporary_object takes 0 or 1 operands";
 
   // A temporary whose value is already materialized in a symbol (e.g. the
@@ -2772,13 +2820,13 @@ void goto_convertt::remove_statement_expression(
     // we turn this into an assignment
     exprt e = to_code_expression(to_code(last)).expression();
     last = code_assignt(tmp_symbol_expr, e);
-    last.location() = location;
+    last.location() = std::move(location);
   }
   else if (last.statement() == "assign")
   {
     exprt e = to_code_assign(to_code(last)).lhs();
     code_assignt assignment(tmp_symbol_expr, e);
-    assignment.location() = location;
+    assignment.location() = std::move(location);
     code.operands().push_back(assignment);
   }
   else
@@ -2790,7 +2838,7 @@ void goto_convertt::remove_statement_expression(
     dest.destructive_append(tmp);
   }
 
-  expr = tmp_symbol_expr;
+  expr = std::move(tmp_symbol_expr);
 }
 
 void goto_convertt::remove_gcc_conditional_expression(

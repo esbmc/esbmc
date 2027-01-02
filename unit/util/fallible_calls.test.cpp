@@ -71,7 +71,7 @@ TEST_CASE(
   // entry.
   for (const fallible_call_t &fc : fallible_calls())
   {
-    if (std::string_view(fc.name).substr(0, 8) != "pthread_")
+    if (!std::string_view(fc.name).starts_with("pthread_"))
       continue;
     for (std::string_view suffix : {"_noassert", "_nocheck"})
     {

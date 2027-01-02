@@ -324,9 +324,14 @@ struct_typet::componentt component(const std::string &name, const typet &type)
   return c;
 }
 
-// `struct { char c; uint64_t u; }` as a legacy type: object_base_alignment
-// reads `packed` and `max_field_alignment`, which are irep attributes that do
-// not survive migration to irep2.
+symbolt object_of(const typet &type)
+{
+  symbolt object;
+  object.set_type(type);
+  return object;
+}
+
+// `struct { char c; uint64_t u; }` as a legacy type.
 struct_typet char_u64_struct()
 {
   struct_typet st;
@@ -352,17 +357,17 @@ TEST_CASE(
   // largest power-of-two alignment its size admits, capped at max_align_t, so
   // dereferencet::check_alignment() may read an access as aligned from its
   // offset alone.
-  REQUIRE(object_base_alignment(st, gen_ulong(16), ns) == 16);
+  REQUIRE(object_base_alignment(object_of(st), gen_ulong(16), ns) == 16);
 
   // ... capped by the object's size, so a one-byte object stays 1-aligned.
   struct_typet one_byte;
   one_byte.components().push_back(
     component("c", migrate_type_back(signedbv_type2tc(8))));
-  REQUIRE(object_base_alignment(one_byte, gen_ulong(1), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(one_byte), gen_ulong(1), ns) == 1);
 
   // A symbolic size (VLA, dynamic object) admits any access, so assume the cap.
   REQUIRE(
-    object_base_alignment(st, symbol2tc(size_type2(), "n"), ns) ==
+    object_base_alignment(object_of(st), symbol2tc(size_type2(), "n"), ns) ==
     config.ansi_c.max_alignment());
 }
 
@@ -378,7 +383,7 @@ TEST_CASE(
   // as aligned and the false negative the issue reports survives.
   struct_typet packed = char_u64_struct();
   packed.set("packed", true);
-  REQUIRE(object_base_alignment(packed, gen_ulong(9), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(packed), gen_ulong(9), ns) == 1);
 
   // `#pragma pack(n)` arrives as max_field_alignment; padding.cpp has already
   // capped the members, so alignment() is the honest base and the bump is what
@@ -388,28 +393,206 @@ TEST_CASE(
   u32.set("alignment", from_integer(2, size_type()));
   pack2.components().push_back(component("u", u32));
   pack2.set("max_field_alignment", 2);
-  REQUIRE(object_base_alignment(pack2, gen_ulong(4), ns) == 2);
+  pack2.set("alignment", from_integer(2, size_type()));
+  REQUIRE(object_base_alignment(object_of(pack2), gen_ulong(4), ns) == 2);
 
   // The opt-out is reached through an array's subtype, mirroring alignment().
   const array_typet arr(packed, from_integer(4, size_type()));
-  REQUIRE(object_base_alignment(arr, gen_ulong(36), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(arr), gen_ulong(36), ns) == 1);
 
   // #13032: Rust aligns a [u8; 16] to its element, not to its size.
   array_typet bytes(
     migrate_type_back(unsignedbv_type2tc(8)), from_integer(16, size_type()));
-  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 16);
+  REQUIRE(object_base_alignment(object_of(bytes), gen_ulong(16), ns) == 16);
   bytes.set("#exact_alignment", true);
-  REQUIRE(object_base_alignment(bytes, gen_ulong(16), ns) == 1);
+  REQUIRE(object_base_alignment(object_of(bytes), gen_ulong(16), ns) == 1);
 
   // An explicit alignas on a packed struct still constrains the base, so the
   // check must consult alignment() rather than assume "packed is unaligned".
   struct_typet overaligned = char_u64_struct();
   overaligned.set("packed", true);
   overaligned.set("alignment", from_integer(8, size_type()));
-  REQUIRE(object_base_alignment(overaligned, gen_ulong(9), ns) == 8);
+  REQUIRE(object_base_alignment(object_of(overaligned), gen_ulong(9), ns) == 8);
 
   // `packed` packs the members only: aligned(n) holds above their alignment.
   overaligned.set("alignment", from_integer(32, size_type()));
+  REQUIRE(alignment(overaligned, ns) == 32);
+}
+
+TEST_CASE(
+  "alignment of an IREP2 type matches its legacy form",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const auto check = [&ns](const type2tc &type, const BigInt &expected) {
+    CAPTURE(*type);
+    REQUIRE(alignment(type, ns) == expected);
+    REQUIRE(alignment(migrate_type_back(type), ns) == expected);
+  };
+
+  check(get_bool_type(), 1);
+  check(get_int8_type(), 1);
+  check(get_int64_type(), 8);
+  check(double_type2(), 8);
+  check(fixedbv_type2tc(32, 16), 4);
+  check(int_ptr(), 8);
+  check(get_empty_type(), 1);
+  check(complex_type2tc(float_type2()), 4);
+  check(array_type2tc(get_int16_type(), gen_ulong(3), false), 2);
+  // Only the frontend knows a vector's alignment.
+  check(vector_type2tc(get_int32_type(), gen_ulong(4)), 1);
+
+  const std::vector<type2tc> members = {get_int8_type(), get_int32_type()};
+  const std::vector<irep_idt> names = {"c", "i"};
+  const type2tc s = struct_of(members, names, "S");
+  check(s, 4);
+  check(union_of(members, names, "U"), 4);
+  check(add_type_symbol(ctx, "S", s), 4);
+  check(array_type2tc(s, gen_ulong(2), false), 4);
+  // Padding has no alignment of its own.
+  check(
+    struct_of({get_int8_type(), get_uint32_type()}, {"c", "anon_pad#1"}, "P"),
+    1);
+
+  check(struct_type2tc(members, names, names, "S", true), 1);
+  check(union_type2tc(members, names, names, "U", true), 1);
+  for (const bool packed : {false, true})
+  {
+    check(
+      struct_type2tc(
+        members, names, names, "S", packed, std::vector<irep_idt>(), 16),
+      16);
+    check(union_type2tc(members, names, names, "U", packed, 16), 16);
+  }
+}
+
+TEST_CASE(
+  "alignment of an IREP2 scalar follows the target's ABI",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  // i386 aligns these at 4 (#8694).
+  const configt::ansi_ct saved = config.ansi_c;
+  config.ansi_c.long_long_align = 4;
+  config.ansi_c.double_align = 4;
+  const BigInt int64 = alignment(get_int64_type(), ns);
+  const BigInt dbl = alignment(double_type2(), ns);
+  const BigInt int32 = alignment(get_int32_type(), ns);
+  const BigInt legacy = alignment(migrate_type_back(get_int64_type()), ns);
+  config.ansi_c = saved;
+
+  REQUIRE(int64 == 4);
+  REQUIRE(dbl == 4);
+  REQUIRE(int32 == 4);
+  REQUIRE(legacy == 4);
+}
+
+TEST_CASE(
+  "an unnamed bit-field raises an IREP2 record's alignment if the target says "
+  "so",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const std::vector<irep_idt> names = {"c", "__anon_field_1"};
+  const type2tc bits =
+    struct_of({get_int8_type(), signedbv_type2tc(20)}, names, "B");
+  const type2tc record = struct_of(
+    {get_int8_type(), struct_of({get_int32_type()}, {"i"}, "I")}, names, "R");
+
+  const bool saved = config.ansi_c.unnamed_bitfield_aligns;
+  config.ansi_c.unnamed_bitfield_aligns = false;
+  const BigInt ignored = alignment(bits, ns);
+  const BigInt anonymous_struct = alignment(record, ns);
+  config.ansi_c.unnamed_bitfield_aligns = true;
+  const BigInt counted = alignment(bits, ns);
+  config.ansi_c.unnamed_bitfield_aligns = saved;
+
+  REQUIRE(ignored == 1);
+  REQUIRE(anonymous_struct == 4);
+  REQUIRE(counted == 4);
+}
+
+TEST_CASE(
+  "object_base_alignment of an IREP2 type matches its legacy form",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  const auto check =
+    [&ns](const type2tc &type, const expr2tc &size, const BigInt &expected) {
+      CAPTURE(*type);
+      REQUIRE(object_base_alignment(type, size, ns) == expected);
+      REQUIRE(
+        object_base_alignment(object_of(migrate_type_back(type)), size, ns) ==
+        expected);
+    };
+
+  const std::vector<type2tc> members = {get_int8_type(), get_int64_type()};
+  const std::vector<irep_idt> names = {"c", "u"};
+  const type2tc plain = struct_of(members, names, "S");
+  check(plain, gen_ulong(16), 16);
+  check(plain, symbol2tc(size_type2(), "n"), config.ansi_c.max_alignment());
+  check(union_of(members, names, "U"), gen_ulong(8), 8);
+  check(get_int8_type(), gen_ulong(1), 1);
+  check(
+    array_type2tc(get_uint8_type(), gen_ulong(16), false), gen_ulong(16), 16);
+
+  // A packed record, also inside an array or behind a symbol type.
+  const type2tc packed = struct_type2tc(members, names, names, "P", true);
+  check(packed, gen_ulong(9), 1);
+  check(add_type_symbol(ctx, "P", packed), gen_ulong(9), 1);
+  check(array_type2tc(packed, gen_ulong(4), false), gen_ulong(36), 1);
+  check(union_type2tc(members, names, names, "U", true), gen_ulong(8), 1);
+
+  // #pragma pack(2): add_padding records the capped alignment.
+  check(
+    struct_type2tc(
+      members,
+      names,
+      names,
+      "S",
+      false,
+      std::vector<irep_idt>(),
+      2,
+      irep_idt(),
+      false,
+      std::vector<irep_idt>(),
+      2),
+    gen_ulong(10),
+    2);
+  check(
+    union_type2tc(members, names, names, "U", false, 2, 2), gen_ulong(8), 2);
+}
+
+TEST_CASE(
+  "raise_to_allocated_alignment raises only a type that declines alignment",
+  "[core][util][type_byte_size]")
+{
+  contextt ctx;
+  namespacet ns(ctx);
+
+  typet plain = char_u64_struct();
+  const typet original = plain;
+  raise_to_allocated_alignment(plain, migrate_type(plain), ns);
+  REQUIRE(plain == original);
+
+  // char + uint64_t without padding are 9 bytes
+  typet packed = original;
+  packed.set("packed", true);
+  raise_to_allocated_alignment(packed, migrate_type(packed), ns);
+  REQUIRE(alignment(packed, ns) == 8);
+
+  typet overaligned = original;
+  overaligned.set("packed", true);
+  overaligned.set("alignment", from_integer(32, size_type()));
+  raise_to_allocated_alignment(overaligned, migrate_type(overaligned), ns);
   REQUIRE(alignment(overaligned, ns) == 32);
 }
 
