@@ -1,0 +1,3 @@
+regression/esbmc/integer_address_bounds_fail
+regression/esbmc/integer_address_bounds_write_fail
+regression/esbmc/integer_address_bounds
