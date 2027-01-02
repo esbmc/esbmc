@@ -1739,7 +1739,7 @@ changed line were each reported as disagreements.
   (`0.0 / 0.0` with a constant divisor) is the same constant as `f32::NAN`, so an assertion that
   their bits are equal verifies, although they differ natively on x86.
 - `f16` and `f128` are rejected. The case
-  mappings of `char` (`to_uppercase`, `to_lowercase`) are rejected, and `String` remains
+  mappings of `str` (`to_uppercase`, `to_lowercase`) are rejected, and `String` remains
   unsupported. `str` iteration helpers beyond `bytes`, `chars`, `split` and
   `match_indices` are rejected.
   `Ord::clamp` is supported (see the ordering row). Float

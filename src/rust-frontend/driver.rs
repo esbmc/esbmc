@@ -2302,6 +2302,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_retain_guard_drop(tcx, def)
         || box_error_from_text(tcx, def)
         || forwarded_error(tcx, def).is_some()
+        || case_mapping_method(tcx, def)
         || str_searcher_new(tcx, def)
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
@@ -2604,6 +2605,8 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
             // These have MIR, but its bit sets are slow with Z3 for a symbolic `char`.
             "lowercase::lookup" => "lowercase",
             "uppercase::lookup" => "uppercase",
+            "conversions::to_lower" => "to_lower",
+            "conversions::to_upper" => "to_upper",
             _ => return None,
         };
         return runtime_item(tcx, &["unicode", class]);
@@ -3079,6 +3082,7 @@ fn instance_body<'tcx>(
         ty::InstanceKind::Item(id) if let Some(field) = forwarded_error(tcx, id) => {
             forwarding_body(tcx, id, field)
         }
+        ty::InstanceKind::Item(id) if case_mapping_method(tcx, id) => forwarding_body(tcx, id, "0"),
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
@@ -3326,8 +3330,11 @@ fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx
             args.push(parameter);
             continue;
         }
+        let Some(mutability) = input.ref_mutability() else {
+            args.push(parameter.project_deeper(&[projection], tcx));
+            continue;
+        };
         let parameter = tcx.mk_place_deref(parameter);
-        let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
         args.push(body.borrow(
             field,
             mutability,
@@ -3526,6 +3533,24 @@ fn forwarded_error(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static str> {
         "FromUtf8Error" => Some("error"),
         _ => None,
     }
+}
+// A method of `ToUppercase`, `ToLowercase` or the iterator in both, such as `next`, for
+// which rustc exports no MIR. Each calls that of its only field.
+fn case_mapping_method(tcx: TyCtxt<'_>, def: DefId) -> bool {
+    !def.is_local()
+        && tcx.crate_name(def.krate).as_str() == "core"
+        && !tcx.is_mir_available(def)
+        && tcx.trait_item_of(def).is_some()
+        && tcx.impl_of_assoc(def).is_some_and(|i| {
+            let owner = tcx.type_of(i).instantiate_identity().skip_normalization();
+            owner.ty_adt_def().is_some_and(|adt| {
+                let path = tcx.def_path(adt.did()).to_string_no_crate_verbose();
+                matches!(
+                    path.as_str(),
+                    "::char::ToUppercase" | "::char::ToLowercase" | "::char::CaseMappingIter"
+                )
+            })
+        })
 }
 // `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
 // which rustc exports no MIR.
