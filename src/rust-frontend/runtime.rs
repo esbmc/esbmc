@@ -200,8 +200,8 @@ pub mod contract {
     }
 }
 
-/// The classes of a `char` after the last ASCII one, in place of core's lookups in its
-/// Unicode tables.
+/// The classes of a `char` after the last ASCII one, and the case mappings of every
+/// `char`, in place of core's lookups in its Unicode tables.
 pub mod unicode {
     // Neither a loop nor a branch, as in `in_escaped_range`. Each range is its first and
     // last character. Of those after `every second`, as where the cases alternate, only
@@ -219,6 +219,35 @@ pub mod unicode {
             }
         };
     }
+    // The characters that `c` maps to, followed by `\0` if they are fewer. A range has
+    // the offset of the first of them, and the other two if `to several`.
+    macro_rules! mapping {
+        ($name:ident: $($first:literal $last:literal $offset:literal,)*
+         every second: $($even_first:literal $even_last:literal $even_offset:literal,)*
+         to several: $($several_first:literal $several_last:literal $several_offset:literal
+            $second:literal $third:literal,)*) => {
+            #[inline]
+            pub fn $name(c: char) -> [char; 3] {
+                let c = c as u32;
+                let (mut offset, mut second, mut third) = (0i32, '\0', '\0');
+                $(offset = select(($first <= c) & (c <= $last), $offset, offset);)*
+                $(offset = select(
+                    ($even_first <= c) & (c <= $even_last) & ((c ^ $even_first) & 1 == 0),
+                    $even_offset,
+                    offset,
+                );)*
+                $(
+                    let found = ($several_first <= c) & (c <= $several_last);
+                    offset = select(found, $several_offset, offset);
+                    second = select(found, $second, second);
+                    third = select(found, $third, third);
+                )*
+                let first = char::from_u32(c.wrapping_add(offset as u32));
+                [first.unwrap(), second, third]
+            }
+        };
+    }
+    use std::hint::select_unpredictable as select;
     include!("classes.rs");
 }
 

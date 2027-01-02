@@ -1,4 +1,4 @@
-//! Compares the classes of `classes.rs` with std's methods, for every `char`.
+//! Compares the classes and case mappings of `classes.rs` with std's methods, for every `char`.
 //! Link it with the runtime:
 //!
 //!     rustc --edition=2021 -O --crate-name esbmc --crate-type rlib \
@@ -22,24 +22,57 @@ const CLASSES: [Class; 4] = [
     ("uppercase", char::is_uppercase, unicode::uppercase),
 ];
 
-fn ranges(class: fn(char) -> bool) -> Vec<(u32, u32, u32)> {
-    let mut ranges: Vec<(u32, u32, u32)> = Vec::new();
-    for c in (FIRST..=char::MAX).filter(|&c| class(c)).map(u32::from) {
+type Mapping = (&'static str, fn(char) -> [char; 3], fn(char) -> [char; 3]);
+
+const MAPPINGS: [Mapping; 2] = [
+    ("to_lower", |c| mapped(c.to_lowercase()), unicode::to_lower),
+    ("to_upper", |c| mapped(c.to_uppercase()), unicode::to_upper),
+];
+
+// As core's tables have it: followed by `\0` if it is shorter.
+fn mapped(characters: impl Iterator<Item = char>) -> [char; 3] {
+    let mut all = ['\0'; 3];
+    for (i, c) in characters.enumerate() {
+        all[i] = c;
+    }
+    all
+}
+
+// First, last, step and what the characters have in common.
+type Range<T> = (u32, u32, u32, T);
+
+fn ranges<T: PartialEq>(characters: impl Iterator<Item = (char, T)>) -> Vec<Range<T>> {
+    let mut ranges: Vec<Range<T>> = Vec::new();
+    for (c, common) in characters.map(|(c, common)| (u32::from(c), common)) {
         match ranges.last_mut() {
-            Some((_, last, 1)) if *last + 1 == c => *last = c,
-            Some((first, last, step)) if *last + 2 == c && (*step == 2 || first == last) => {
+            Some((_, last, 1, of)) if *last + 1 == c && *of == common => *last = c,
+            Some((first, last, step, of))
+                if *last + 2 == c && (*step == 2 || first == last) && *of == common =>
+            {
                 (*last, *step) = (c, 2);
             }
-            _ => ranges.push((c, c, 1)),
+            _ => ranges.push((c, c, 1, common)),
         }
     }
     ranges
 }
 
-fn write_ranges(ranges: &[(u32, u32, u32)], of_step: u32) {
+// The offset of the first character, and the other two.
+fn mapping_ranges(mapping: fn(char) -> [char; 3]) -> Vec<Range<(i32, char, char)>> {
+    let changed = ('\0'..=char::MAX).filter(|&c| mapping(c) != [c, '\0', '\0']);
+    ranges(changed.map(|c| {
+        let [first, second, third] = mapping(c);
+        (c, (first as i32 - c as i32, second, third))
+    }))
+}
+
+fn write_ranges<T>(ranges: &[Range<T>], listed: impl Fn(u32, &T) -> Option<String>) {
     let mut line = String::from("   ");
-    for &(first, last, _) in ranges.iter().filter(|&&(_, _, step)| step == of_step) {
-        let range = format!(" {first:#x} {last:#x},");
+    for (first, last, step, common) in ranges {
+        let Some(rest) = listed(*step, common) else {
+            continue;
+        };
+        let range = format!(" {first:#x} {last:#x}{rest},");
         if line.len() + range.len() > 100 {
             println!("{line}");
             line.truncate(3);
@@ -51,11 +84,30 @@ fn write_ranges(ranges: &[(u32, u32, u32)], of_step: u32) {
 
 fn write_tables() {
     for (name, class, _) in CLASSES {
-        let ranges = ranges(class);
+        let ranges = ranges((FIRST..=char::MAX).filter(|&c| class(c)).map(|c| (c, ())));
+        let of_step = |wanted| move |step, _: &()| (step == wanted).then(String::new);
         println!("#[rustfmt::skip]\nclass! {{ {name}:");
-        write_ranges(&ranges, 1);
+        write_ranges(&ranges, of_step(1));
         println!("    every second:");
-        write_ranges(&ranges, 2);
+        write_ranges(&ranges, of_step(2));
+        println!("}}");
+    }
+    for (name, mapping, _) in MAPPINGS {
+        let ranges = mapping_ranges(mapping);
+        let of_step = |wanted| {
+            move |step, &(offset, second, _): &(i32, char, char)| {
+                (step == wanted && second == '\0').then(|| format!(" {offset}"))
+            }
+        };
+        println!("#[rustfmt::skip]\nmapping! {{ {name}:");
+        write_ranges(&ranges, of_step(1));
+        println!("    every second:");
+        write_ranges(&ranges, of_step(2));
+        println!("    to several:");
+        write_ranges(&ranges, |_, &(offset, second, third)| {
+            let rest = [second, third].map(char::escape_unicode);
+            (second != '\0').then(|| format!(" {offset} '{}' '{}'", rest[0], rest[1]))
+        });
         println!("}}");
     }
 }
@@ -72,5 +124,11 @@ fn main() {
             assert_eq!(model(c), class(c), "{name} {c:?}");
         }
         println!("{name}: {} characters agree", (FIRST..=char::MAX).count());
+    }
+    for (name, mapping, model) in MAPPINGS {
+        for c in '\0'..=char::MAX {
+            assert_eq!(model(c), mapping(c), "{name} {c:?}");
+        }
+        println!("{name}: {} characters agree", ('\0'..=char::MAX).count());
     }
 }
