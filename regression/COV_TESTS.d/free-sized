@@ -1,0 +1,4 @@
+regression/esbmc/free_sized
+regression/esbmc/free_sized_fail
+regression/esbmc/free_sized_use_fail
+regression/esbmc/memset_explicit_fail

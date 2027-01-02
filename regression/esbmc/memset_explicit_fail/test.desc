@@ -1,0 +1,5 @@
+CORE
+main.c
+--std c23
+^  assertion key\[0\] == 'a'$
+^VERIFICATION FAILED$

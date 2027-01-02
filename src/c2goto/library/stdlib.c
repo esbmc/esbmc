@@ -744,6 +744,25 @@ __ESBMC_HIDE:;
   return r;
 }
 
+/* C23 7.24.3.4, 7.24.3.5: SIZE and ALIGNMENT are those of the allocation. */
+void free_sized(void *ptr, size_t size)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    !ptr || __ESBMC_alloc_size[__ESBMC_POINTER_OBJECT(ptr)] == size,
+    "free_sized: the block was allocated with another size");
+  free(ptr);
+}
+
+void free_aligned_sized(void *ptr, size_t alignment, size_t size)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    !((uintptr_t)ptr & (alignment - 1)),
+    "free_aligned_sized: the block was allocated with another alignment");
+  free_sized(ptr, size);
+}
+
 #if defined(__unix__) || defined(__APPLE__) || defined(__MACH__)
 /* Splits the next `name=value` or `name` off a comma-separated list. */
 int getsubopt(char **list, char *const *names, char **value)
