@@ -1624,6 +1624,21 @@ expr2tc goto_symext::input_from_va_list(const code_function_call2t &call)
     call.ret, symbol2tc(call.function->type, direct), operands);
 }
 
+bool goto_symext::symex_modelled_call(const code_function_call2t &call)
+{
+  if (const expr2tc input = input_from_va_list(call); !is_nil_expr(input))
+  {
+    cur_state->source.pc++;
+    symex_input(to_code_function_call2t(input));
+    return true;
+  }
+  const std::string &id = to_symbol2t(call.function).thename.as_string();
+  if (!has_prefix(id, "c:@F@__builtin") || !run_builtin(call, id))
+    return false;
+  cur_state->source.pc++;
+  return true;
+}
+
 void goto_symext::symex_input(const code_function_call2t &func_call)
 {
   assert(is_symbol2t(func_call.function));

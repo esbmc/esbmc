@@ -1872,6 +1872,9 @@ protected:
    *  that is a vscanf, vfscanf or vsscanf without a body whose arguments
    *  recover_va_list_args recovers; nil otherwise. */
   expr2tc input_from_va_list(const code_function_call2t &call);
+  /** Run a call of a builtin, or one that input_from_va_list translates, and
+   *  step past it. Returns false when `call` is neither. */
+  bool symex_modelled_call(const code_function_call2t &call);
   /** Havoc the bytes one scanf conversion writes through `operand`;
    *  `store_bytes` is 0 for %s and %[. */
   void symex_scanf_store(
