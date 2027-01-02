@@ -170,9 +170,7 @@ TEST_CASE(
   {
     const symbolt *local = nullptr;
     p.context.foreach_operand([&](const symbolt &s) {
-      if (
-        s.name == name &&
-        s.id.as_string().find("@F@main@") != std::string::npos)
+      if (s.name == name && s.id.as_string().contains("@F@main@"))
         local = &s;
     });
     REQUIRE(local != nullptr);

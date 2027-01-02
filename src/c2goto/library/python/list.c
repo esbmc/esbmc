@@ -114,6 +114,19 @@ bool __ESBMC_float_is_or_eq(double a, double b)
   return a == b || (a != a && b != b && one_object);
 }
 
+// Compares two elements that are tuples whose bytes or type ids do not tell
+// whether they are equal: 0.0 equals -0.0, 1 equals 1.0, and a str is held by
+// value in one tuple and by pointer in another. 1 if equal, 0 if not, 3 if the
+// bytes decide although the type ids differ, and 2 for all other elements. The
+// frontend, which knows the members, writes the body, and sets the flag if a
+// program has such tuples.
+int __ESBMC_tuple_equal(
+  const void *a,
+  size_t a_type_id,
+  const void *b,
+  size_t b_type_id);
+bool __ESBMC_tuples_by_member = false;
+
 // Whether an element equals an item of the same type_id and size.
 static inline bool __ESBMC_elem_equal(
   const void *elem,
@@ -124,6 +137,25 @@ static inline bool __ESBMC_elem_equal(
   if (elem != item && size == 8 && type_id == __ESBMC_float_type_id)
     return __ESBMC_float_is_or_eq(*(const double *)elem, *(const double *)item);
   return __ESBMC_values_equal(elem, item, size);
+}
+
+// Whether the element o equals an item of any type_id and size.
+static inline bool __ESBMC_item_equal(
+  const PyObject *o,
+  const void *item,
+  size_t type_id,
+  size_t size)
+{
+  bool same_type = o->type_id == type_id;
+  if (__ESBMC_tuples_by_member)
+  {
+    const int equal = __ESBMC_tuple_equal(o->value, o->type_id, item, type_id);
+    if (equal < 2)
+      return equal;
+    same_type = same_type || equal == 3;
+  }
+  return same_type && o->size == size &&
+         __ESBMC_elem_equal(o->value, item, type_id, size);
 }
 
 // Default maximum nesting depth to prevent state explosion during symbolic
@@ -650,6 +682,35 @@ __ESBMC_list_same_shape(const PyListObject *a, const PyListObject *b)
   return a->size == b->size && a->is_tuple == b->is_tuple;
 }
 
+// Whether two elements of the same size but different type_ids are equal.
+static bool __ESBMC_retyped_elem_equal(
+  const PyObject *a,
+  const PyObject *b,
+  size_t float_type_id,
+  size_t size)
+{
+  // size == 0 means a dict pointer or None element — stored by pointer
+  // identity, not byte content, so cross-type-id comparison is unsound.
+  if (a->size == 0)
+    return false;
+
+  // int-vs-float: Python compares numerically (1 == 1.0), but the two
+  // store different bit patterns, so a byte compare would wrongly differ.
+  // Triggered when exactly one side is a float (sizes already match here,
+  // and float/int elements are both 8 bytes). For ==, float_type_id is
+  // derived by the frontend from top-level element types only, so this
+  // numeric path does not reach nested mixed int/float lists.
+  const bool a_float = a->type_id == float_type_id;
+  if (
+    float_type_id != 0 && a->size == 8 &&
+    a_float != (b->type_id == float_type_id))
+    return __ESBMC_int_float_eq(
+      *(const int64_t *)(a_float ? b->value : a->value),
+      *(const double *)(a_float ? a->value : b->value));
+
+  return __ESBMC_values_equal(a->value, b->value, size);
+}
+
 bool __ESBMC_list_eq(
   const PyListObject *l1,
   const PyListObject *l2,
@@ -708,6 +769,15 @@ bool __ESBMC_list_eq(
     // Validation checks
     if (!a->value || !b->value)
       return false;
+    if (__ESBMC_tuples_by_member)
+    {
+      const int equal =
+        __ESBMC_tuple_equal(a->value, a->type_id, b->value, b->type_id);
+      if (equal == 0)
+        return false;
+      if (equal == 1)
+        continue;
+    }
     if (a->size != b->size)
       return false;
 
@@ -717,33 +787,8 @@ bool __ESBMC_list_eq(
     // original concrete-typed elements (the value, not a pointer to it).
     if (a->type_id != b->type_id)
     {
-      // size == 0 means a dict pointer or None element — stored by pointer
-      // identity, not byte content, so cross-type-id comparison is unsound.
-      if (a->size == 0)
-        return false;
-
-      // int-vs-float: Python compares numerically (1 == 1.0), but the two
-      // store different bit patterns, so a byte compare would wrongly differ.
-      // Triggered when exactly one side is a float (sizes already match here,
-      // and float/int elements are both 8 bytes). For ==, float_type_id is
-      // derived by the frontend from top-level element types only, so this
-      // numeric path does not reach nested mixed int/float lists.
-      if (
-        float_type_id != 0 && a->size == 8 &&
-        (a->type_id == float_type_id) != (b->type_id == float_type_id))
-      {
-        const bool a_float = a->type_id == float_type_id;
-        if (!__ESBMC_int_float_eq(
-              *(const int64_t *)(a_float ? b->value : a->value),
-              *(const double *)(a_float ? a->value : b->value)))
-          return false;
-        continue;
-      }
-
-      // The sizes were compared equal above, so this is the same length the
-      // primitive path below uses.
-      if (!__ESBMC_values_equal(
-            a->value, b->value, __ESBMC_elem_cmp_size(a, elem_size)))
+      if (!__ESBMC_retyped_elem_equal(
+            a, b, float_type_id, __ESBMC_elem_cmp_size(a, elem_size)))
         return false;
       continue;
     }
@@ -889,8 +934,7 @@ bool __ESBMC_list_set_eq(
               *(const double *)a->value, *(const double *)b->value)
         : a_num || b_num
           ? __python_scalar_eq_obj(a, b, int_id, bool_id, float_id)
-          : a->size == b->size &&
-              __ESBMC_values_equal(a->value, b->value, a->size))
+          : __ESBMC_item_equal(a, b->value, b->type_id, b->size))
       {
         matched[j] = true;
         found = true;
@@ -1587,6 +1631,26 @@ bool __ESBMC_list_set_at(
   return true;
 }
 
+// Stores a str that nothing writes to, such as the element of a list, without
+// the copy list_set_at makes: a sort that swaps symbolic strs would nest them.
+bool __ESBMC_list_set_str(
+  PyListObject *l,
+  size_t index,
+  const void *value,
+  size_t type_id,
+  size_t type_size)
+{
+  __ESBMC_assert(l != NULL, "list_set_at: list is null");
+  __ESBMC_assert(
+    index < l->size, "IndexError: list_set_at: index out of bounds");
+
+  l->items[index].value = (void *)value;
+  l->items[index].float_idx = 0;
+  l->items[index].type_id = type_id;
+  l->items[index].size = type_size;
+  return true;
+}
+
 bool __ESBMC_list_insert(
   PyListObject *l,
   int64_t index,
@@ -1701,14 +1765,9 @@ bool __ESBMC_list_contains(
       continue;
     }
 
-    // Check if types and sizes match
-    if (elem->type_id == item_type_id && elem->size == item_size)
-    {
-      // Compare the actual data
-      // TODO: Not sure if this works for recursive types
-      if (__ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
-        return true;
-    }
+    // TODO: Not sure if this works for recursive types
+    if (__ESBMC_item_equal(elem, item, item_type_id, item_size))
+      return true;
 
     ++i;
   }
@@ -1840,9 +1899,7 @@ size_t __ESBMC_list_count(
   while (i < l->size)
   {
     const PyObject *elem = &l->items[i];
-    if (
-      elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
+    if (__ESBMC_item_equal(elem, item, item_type_id, item_size))
       ++cnt;
     ++i;
   }
@@ -1881,9 +1938,7 @@ size_t __ESBMC_list_index_range(
   while (i < (size_t)end)
   {
     const PyObject *elem = &l->items[i];
-    if (
-      elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
+    if (__ESBMC_item_equal(elem, item, item_type_id, item_size))
       return i;
     ++i;
   }
@@ -2094,11 +2149,8 @@ size_t __ESBMC_list_find_index(
   {
     const PyObject *elem = &l->items[i];
 
-    if (elem->type_id == item_type_id && elem->size == item_size)
-    {
-      if (__ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
-        return i;
-    }
+    if (__ESBMC_item_equal(elem, item, item_type_id, item_size))
+      return i;
 
     i = i + 1;
   }
@@ -2191,12 +2243,21 @@ size_t __ESBMC_list_try_find_index(
   while (i < l->size)
   {
     const PyObject *elem = &l->items[i];
+    bool same_type = elem->type_id == item_type_id;
+    if (__ESBMC_tuples_by_member)
+    {
+      const int equal =
+        __ESBMC_tuple_equal(elem->value, elem->type_id, item, item_type_id);
+      if (equal == 1)
+        return i;
+      same_type = equal == 3 || (same_type && equal == 2);
+    }
 
     // The sizes are equal here; compare at whichever one symex knows, so
     // memcmp's byte loop stays bounded. A key that is a str on one path and
     // an int on another has a symbolic item_size (#10339); an element of a
     // nondet list has a symbolic stored size.
-    if (elem->type_id == item_type_id && elem->size == item_size)
+    if (same_type && elem->size == item_size)
     {
       size_t size = __builtin_constant_p(item_size) ? item_size : elem->size;
       if (
@@ -2367,15 +2428,8 @@ bool __ESBMC_dict_eq(
     {
       // type_id alone does not pin size for variable-sized payloads
       // (e.g. strings: same type_id, size == strlen+1).
-      if (
-        lhs_value->type_id != rhs_value->type_id ||
-        lhs_value->size != rhs_value->size)
-        return false;
-      if (!__ESBMC_elem_equal(
-            lhs_value->value,
-            rhs_value->value,
-            lhs_value->type_id,
-            lhs_value->size))
+      if (!__ESBMC_item_equal(
+            lhs_value, rhs_value->value, rhs_value->type_id, rhs_value->size))
         return false;
     }
 
@@ -2692,9 +2746,7 @@ static bool __ESBMC_list_remove_first(
   while (i < l->size)
   {
     const PyObject *elem = &l->items[i];
-    if (
-      elem->type_id == item_type_id && elem->size == item_size &&
-      __ESBMC_elem_equal(elem->value, item, item_type_id, item_size))
+    if (__ESBMC_item_equal(elem, item, item_type_id, item_size))
       break;
     i++;
   }

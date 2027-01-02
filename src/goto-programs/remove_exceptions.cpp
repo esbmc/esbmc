@@ -32,13 +32,13 @@ const irep_idt ellipsis_id = "ellipsis";
 
 bool is_pointer_catch(const irep_idt &type)
 {
-  return type.as_string().find("_ptr") != std::string::npos;
+  return type.as_string().contains("_ptr");
 }
 
 /// Maintain \p open_handlers across one instruction, reading the positional
 /// CATCH push/pop nesting the same way collect() does: a CATCH with targets
 /// opens a try region and carries its clause types, one without closes it.
-static void track_open_handlers(
+void track_open_handlers(
   goto_programt::const_targett it,
   std::vector<std::vector<irep_idt>> &open_handlers)
 {
@@ -60,7 +60,7 @@ static void track_open_handlers(
 /// escapes, so it must not narrow -- or clear -- the type's anchor: a
 /// `try: raise ValueError / except ValueError` beside an escaping raise of the
 /// same type otherwise reported at the caught line (#7433).
-static bool locally_caught(
+bool locally_caught(
   const std::vector<std::vector<irep_idt>> &open_handlers,
   const std::vector<irep_idt> &chain)
 {
@@ -249,13 +249,19 @@ public:
     if (program_throws_or_catches(goto_functions))
     {
       if (thread_entry_unresolved)
-        return report_unsupported(
+      {
+        report_unsupported(
           goto_functions, "a thread with an unresolved start routine");
+        return;
+      }
       for (const irep_idt &e : thread_entries)
-        if (direct_call_targets.count(e))
-          return report_unsupported(
+        if (direct_call_targets.contains(e))
+        {
+          report_unsupported(
             goto_functions,
             "a thread start routine that is also called directly");
+          return;
+        }
     }
 
     // Whole-program, all-or-nothing: every participating function must be in
@@ -263,8 +269,10 @@ public:
     // (there is no longer a partial-lowering or imperative-dispatch fallback).
     for (auto &fn : goto_functions.function_map)
       if (fn.second.body_available && !program_supported(fn.second.body))
-        return report_unsupported(
-          goto_functions, unsupported_reason_, fn.first);
+      {
+        report_unsupported(goto_functions, unsupported_reason_, fn.first);
+        return;
+      }
 
     // The uncaught-exception check is anchored at the program entry's epilogue.
     // __ESBMC_main is the universal whole-program entry (it runs static init,
@@ -277,8 +285,11 @@ public:
       if (fn.first == "__ESBMC_main")
         has_entry = true;
     if (!has_entry)
-      return report_unsupported(
+    {
+      report_unsupported(
         goto_functions, "no whole-program entry (--function verification)");
+      return;
+    }
 
     for (auto &fn : goto_functions.function_map)
       if (fn.second.body_available)
@@ -357,7 +368,8 @@ public:
   {
     for (const auto &fn : gf.function_map)
       if (
-        fn.second.body_available && (!reachable || reachable->count(fn.first)))
+        fn.second.body_available &&
+        (!reachable || reachable->contains(fn.first)))
         for (const auto &ins : fn.second.body.instructions)
           if (ins.type == FUNCTION_CALL)
           {
@@ -400,7 +412,7 @@ public:
             if (
               is_symbol2t(c.function) &&
               id2string(to_symbol2t(c.function).thename)
-                  .find("uncaught_exception") != std::string::npos)
+                .contains("uncaught_exception"))
               return true;
           }
     return false;
@@ -573,7 +585,7 @@ private:
         thrown_dynamic_types_.begin(), thrown_dynamic_types_.end(), type) ==
       thrown_dynamic_types_.end())
       thrown_dynamic_types_.push_back(type);
-    if (entry_reachable_.count(fn))
+    if (entry_reachable_.contains(fn))
       reachable_thrown_types_.insert(type);
   }
 
@@ -606,7 +618,7 @@ private:
     bool caught)
   {
     if (
-      hidden || caught || !entry_reachable_.count(fn) || !is_located(loc) ||
+      hidden || caught || !entry_reachable_.contains(fn) || !is_located(loc) ||
       file_operations::is_bundled_source(loc.get_file().as_string()))
       return exception_globals::unattributed_site;
 
@@ -683,7 +695,7 @@ private:
   {
     // Only emit the call when the helper's body is actually linked (see
     // available_helpers_); otherwise the caller falls back to inline lowering.
-    if (!available_helpers_.count(id))
+    if (!available_helpers_.contains(id))
       return expr2tc();
     const symbolt *h = ns.lookup(id);
     if (!h)
@@ -710,9 +722,9 @@ private:
   collect_thread_entry(const irep_idt &caller, const code_function_call2t &call)
   {
     if (
-      !entry_reachable_.count(caller) || !is_symbol2t(call.function) ||
-      id2string(to_symbol2t(call.function).thename).find("pthread_create") ==
-        std::string::npos ||
+      !entry_reachable_.contains(caller) || !is_symbol2t(call.function) ||
+      !id2string(to_symbol2t(call.function).thename)
+         .contains("pthread_create") ||
       call.operands.size() < 3)
       return;
 
@@ -745,6 +757,8 @@ private:
     sym.name = id;
     sym.mode = "C";
     typet t1 = migrate_type_back(obj_type);
+    // __cxa_allocate_exception aligns like malloc.
+    raise_to_allocated_alignment(t1, obj_type, ns);
     sym.set_type(t1);
     sym.set_value(gen_zero(t1));
     sym.lvalue = true;
@@ -839,46 +853,6 @@ private:
 
   // ---- may-throw analysis ------------------------------------------------
 
-  /// Every function whose address the program takes, whether in a function
-  /// body or in a static initialiser -- a virtual table is the latter. A call
-  /// through a pointer can only land on one of these, so it needs exception
-  /// propagation only when one of them may throw. Treating *every* indirect
-  /// call as possibly-throwing instead costs a branch at each one: a C++
-  /// program whose only indirect calls are the virtual sink of <ostream> then
-  /// grows exception-propagation branches around every `cout << x`.
-  static std::set<irep_idt>
-  collect_address_taken(const goto_functionst &gf, const contextt &context)
-  {
-    std::set<irep_idt> taken;
-
-    std::function<void(const expr2tc &)> scan = [&](const expr2tc &e) {
-      if (is_nil_expr(e))
-        return;
-      if (is_address_of2t(e))
-      {
-        const expr2tc &obj = to_address_of2t(e).ptr_obj;
-        if (is_symbol2t(obj) && is_code_type(obj->type))
-          taken.insert(to_symbol2t(obj).thename);
-      }
-      e->foreach_operand(scan);
-    };
-
-    for (const auto &fn : gf.function_map)
-      if (fn.second.body_available)
-        for (const auto &ins : fn.second.body.instructions)
-        {
-          scan(ins.code);
-          scan(ins.guard);
-        }
-
-    // Virtual tables live in the symbol table, not in any body: without this
-    // the set would miss every virtual method and the result would be unsound.
-    context.foreach_operand(
-      [&scan](const symbolt &s) { scan(s.get_value2()); });
-
-    return taken;
-  }
-
   /// The direct call graph, the functions that raise directly, and the ones
   /// that call through a pointer. Built once and shared by the may-throw
   /// fixpoint and the entry-reachability walk.
@@ -909,9 +883,7 @@ private:
             continue;
           }
           const irep_idt callee = to_symbol2t(c.function).thename;
-          if (
-            id2string(callee).find("__ESBMC_rethrow_exception_raw") !=
-            std::string::npos)
+          if (id2string(callee).contains("__ESBMC_rethrow_exception_raw"))
             cg.raises.insert(fn.first);
           else
             cg.callees[fn.first].insert(callee);
@@ -936,7 +908,7 @@ private:
   {
     std::set<irep_idt> reachable;
     std::vector<irep_idt> work(address_taken.begin(), address_taken.end());
-    work.push_back(irep_idt("__ESBMC_main"));
+    work.emplace_back("__ESBMC_main");
     while (!work.empty())
     {
       const irep_idt fn = work.back();
@@ -964,9 +936,9 @@ private:
     {
       changed = false;
       for (const auto &[caller, cs] : cg.callees)
-        if (!may.count(caller))
+        if (!may.contains(caller))
           for (const irep_idt &callee : cs)
-            if (may.count(callee))
+            if (may.contains(callee))
             {
               may.insert(caller);
               changed = true;
@@ -975,7 +947,7 @@ private:
 
       if (!indirect_callers.empty())
         for (const irep_idt &fn : address_taken)
-          if (may.count(fn))
+          if (may.contains(fn))
           {
             for (const irep_idt &caller : indirect_callers)
               changed |= may.insert(caller).second;
@@ -1097,7 +1069,8 @@ private:
     };
 
     using try_bodyt = std::pair<goto_programt::targett, goto_programt::targett>;
-    std::vector<try_bodyt> open, unclosed; // push and its first handler
+    std::vector<try_bodyt> open;
+    std::vector<try_bodyt> unclosed; // push and its first handler
     for (auto it = body.instructions.begin(); it != end; ++it)
     {
       // Reaching the innermost open try's handler means its pop was removed.
@@ -1214,7 +1187,7 @@ private:
         const code_function_call2t &c = to_code_function_call2t(it->code);
         if (
           !is_symbol2t(c.function) ||
-          may_throw.count(to_symbol2t(c.function).thename))
+          may_throw.contains(to_symbol2t(c.function).thename))
           calls.push_back({it, here});
         break;
       }
@@ -1242,7 +1215,8 @@ private:
     insert_elided_skip_gotos(body);
 
     std::vector<regiont> regions;
-    std::vector<sitet> throws, calls;
+    std::vector<sitet> throws;
+    std::vector<sitet> calls;
     collect(body, regions, throws, calls);
 
     // The function's exception specification is now metadata on the function
@@ -1294,8 +1268,8 @@ private:
     // its bare id too (extern "C"/clang-c entry), mirroring
     // goto_convert_functions.cpp.
     const bool is_entry =
-      fn_id == "c:@F@main" || id2string(fn_id).rfind("c:@F@main#", 0) == 0 ||
-      fn_id == "__ESBMC_main" || thread_entries.count(fn_id);
+      fn_id == "c:@F@main" || id2string(fn_id).starts_with("c:@F@main#") ||
+      fn_id == "__ESBMC_main" || thread_entries.contains(fn_id);
 
     if (spec.kind == exception_specificationt::kindt::dynamic)
       build_dynamic_spec_check(body, epilogue, spec.allowed_types, is_entry);
@@ -1348,7 +1322,7 @@ private:
     for (regiont &r : regions)
     {
       auto pos = std::next(r.dispatch);
-      auto add = [&]() {
+      auto add = [&] {
         auto n = body.insert(pos);
         n->location = r.dispatch->location;
         n->function = r.dispatch->function;
@@ -1448,18 +1422,12 @@ private:
     {
       const std::string name = id2string(s.member_names[i]);
       const expr2tc member = member2tc(s.members[i], obj, s.member_names[i]);
-      if (
-        name.compare(0, BASE_SUBOBJECT_PREFIX.size(), BASE_SUBOBJECT_PREFIX) ==
-        0)
+      if (name.starts_with(BASE_SUBOBJECT_PREFIX))
       {
         reset_vptrs(body, after, member, object_tag);
         continue;
       }
-      if (
-        name.size() <= vptr_suffix.size() ||
-        name.compare(
-          name.size() - vptr_suffix.size(), vptr_suffix.size(), vptr_suffix) !=
-          0)
+      if (name.size() <= vptr_suffix.size() || !name.ends_with(vptr_suffix))
         continue;
       const std::string vptr_class =
         name.substr(0, name.size() - vptr_suffix.size());
@@ -2009,7 +1977,8 @@ private:
   /// not still ends the run, so nothing after its raise is reached.
   bool reports_escape(const irep_idt &name) const
   {
-    return !unreported.count(name) && checks_exception(registry, name, checked);
+    return !unreported.contains(name) &&
+           checks_exception(registry, name, checked);
   }
 
   /// The uncaught-exception check at a program-entry epilogue, partitioned by
@@ -2059,7 +2028,7 @@ private:
     for (const irep_idt &name : thrown_dynamic_types_)
     {
       // #10257: also kept out of known_disj, so a missed caller fails.
-      if (reports_escape(name) && !reachable_thrown_types_.count(name))
+      if (reports_escape(name) && !reachable_thrown_types_.contains(name))
         continue;
       expr2tc eq = typeid_eq(name);
       known_disj = is_nil_expr(known_disj) ? eq : or2tc(known_disj, eq);
@@ -2132,9 +2101,9 @@ private:
       n->function = fn;
       return n;
     };
-    auto not_thrown = [&]() { return equality2tc(thrown, gen_false_expr()); };
+    auto not_thrown = [&] { return equality2tc(thrown, gen_false_expr()); };
     // spec_guard returns nil for the empty spec throw() (nothing permitted).
-    auto permitted = [&]() {
+    auto permitted = [&] {
       expr2tc g = spec_guard(allowed);
       return is_nil_expr(g) ? gen_false_expr() : g;
     };
@@ -2273,7 +2242,7 @@ private:
     const irep_idt fn = thr->function;
 
     auto pos = std::next(thr);
-    auto add = [&]() {
+    auto add = [&] {
       auto n = body.insert(pos);
       n->location = loc;
       n->function = fn;
@@ -2397,7 +2366,7 @@ private:
     }
     const irept unwind = call->location.find("#exception_unwind");
     call->location.remove("#exception_unwind");
-    auto add = [&]() {
+    auto add = [&] {
       auto t = body.insert(after);
       t->location = call->location;
       t->function = call->function;

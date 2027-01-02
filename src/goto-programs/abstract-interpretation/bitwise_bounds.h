@@ -3,7 +3,7 @@
 
 #include <cstdint>
 
-// Wide enough for any bound: BigInt::to_uint64/to_int64 give 64 bits
+// The bounds passed in must fit: see fits_uint64() and fits_int64()
 #define UINT_X uint64_t
 #define INT_X int64_t
 
@@ -174,62 +174,6 @@ UINT_X unsigned_max_xor(UINT_X a, UINT_X b, UINT_X c, UINT_X d)
 UINT_X unsigned_min_xor(UINT_X a, UINT_X b, UINT_X c, UINT_X d)
 {
   return unsigned_min_and(a, b, ~d, ~c) | unsigned_min_and(~b, ~a, c, d);
-}
-
-/**
- * Upper bound on interval left shift
- * @author Edoardo Manino.
- * @brief Maximum value of x << y given x in [a,b] and y in [c,d]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-UINT_X unsigned_max_left_shift(UINT_X, UINT_X b, UINT_X, UINT_X d)
-{
-  return b << d;
-}
-
-/**
- * Lower bound on interval left shift
- * @author Edoardo Manino.
- * @brief Minimum value of x << y given x in [a,b] and y in [c,d]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-UINT_X unsigned_min_left_shift(UINT_X a, UINT_X, UINT_X c, UINT_X)
-{
-  return a << c;
-}
-
-/**
- * Upper bound on interval right shift
- * @author Edoardo Manino.
- * @brief Maximum value of x >> y given x in [a,b] and y in [c,d]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-UINT_X unsigned_max_right_shift(UINT_X, UINT_X b, UINT_X c, UINT_X)
-{
-  return b >> c;
-}
-
-/**
- * Lower bound on interval right shift
- * @author Edoardo Manino.
- * @brief Minimum value of x >> y given x in [a,b] and y in [c,d]
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-UINT_X unsigned_min_right_shift(UINT_X a, UINT_X, UINT_X, UINT_X d)
-{
-  return a >> d;
 }
 
 /**
@@ -558,76 +502,16 @@ INT_X signed_min_xor(INT_X a, INT_X b, INT_X c, INT_X d)
   }
 }
 
-/**
- * Upper bound on interval left shift
- * @author Edoardo Manino.
- * @brief Maximum value of x << y given x in [a,b] and y in [c,d], potentially
- * negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-INT_X signed_max_left_shift(INT_X, INT_X b, UINT_X c, UINT_X d)
+static bool fits_uint64(const interval_templatet<BigInt> &i)
 {
-  if (b >= 0)
-    return b << d;
-  else
-    return b << c;
+  // BigInt::is_uint64() ignores the sign
+  return i.get_lower() >= 0 && i.get_lower().is_uint64() &&
+         i.get_upper() >= 0 && i.get_upper().is_uint64();
 }
 
-/**
- * Lower bound on interval left shift
- * @author Edoardo Manino.
- * @brief Minimum value of x << y given x in [a,b] and y in [c,d], potentially
- * negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-INT_X signed_min_left_shift(INT_X a, INT_X, UINT_X c, UINT_X d)
+static bool fits_int64(const interval_templatet<BigInt> &i)
 {
-  if (a >= 0)
-    return a << c;
-  else
-    return a << d;
-}
-
-/**
- * Upper bound on interval right shift
- * @author Edoardo Manino.
- * @brief Maximum value of x >> y given x in [a,b] and y in [c,d], potentially
- * negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-INT_X signed_max_right_shift(INT_X, INT_X b, UINT_X c, UINT_X d)
-{
-  if (b >= 0)
-    return b >> c;
-  else
-    return b >> d;
-}
-
-/**
- * Lower bound on interval right shift
- * @author Edoardo Manino.
- * @brief Minimum value of x >> y given x in [a,b] and y in [c,d], potentially
- * negative
- * @param a Min value of variable x
- * @param b Max value of variable x
- * @param c Min value of variable y
- * @param d Max value of variable y
- */
-INT_X signed_min_right_shift(INT_X a, INT_X, UINT_X c, UINT_X d)
-{
-  if (a >= 0)
-    return a >> d;
-  else
-    return a >> c;
+  return i.get_lower().is_int64() && i.get_upper().is_int64();
 }
 
 #define UINT_FUNC(FUNC, LHS, RHS)                                              \
@@ -653,12 +537,16 @@ INT_X signed_min_right_shift(INT_X a, INT_X, UINT_X c, UINT_X d)
     interval_templatet<BigInt> result;                                         \
     if (!lhs.lower || !lhs.upper || !rhs.lower || !rhs.upper)                  \
       return result;                                                           \
-    if (is_unsignedbv_type(lhs.type) && is_unsignedbv_type(rhs.type))          \
+    if (                                                                       \
+      is_unsignedbv_type(lhs.type) && is_unsignedbv_type(rhs.type) &&          \
+      fits_uint64(lhs) && fits_uint64(rhs))                                    \
     {                                                                          \
       result.set_lower(UINT_FUNC(MIN_UFUNC, lhs, rhs));                        \
       result.set_upper(UINT_FUNC(MAX_UFUNC, lhs, rhs));                        \
     }                                                                          \
-    else if (is_signedbv_type(lhs.type) && is_signedbv_type(rhs.type))         \
+    else if (                                                                  \
+      is_signedbv_type(lhs.type) && is_signedbv_type(rhs.type) &&              \
+      fits_int64(lhs) && fits_int64(rhs))                                      \
     {                                                                          \
       result.set_lower(INT_FUNC(MIN_FUNC, lhs, rhs));                          \
       result.set_upper(INT_FUNC(MAX_FUNC, lhs, rhs));                          \
@@ -667,6 +555,7 @@ INT_X signed_min_right_shift(INT_X a, INT_X, UINT_X c, UINT_X d)
   }
 
 #include <big-int/bigint.hh>
+#include <util/arith/mp_arith.h>
 
 GET_BIT_INTERVALS(
   interval_bitand,
@@ -689,12 +578,26 @@ GET_BIT_INTERVALS(
   signed_min_xor,
   signed_max_xor)
 
-GET_BIT_INTERVALS(
-  interval_logical_right_shift,
-  unsigned_min_right_shift,
-  unsigned_max_right_shift,
-  signed_min_right_shift,
-  signed_max_right_shift)
+/**
+ * @brief Whether x op y has bounds for x in lhs and y in rhs, where op is a
+ * shift. A count outside [0, width) is undefined (C17 6.5.7p3), so its result
+ * is unconstrained.
+ */
+static bool has_shift_bounds(
+  const interval_templatet<BigInt> &lhs,
+  const interval_templatet<BigInt> &rhs)
+{
+  if (!lhs.lower || !lhs.upper || !rhs.lower || !rhs.upper)
+    return false;
+  if (lhs.is_bottom() || rhs.is_bottom())
+    return false;
+  if (
+    !(is_unsignedbv_type(lhs.type) && is_unsignedbv_type(rhs.type)) &&
+    !(is_signedbv_type(lhs.type) && is_signedbv_type(rhs.type)))
+    return false;
+  return rhs.get_lower() >= 0 &&
+         rhs.get_upper() < BigInt(lhs.type->get_width());
+}
 
 template <>
 interval_templatet<BigInt>
@@ -703,24 +606,49 @@ interval_templatet<BigInt>::interval_arithmetic_right_shift(
   const interval_templatet<BigInt> &rhs) const
 {
   interval_templatet<BigInt> result;
-  if (!lhs.lower || !lhs.upper || !rhs.lower || !rhs.upper)
-    return result;
-  if (!is_signedbv_type(lhs.type) || !is_signedbv_type(rhs.type))
+  if (!is_signedbv_type(lhs.type) || !has_shift_bounds(lhs, rhs))
     return result;
 
-  if (rhs.get_lower() < 0 || rhs.get_upper() >= BigInt(lhs.type->get_width()))
-    return result;
-  result.set_lower(INT_FUNC(signed_min_right_shift, lhs, rhs));
-  result.set_upper(INT_FUNC(signed_max_right_shift, lhs, rhs));
+  const BigInt &a = lhs.get_lower(), &b = lhs.get_upper();
+  const BigInt &c = rhs.get_lower(), &d = rhs.get_upper();
+  result.set_lower(a >> (a >= 0 ? d : c));
+  result.set_upper(b >> (b >= 0 ? c : d));
   return result;
 }
 
-GET_BIT_INTERVALS(
-  interval_left_shift,
-  unsigned_min_left_shift,
-  unsigned_max_left_shift,
-  signed_min_left_shift,
-  signed_max_left_shift)
+template <>
+interval_templatet<BigInt>
+interval_templatet<BigInt>::interval_logical_right_shift(
+  const interval_templatet<BigInt> &lhs,
+  const interval_templatet<BigInt> &rhs) const
+{
+  interval_templatet<BigInt> result;
+  // The sign bit of a negative value is shifted as a value bit
+  if (!has_shift_bounds(lhs, rhs) || lhs.get_lower() < 0)
+    return result;
+
+  result.set_lower(lhs.get_lower() >> rhs.get_upper());
+  result.set_upper(lhs.get_upper() >> rhs.get_lower());
+  return result;
+}
+
+/// The bounds are those of the exact product: the caller wraps them to the
+/// type of the result.
+template <>
+interval_templatet<BigInt> interval_templatet<BigInt>::interval_left_shift(
+  const interval_templatet<BigInt> &lhs,
+  const interval_templatet<BigInt> &rhs) const
+{
+  interval_templatet<BigInt> result;
+  if (!has_shift_bounds(lhs, rhs))
+    return result;
+
+  const BigInt &a = lhs.get_lower(), &b = lhs.get_upper();
+  const BigInt &c = rhs.get_lower(), &d = rhs.get_upper();
+  result.set_lower(a << (a >= 0 ? c : d));
+  result.set_upper(b << (b >= 0 ? d : c));
+  return result;
+}
 
 #undef UINT_FUNC
 #undef INT_FUNC

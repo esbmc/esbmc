@@ -176,13 +176,11 @@ bool goto_atomicity_checkt::should_instrument_guard(const expr2tc &guard) const
     return true;
 
   // Skip guards whose first operand references a pthread symbol.
-  if (is_symbol2t(first_op))
-  {
-    if (
-      id2string(to_symbol2t(first_op).thename).find("pthread") !=
-      std::string::npos)
-      return false;
-  }
+  if (
+    (is_symbol2t(first_op)) &&
+    (id2string(to_symbol2t(first_op).thename).contains("pthread")))
+
+    return false;
 
   // Skip when the first operand is itself complex (has sub-operands).
   bool first_has_ops = false;
@@ -211,8 +209,7 @@ void goto_atomicity_checkt::instrument_assign(
   // Skip compiler-generated temporaries.
   if (
     is_symbol2t(assign.target) &&
-    id2string(to_symbol2t(assign.target).thename).find("tmp$") !=
-      std::string::npos)
+    id2string(to_symbol2t(assign.target).thename).contains("tmp$"))
     return;
 
   unsigned lhs_globals = count_globals(assign.target);
@@ -292,7 +289,8 @@ void goto_atomicity_checkt::check(goto_programt &program)
 {
   // Pre-collect the iterators of all instructions we want to instrument.
   // This two-pass approach avoids re-processing the instructions we insert.
-  std::vector<goto_programt::targett> assign_instrs, guard_instrs;
+  std::vector<goto_programt::targett> assign_instrs;
+  std::vector<goto_programt::targett> guard_instrs;
 
   for (auto it = program.instructions.begin(); it != program.instructions.end();
        ++it)

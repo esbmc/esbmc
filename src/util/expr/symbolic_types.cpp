@@ -11,7 +11,10 @@ static void complete_type(typet &type, const namespacet &ns)
   }
 
   if (type.is_array())
-    return complete_type(type.subtype(), ns);
+  {
+    complete_type(type.subtype(), ns);
+    return;
+  }
 
   if (type.is_symbol())
   {
@@ -20,7 +23,8 @@ static void complete_type(typet &type, const namespacet &ns)
     assert(sym->is_type);
     assert(!sym->get_type().is_symbol());
     type = sym->get_type();
-    return complete_type(type, ns);
+    complete_type(type, ns);
+    return;
   }
 }
 

@@ -519,7 +519,7 @@ smt_astt boolector_convt::mk_smt_bv(const BigInt &theint, smt_sortt s)
 
 smt_astt boolector_convt::mk_smt_bool(bool val)
 {
-  BoolectorNode *node = (val) ? boolector_true(btor) : boolector_false(btor);
+  BoolectorNode *node = val ? boolector_true(btor) : boolector_false(btor);
   const smt_sort *sort = boolean_sort;
   return new_ast(node, sort);
 }
@@ -674,7 +674,7 @@ tvt boolector_convt::get_bool(smt_astt a)
   const btor_smt_ast *ast = to_solver_smt_ast<btor_smt_ast>(a);
   const char *result = boolector_bv_assignment(btor, ast->a);
 
-  assert(result != NULL && "Boolector returned null bv assignment string");
+  assert(result != nullptr && "Boolector returned null bv assignment string");
 
   // A default-constructed tvt holds an indeterminate value, not TV_UNKNOWN.
   tvt res(tvt::TV_UNKNOWN);
@@ -714,7 +714,8 @@ expr2tc boolector_convt::get_array_elem(
   const btor_smt_ast *ast = to_solver_smt_ast<btor_smt_ast>(array);
 
   uint32_t size;
-  char **indicies = nullptr, **values = nullptr;
+  char **indicies = nullptr;
+  char **values = nullptr;
   boolector_array_assignment(btor, ast->a, &indicies, &values, &size);
 
   expr2tc ret = gen_zero(subtype);
@@ -877,10 +878,10 @@ smt_sortt boolector_convt::mk_fbv_sort(std::size_t width)
 
 smt_sortt boolector_convt::mk_array_sort(smt_sortt domain, smt_sortt range)
 {
-  auto domain_sort = to_solver_smt_sort<BoolectorSort>(domain);
-  auto range_sort = to_solver_smt_sort<BoolectorSort>(range);
+  const auto *domain_sort = to_solver_smt_sort<BoolectorSort>(domain);
+  const auto *range_sort = to_solver_smt_sort<BoolectorSort>(range);
 
-  auto t = boolector_array_sort(btor, domain_sort->s, range_sort->s);
+  auto *t = boolector_array_sort(btor, domain_sort->s, range_sort->s);
   return new solver_smt_sort<BoolectorSort>(
     SMT_SORT_ARRAY, t, domain_sort->get_data_width(), range);
 }

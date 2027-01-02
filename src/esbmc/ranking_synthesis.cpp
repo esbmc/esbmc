@@ -268,7 +268,7 @@ bool try_inline_pure_helper(
   for (size_t i = 0; i < ct.argument_names.size(); ++i)
   {
     const irep_idt &formal_name = ct.argument_names[i];
-    if (formal_name == irep_idt())
+    if (formal_name.empty())
       return false;
     expr2tc lhs = symbol2tc(ct.arguments[i], formal_name);
     expr2tc rhs = c.operands[i];
@@ -287,19 +287,21 @@ bool try_inline_pure_helper(
 /// helpers either no-op the property entirely (`__VERIFIER_assume` is
 /// `assume(c)` — a path filter that doesn't change state or whether the
 /// loop runs forever) or end the program via abort if the predicate
-/// fails (`__VERIFIER_assert`, `assert`, `reach_error`, `__assert_fail`,
-/// `abort`, `exit`). An execution that aborts is *terminating*, so for
-/// the termination property these are equivalent to a no-op: they
-/// neither preserve nor invent infinite executions, and their
-/// counterfactual (where the assert didn't fire) is the path the
+/// fails (`assert`, `reach_error`, `__assert_fail`, `abort`, `exit`, or a
+/// function that assigns nothing and returns or aborts). An execution that
+/// aborts is *terminating*, so for the termination property these are
+/// equivalent to a no-op: they neither preserve nor invent infinite executions,
+/// and their counterfactual (where the assert didn't fire) is the path the
 /// certifier already analyses.
 ///
 /// We let these survive `collect_straight_line` / Shape B's span
-/// collector so loop bodies of the form `foo(); __VERIFIER_assert(P);
+/// collector so loop bodies of the form `foo(); assert(P);
 /// bar();` are recognized — without this filter the certifier rejects
 /// every such loop and the user has to manually strip the assertions
 /// before analysis.
-bool is_termination_irrelevant_call(const goto_programt::instructiont &instr)
+bool is_termination_irrelevant_call(
+  const goto_programt::instructiont &instr,
+  const goto_functionst *goto_functions)
 {
   if (!instr.is_function_call())
     return false;
@@ -308,34 +310,16 @@ bool is_termination_irrelevant_call(const goto_programt::instructiont &instr)
     return false;
   irep_idt fname = to_symbol2t(c.function).thename;
   static const char *allowlist[] = {
-    "c:@F@__VERIFIER_assert",
     "c:@F@__VERIFIER_assume",
     "c:@F@assert",
     "c:@F@__assert_fail",
     "c:@F@reach_error",
     "c:@F@abort",
-    "c:@F@exit",
-    // SV-COMP's "assume(p) or terminate" pattern. The body either
-    // satisfies `p` (loop continues) or aborts (program terminates).
-    // Either way the loop's termination property is unaffected.
-    "c:@F@assume_abort_if_not"};
+    "c:@F@exit"};
   for (const char *nm : allowlist)
     if (fname == nm)
       return true;
-  return false;
-}
-
-/// Whether @p instr calls a library function that does not return.
-bool ends_program(const goto_programt::instructiont &instr)
-{
-  if (!instr.is_function_call())
-    return false;
-  const expr2tc &function = to_code_function_call2t(instr.code).function;
-  if (!is_symbol2t(function))
-    return false;
-  const irep_idt &name = to_symbol2t(function).thename;
-  return name == "c:@F@abort" || name == "c:@F@exit" ||
-         name == "c:@F@__assert_fail";
+  return goto_functions && call_has_no_effect(instr, *goto_functions);
 }
 
 /// True if @p e contains a memory-dependent subexpression (dereference,
@@ -355,7 +339,7 @@ bool touches_memory(const expr2tc &e, const std::set<expr2tc> &exempt_derefs)
 {
   if (is_nil_expr(e))
     return false;
-  if (is_dereference2t(e) && exempt_derefs.count(e))
+  if (is_dereference2t(e) && exempt_derefs.contains(e))
     return false;
   if (
     is_dereference2t(e) || is_index2t(e) || is_member2t(e) ||
@@ -432,6 +416,7 @@ struct prefix_defst
 prefix_defst scan_prefix_defs(
   const goto_programt &body,
   goto_programt::const_targett head,
+  const goto_functionst *goto_functions,
   const loop_skipt *skip = nullptr)
 {
   prefix_defst out;
@@ -500,7 +485,7 @@ prefix_defst scan_prefix_defs(
         }
       }
     }
-    if (it->is_target() && !justified_targets.count(it->location_number))
+    if (it->is_target() && !justified_targets.contains(it->location_number))
     {
       // Reached a merge point we didn't justify by an accepted IF jump:
       // some other edge can land here, so the dominator-path assumption
@@ -524,7 +509,7 @@ prefix_defst scan_prefix_defs(
       ++it;
       continue;
     }
-    if (it->is_function_call() && is_termination_irrelevant_call(*it))
+    if (is_termination_irrelevant_call(*it, goto_functions))
     {
       ++it;
       continue;
@@ -722,7 +707,7 @@ bool try_emit_inner_summary_assigns(
     }
     if (step == 0)
       return false;
-    if (steps.count(lname))
+    if (steps.contains(lname))
       return false;
     steps[lname] = step;
     var_orig[lname] = a.target;
@@ -839,7 +824,7 @@ bool collect_straight_line(
       // can't influence whether the loop terminates.
       if (
         elidable_write_targets != nullptr && is_dereference2t(a.target) &&
-        elidable_write_targets->count(a.target))
+        elidable_write_targets->contains(a.target))
       {
         ++it;
         continue;
@@ -874,7 +859,7 @@ bool collect_straight_line(
     }
     // FUNCTION_CALL to a termination-irrelevant helper (assert, assume,
     // abort, exit, ...) — skip; see `is_termination_irrelevant_call`.
-    if (is_termination_irrelevant_call(*it))
+    if (is_termination_irrelevant_call(*it, goto_functions))
     {
       ++it;
       continue;
@@ -883,14 +868,15 @@ bool collect_straight_line(
     // its own, no memory writes) — inline the callee body's assigns
     // here, after prepending formal := actual binding assigns. See
     // `try_inline_pure_helper`.
-    if (it->is_function_call() && goto_functions != nullptr)
+    if (
+      (it->is_function_call() && goto_functions != nullptr) &&
+      (try_inline_pure_helper(*it, *goto_functions, exempt_derefs, out)))
+
     {
-      if (try_inline_pure_helper(*it, *goto_functions, exempt_derefs, out))
-      {
-        ++it;
-        continue;
-      }
+      ++it;
+      continue;
     }
+
     return false;
   }
   return true;
@@ -912,6 +898,7 @@ changed_varst find_changed_vars(
   const loopst &loop,
   goto_programt::const_targett body_begin,
   goto_programt::const_targett back,
+  const goto_functionst *goto_functions,
   const loop_skipt *loop_skip)
 {
   changed_varst out;
@@ -933,8 +920,9 @@ changed_varst find_changed_vars(
   }
   // A callee, or a write through a pointer to the pointer, may repoint it too.
   std::set<irep_idt> indirect;
-  const bool calls = std::any_of(body_begin, back, [](const auto &ins) {
-    return ins.is_function_call() && !is_termination_irrelevant_call(ins);
+  const bool calls = std::any_of(body_begin, back, [&](const auto &ins) {
+    return ins.is_function_call() &&
+           !is_termination_irrelevant_call(ins, goto_functions);
   });
   if (calls)
     for (const expr2tc &v : loop.get_modified_loop_vars())
@@ -976,6 +964,7 @@ bool compute_safe_derefs(
   std::map<expr2tc, expr2tc> &out_map,
   std::set<expr2tc> &out_elidable_write_targets,
   ranking_loopt &rl,
+  const goto_functionst *goto_functions,
   const loop_skipt *loop_skip = nullptr)
 {
   out_exempt.clear();
@@ -1019,24 +1008,25 @@ bool compute_safe_derefs(
   // write-only -- the read constrains the rank/guard. Promote it back
   // to read_derefs.
   std::erase_if(write_only_targets, [&](const expr2tc &d) {
-    return read_derefs.count(d) != 0;
+    return read_derefs.contains(d);
   });
 
   if (read_derefs.empty() && write_only_targets.empty())
     return true; // nothing to do; existing pipeline handles it
 
   const changed_varst changed =
-    find_changed_vars(loop, body_begin, back, loop_skip);
+    find_changed_vars(loop, body_begin, back, goto_functions, loop_skip);
 
   // Validate each READ deref: pointer must be a plain symbol, loop-
   // invariant, have distinct-allocation provenance in the prefix, AND
   // its memory cell must be disjoint from every other dereffed
   // pointer's cell.
-  prefix_defst defs = scan_prefix_defs(fn_body, head, loop_skip);
+  prefix_defst defs =
+    scan_prefix_defs(fn_body, head, goto_functions, loop_skip);
   std::set<std::string> seen_cells;
   auto add_pointee = [&rl](const std::string &cell) {
     static const std::string local = "local:";
-    if (cell.compare(0, local.size(), local) == 0)
+    if (cell.starts_with(local))
       rl.pointees.insert(cell.substr(local.size()));
   };
   for (const expr2tc &d : read_derefs)
@@ -1045,7 +1035,7 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    if (changed.assigned.count(p))
+    if (changed.assigned.contains(p))
       return false;
     std::string cell = pointer_cell_identity(p, defs);
     if (cell.empty())
@@ -1065,10 +1055,10 @@ bool compute_safe_derefs(
     if (!is_symbol2t(deref.value))
       return false;
     const irep_idt &p = to_symbol2t(deref.value).thename;
-    const std::string cell = changed.repointed.count(p)
+    const std::string cell = changed.repointed.contains(p)
                                ? std::string()
                                : pointer_cell_identity(p, defs);
-    if (cell.empty() ? !seen_cells.empty() : seen_cells.count(cell) != 0)
+    if (cell.empty() ? !seen_cells.empty() : seen_cells.contains(cell))
       return false;
     if (cell.empty())
       rl.unresolved_write = true;
@@ -1207,6 +1197,7 @@ bool recognize_loop(
         deref_map,
         elidable_write_targets,
         out,
+        goto_functions,
         loop_skip))
     return false;
 
@@ -1522,7 +1513,7 @@ bool recognize_loop(
               break;
             }
             // Exactly one update per scalar on the body path.
-            if (steps.count(lname))
+            if (steps.contains(lname))
             {
               ok = false;
               break;
@@ -1667,9 +1658,7 @@ bool recognize_loop(
         continue;
       }
     }
-    if (
-      it->is_assign() || is_termination_irrelevant_call(*it) ||
-      it->is_function_call() || it->is_assume())
+    if (it->is_assign() || it->is_function_call() || it->is_assume())
     {
       // Greedily collect a straight-line span up to the next GOTO or end.
       // Termination-irrelevant FUNCTION_CALLs (assert/assume/abort/...)
@@ -2169,7 +2158,8 @@ bool make_widened_difference(
     if (!is_constant_int2t(e))
       return false;
     const BigInt &v = to_constant_int2t(e).value;
-    BigInt lo(-2147483648LL), hi(2147483647LL);
+    BigInt lo(-2147483648LL);
+    BigInt hi(2147483647LL);
     return v >= lo && v <= hi;
   };
   if (!wide_side_is_int32_constant(a) || !wide_side_is_int32_constant(b))
@@ -2186,7 +2176,8 @@ bool make_widened_difference(
 /// L = 0 or 1 depending on strict/non-strict.
 bool measure_from_relational(const expr2tc &atom, expr2tc &m, expr2tc &L)
 {
-  expr2tc a, b;
+  expr2tc a;
+  expr2tc b;
   BigInt bound;
   if (is_greaterthan2t(atom))
   {
@@ -2238,15 +2229,16 @@ bool measure_from_disequality(
   if (!is_notequal2t(atom))
     return false;
   const notequal2t &neq = to_notequal2t(atom);
-  expr2tc m_ab, m_ba;
+  expr2tc m_ab;
+  expr2tc m_ba;
   if (!make_widened_difference(neq.side_1, neq.side_2, m_ab))
     return false;
   if (!make_widened_difference(neq.side_2, neq.side_1, m_ba))
     return false;
   type2tc wide = get_int_type(64);
   expr2tc L = constant_int2tc(wide, BigInt(1));
-  out.push_back({m_ab, L});
-  out.push_back({m_ba, L});
+  out.emplace_back(m_ab, L);
+  out.emplace_back(m_ba, L);
   return true;
 }
 
@@ -2268,10 +2260,11 @@ bool measure_candidates_from_guard(
   flatten_and(guard, atoms);
   for (const expr2tc &atom : atoms)
   {
-    expr2tc m, L;
+    expr2tc m;
+    expr2tc L;
     if (measure_from_relational(atom, m, L))
     {
-      out.push_back({m, L});
+      out.emplace_back(m, L);
       continue;
     }
     // Disequality `a != b` yields two direction candidates.
@@ -2431,7 +2424,7 @@ prefix_seedst collect_seeds(
         pending.end(),
         [&](const pending_atom &p) {
           for (const irep_idt &n : names)
-            if (p.free_vars.count(n))
+            if (p.free_vars.contains(n))
               return true;
           return false;
         }),
@@ -2448,7 +2441,7 @@ prefix_seedst collect_seeds(
         cells.insert(to_symbol2t(kv.second).thename);
     invalidate_pending_by(cells);
   };
-  auto invalidate_memory = [&]() {
+  auto invalidate_memory = [&] {
     invalidate_cells([](const expr2tc &) { return true; });
     std::set<irep_idt> reachable = rl.pointees;
     if (loop_skip)
@@ -2515,7 +2508,7 @@ prefix_seedst collect_seeds(
         }
       }
     }
-    if (it->is_target() && !justified_targets.count(it->location_number))
+    if (it->is_target() && !justified_targets.contains(it->location_number))
       return {};
     if (it->is_skip() || it->is_location() || it->type == DECL)
     {
@@ -2569,7 +2562,7 @@ prefix_seedst collect_seeds(
       invalidate_cells([&](const expr2tc &d) {
         std::set<irep_idt> names = rl.pointees;
         collect_symbol_names(d, names);
-        return names.count(name) != 0;
+        return names.contains(name);
       });
       if (is_constant_int2t(a.source))
         seeds.constants[name] = to_constant_int2t(a.source).value;
@@ -2726,7 +2719,8 @@ expr2tc synthesize_invariant(
     }
     if (!ok)
       continue;
-    cand ge, le;
+    cand ge;
+    cand le;
     ge.atom = greaterthanequal2tc(v, c);
     le.atom = lessthanequal2tc(v, c);
     for (const auto &vp : vps)
@@ -2754,7 +2748,8 @@ expr2tc synthesize_invariant(
       !is_bv_type(lhs->type) || !is_bv_type(rhs->type) ||
       lhs->type->get_width() > 32 || rhs->type->get_width() > 32)
       continue;
-    expr2tc l = widen_arith(lhs), r = widen_arith(rhs);
+    expr2tc l = widen_arith(lhs);
+    expr2tc r = widen_arith(rhs);
     if (is_nil_expr(l) || is_nil_expr(r))
       continue;
     // Build per-path widened post-state images; skip the atom if any path
@@ -2824,6 +2819,7 @@ expr2tc synthesize_invariant(
   {
     changed = false;
     std::vector<expr2tc> cur;
+    cur.reserve(atoms.size());
     for (const auto &a : atoms)
       cur.push_back(a.atom);
     expr2tc inv = conjunction(cur);
@@ -2864,6 +2860,7 @@ expr2tc synthesize_invariant(
   }
 
   std::vector<expr2tc> survivors;
+  survivors.reserve(atoms.size());
   for (const auto &a : atoms)
     survivors.push_back(a.atom);
   return conjunction(survivors);
@@ -3054,7 +3051,7 @@ private:
       {
         const expr2tc m = weighted_sum(*weights);
         if (std::all_of(open.begin(), open.end(), [&](size_t p) {
-              return holds(m, p, strict.count(p) != 0);
+              return holds(m, p, strict.contains(p));
             }))
           return m;
         if (queries >= max_queries)
@@ -3082,7 +3079,8 @@ private:
   std::optional<std::vector<BigInt>>
   guess(const std::set<size_t> &open, const std::set<size_t> &strict, int limit)
   {
-    std::vector<expr2tc> weights, constraints;
+    std::vector<expr2tc> weights;
+    std::vector<expr2tc> constraints;
     expr2tc nonzero = gen_false_expr();
     for (size_t i = 0; i < variables.size(); i++)
     {
@@ -3101,7 +3099,7 @@ private:
           drop =
             add2tc(wide, drop, mul2tc(wide, constant(sample[i]), weights[i]));
         constraints.push_back(
-          greaterthanequal2tc(drop, constant(strict.count(p) ? 1 : 0)));
+          greaterthanequal2tc(drop, constant(strict.contains(p) ? 1 : 0)));
       }
     return model(conjunction(constraints), weights);
   }
@@ -3177,11 +3175,8 @@ bool prove_loop_terminates(
   // every iteration). For loops that need no extra facts this is just true.
   expr2tc inv = synthesize_invariant(rl, body, options, ns, loop_skip);
 
-  for (const auto &cand : candidates)
+  for (const auto &[m, L] : candidates)
   {
-    const expr2tc &m = cand.first;
-    const expr2tc &L = cand.second;
-
     // Bounded-below obligation: inv ∧ guard ∧ (m < L) must be UNSAT.
     if (!is_unsat(
           and2tc(and2tc(inv, rl.guard), lessthan2tc(m, L)), options, ns))
@@ -3429,8 +3424,8 @@ bool names_a_pointee(
     }
   }
   return std::any_of(names.begin(), names.end(), [&](const irep_idt &n) {
-    return rl.pointees.count(n) ||
-           (rl.unresolved_write && address_taken.count(n));
+    return rl.pointees.contains(n) ||
+           (rl.unresolved_write && address_taken.contains(n));
   });
 }
 
@@ -3460,7 +3455,8 @@ bool plain_measure(const namespacet &ns, const expr2tc &e)
     is_dereference2t(e) || is_index2t(e) || is_member2t(e) ||
     is_address_of2t(e) || is_sideeffect2t(e))
     return false;
-  bool plain = true, leaf = true;
+  bool plain = true;
+  bool leaf = true;
   e->foreach_operand([&](const expr2tc &op) {
     leaf = false;
     plain = plain && plain_measure(ns, op);
@@ -3563,7 +3559,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
         const int c = color[g];
         if (c == 1)
           mutual = true; // back-edge across functions
-        else if (c == 0 && callees.count(g))
+        else if (c == 0 && callees.contains(g))
           dfs(g);
       }
     }
@@ -3571,7 +3567,7 @@ recursion_infot analyze_recursion(const goto_functionst &goto_functions)
   };
 
   for (const auto &fn : callees)
-    if (color.count(fn.first) == 0)
+    if (!color.contains(fn.first))
       dfs(fn.first);
 
   if (mutual)
@@ -3651,7 +3647,8 @@ bool prove_self_recursion_terminates(
       // Measure from the path condition's relational atom. For a
       // conjunction we use the first relational conjunct that yields a
       // measure (the guards were collected outermost-first).
-      expr2tc m, L;
+      expr2tc m;
+      expr2tc L;
       bool got = false;
       for (const auto &g : active_guards)
         if (!touches_memory(g) && measure_from_relational(g, m, L))

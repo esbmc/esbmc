@@ -88,7 +88,7 @@ static expr2tc update_object_bytes(
  * the @p n bytes at byte @p offset of a scalar of @p type. */
 static size_t byte_shift(const type2tc &type, size_t offset, size_t n)
 {
-  return lowest_address_high() ? type->get_width() / 8 - offset - n : offset;
+  return lowest_address_high() ? (type->get_width() / 8) - offset - n : offset;
 }
 
 // Computes the equivalent object value when considering a memset operation on
@@ -271,8 +271,8 @@ static expr2tc gen_value_by_byte(
   const type2tc &type,
   const expr2tc &src,
   const expr2tc &value,
-  const size_t num_of_bytes,
-  const size_t offset);
+  size_t num_of_bytes,
+  size_t offset);
 
 /* Arm of gen_value_by_byte for arrays: get the total number_of_bytes and keep
  * subtracting until the end. */
@@ -611,7 +611,8 @@ static void collect_subobjects(
       const struct_type2t &st = to_struct_type(root->type);
       for (size_t i = 0; i < st.members.size(); i++)
       {
-        uint64_t moff, msize;
+        uint64_t moff;
+        uint64_t msize;
         if (!member_byte_range(st, root->type, i, moff, msize))
           continue;
         if (offset >= moff && offset + n <= moff + msize)
@@ -666,7 +667,8 @@ static expr2tc replace_in_struct(
   const struct_type2t &st = to_struct_type(root->type);
   for (size_t i = 0; i < st.members.size(); i++)
   {
-    uint64_t moff, msize;
+    uint64_t moff;
+    uint64_t msize;
     if (!member_byte_range(st, root->type, i, moff, msize))
       continue;
     if (offset < moff || offset + n > moff + msize)
@@ -861,6 +863,20 @@ static expr2tc copy_primitive(
   uint64_t src_offset,
   uint64_t n)
 {
+  // gen_byte_memcpy's shifts and masks are only defined on integers.
+  if (src->type == dst->type && lacks_byte_model(src->type))
+  {
+    const type2tc bits = get_uint_type(src->type->get_width());
+    return bitcast2tc(
+      dst->type,
+      goto_symex_utils::gen_byte_memcpy(
+        bitcast2tc(bits, src),
+        bitcast2tc(bits, dst),
+        n,
+        src_offset,
+        dst_offset));
+  }
+
   expr2tc result =
     goto_symex_utils::gen_byte_memcpy(src, dst, n, src_offset, dst_offset);
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
@@ -1179,8 +1195,12 @@ bool goto_symext::memcpy_symbolic_length(
   const expr2tc &src_arg,
   const expr2tc &n_arg)
 {
-  expr2tc src_obj, dst_obj, src_off, dst_off;
-  uint64_t src_size, dst_size;
+  expr2tc src_obj;
+  expr2tc dst_obj;
+  expr2tc src_off;
+  expr2tc dst_off;
+  uint64_t src_size;
+  uint64_t dst_size;
   if (
     !resolve_byte_object(src_arg, src_obj, src_off, src_size) ||
     !resolve_byte_object(dst_arg, dst_obj, dst_off, dst_size, false))
@@ -1300,7 +1320,8 @@ bool goto_symext::memcpy_dynamic(
     sizes[i] = if2tc(size->type, in_zero_length, gen_zero(size->type), size);
     simplify(sizes[i]);
   }
-  const dereference_callbackt::internal_item &dst = items[0], &src = items[1];
+  const dereference_callbackt::internal_item &dst = items[0];
+  const dereference_callbackt::internal_item &src = items[1];
   if (is_read_only(dst.object))
     return false;
 
@@ -1437,14 +1458,14 @@ void goto_symext::intrinsic_memcpy_impl(
   internal_deref_items.clear();
   dereference(src_deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
   }
 
   src_items.splice(src_items.end(), internal_deref_items);
-  assert(internal_deref_items.size() == 0);
+  assert(internal_deref_items.empty());
 
   // Sane checks here
   for (dereference_callbackt::internal_item &item : src_items)
@@ -1532,6 +1553,9 @@ void goto_symext::intrinsic_memcpy_impl(
   expr2tc dst_deref = dereference2tc(get_empty_type(), dst_arg);
   dereference(dst_deref, dereferencet::INTERNAL);
 
+  // Nothing is assigned until every object can be: the C loop would copy from
+  // an object that the copy had already changed.
+  std::vector<std::pair<expr2tc, guard2tc>> copies;
   for (dereference_callbackt::internal_item &item : internal_deref_items)
   {
     guard2tc guard = ex_state.cur_state->guard;
@@ -1586,8 +1610,9 @@ void goto_symext::intrinsic_memcpy_impl(
       continue;
     }
 
-    // Time to do the actual copy
-    bool write_checked = number_of_bytes == 0;
+    // The actual copy
+    check_read_only_write(
+      item.object, and2tc(item.guard, constant_bool2tc(number_of_bytes != 0)));
     for (const auto &src_item : src_items)
     {
       // Offset is garanteed to be a constant
@@ -1606,19 +1631,15 @@ void goto_symext::intrinsic_memcpy_impl(
         return;
       }
 
-      if (!write_checked)
-      {
-        check_read_only_write(item.object, item.guard);
-        write_checked = true;
-      }
-
       guard2tc assignment_guard = guard;
       assignment_guard.add(src_item.guard);
 
-      symex_assign(
-        code_assign2tc(item.object, new_object), false, assignment_guard);
+      copies.emplace_back(
+        code_assign2tc(item.object, new_object), assignment_guard);
     }
   }
+  for (const auto &[copy, guard] : copies)
+    symex_assign(copy, false, guard);
   memcpy_finish(func_call, dst_arg, src_arg, n_arg);
 }
 
@@ -1796,8 +1817,12 @@ void goto_symext::intrinsic_memcmp(
   // resolver also checks the n-byte read is in bounds; for symbolic n it
   // reports the available byte count, which we use as the static comparison
   // bound.
-  expr2tc obj1, obj2;
-  uint64_t off1, off2, avail1, avail2;
+  expr2tc obj1;
+  expr2tc obj2;
+  uint64_t off1;
+  uint64_t off2;
+  uint64_t avail1;
+  uint64_t avail2;
   const unsigned long want = n_is_const ? const_n : 0;
   if (
     !memcmp_resolve_operand(s1_arg, want, obj1, off1, avail1) ||
@@ -1944,7 +1969,7 @@ void goto_symext::intrinsic_memchr(
   expr2tc deref = dereference2tc(get_empty_type(), buf_arg);
   dereference(deref, dereferencet::INTERNAL);
 
-  if (!internal_deref_items.size())
+  if (internal_deref_items.empty())
   {
     bump_call(func_call, bump_name);
     return;
@@ -2133,7 +2158,7 @@ void goto_symext::intrinsic_memset(
   cur_state->rename(arg1);
   cur_state->rename(arg2);
   if (
-    !internal_deref_items.size() || !arg1 || !arg2 ||
+    internal_deref_items.empty() || !arg1 || !arg2 ||
     options.get_bool_option("no-simplify"))
   {
     /* Not sure what to do here, let's rely
@@ -2527,7 +2552,7 @@ void goto_symext::intrinsic_havoc_object(
 
   internal_deref_items.clear();
   expr2tc deref = dereference2tc(get_empty_type(), call.operands[0]);
-  dereference(deref, dereferencet::INTERNAL, !checked);
+  dereference(deref, dereferencet::INTERNAL_HAVOC, !checked);
   for (const auto &item : internal_deref_items)
   {
     if (checked)

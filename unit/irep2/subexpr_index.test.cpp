@@ -31,6 +31,7 @@ TEST_CASE("get_sub_expr returns the correct vector element", "[core][irep2]")
 
   type2tc arr_ty = array_type2tc(get_uint_type(32), expr2tc(), true);
   std::vector<expr2tc> members;
+  members.reserve(5);
   for (unsigned i = 0; i < 5; ++i)
     members.push_back(gen_ulong(10 + i));
   expr2tc arr = constant_array2tc(arr_ty, members);

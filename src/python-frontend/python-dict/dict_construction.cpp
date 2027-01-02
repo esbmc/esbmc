@@ -16,6 +16,17 @@ bool is_range_call(const nlohmann::json &node)
          node["func"]["id"] == "range" && node.contains("args");
 }
 
+// The conjunction of the `if` clauses, at least one, of @p generator.
+exprt comprehension_filter(
+  python_converter &converter,
+  const nlohmann::json &generator)
+{
+  std::vector<exprt> clauses;
+  for (const auto &if_clause : generator["ifs"])
+    clauses.push_back(converter.get_expr(if_clause));
+  return build_and(clauses);
+}
+
 // Whether the constant keys @p a and @p b, as dict_key_id spells them, are one
 // key: 1, 1.0 and True compare equal and hash alike.
 bool same_constant_key(const std::string &a, const std::string &b)
@@ -66,7 +77,7 @@ exprt python_dict_handler::get_dict_literal(const nlohmann::json &element)
     converter_.create_tmp_symbol(element, dict_name, dict_type, exprt());
 
   code_declt dict_decl(build_symbol(dict_sym));
-  dict_decl.location() = location;
+  dict_decl.location() = std::move(location);
   converter_.add_instruction(dict_decl);
 
   // Initialize the dictionary with its literal values
@@ -361,22 +372,10 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   {
     // Dict comprehensions may include filters such as
     // {k: v for x in xs if cond1 if cond2}
-    // V.3: build the comprehension filter and-fold in IREP2. The outer guard
-    // guarantees at least one clause, so no `true` sentinel is needed.
-    expr2tc combined2;
-    bool first = true;
-    for (const auto &if_clause : generator["ifs"])
-    {
-      expr2tc c2;
-      migrate_expr(converter_.get_expr(if_clause), c2);
-      combined2 = first ? c2 : and2tc(combined2, c2);
-      first = false;
-    }
-    exprt combined_condition = migrate_expr_back(combined2);
-
     codet if_stmt;
     if_stmt.set_statement("ifthenelse");
-    if_stmt.copy_to_operands(combined_condition, pair_block);
+    if_stmt.copy_to_operands(
+      comprehension_filter(converter_, generator), pair_block);
     if_stmt.location() = location;
     loop_body.copy_to_operands(if_stmt);
   }
@@ -397,7 +396,7 @@ exprt python_dict_handler::get_dict_comprehension(const nlohmann::json &element)
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_condition, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   return build_symbol(dict_sym);
@@ -490,22 +489,10 @@ exprt python_dict_handler::build_range_dict_comprehension(
 
   if (generator.contains("ifs") && !generator["ifs"].empty())
   {
-    // V.3: build the comprehension filter and-fold in IREP2. The outer guard
-    // guarantees at least one clause, so no `true` sentinel is needed.
-    expr2tc combined2;
-    bool first = true;
-    for (const auto &if_clause : generator["ifs"])
-    {
-      expr2tc c2;
-      migrate_expr(converter_.get_expr(if_clause), c2);
-      combined2 = first ? c2 : and2tc(combined2, c2);
-      first = false;
-    }
-    exprt combined_condition = migrate_expr_back(combined2);
-
     codet if_stmt;
     if_stmt.set_statement("ifthenelse");
-    if_stmt.copy_to_operands(combined_condition, pair_block);
+    if_stmt.copy_to_operands(
+      comprehension_filter(converter_, generator), pair_block);
     if_stmt.location() = location;
     loop_body.copy_to_operands(if_stmt);
   }
@@ -529,7 +516,7 @@ exprt python_dict_handler::build_range_dict_comprehension(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_condition, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   return build_symbol(dict_sym);

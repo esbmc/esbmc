@@ -283,7 +283,7 @@ functions, `mem::zeroed`, unchecked integer arithmetic).
 methods of the crate; generic functions, lowered once per instantiation;
 derived `PartialEq`, `PartialOrd` and `Ord`; closures through `Fn`, `FnMut`
 and `FnOnce`; function pointers; `&dyn Trait` and `Box<dyn Trait>` of
-crate-local traits and of core traits outside `core::fmt`; `dyn Any`
+crate-local traits and of core traits other than `fmt::Pointer` and `fmt::Write`; `dyn Any`
 downcasts; `async fn` and `async` blocks with `.await`, polled by the program. A
 loop that polls until a future is ready may need `--incremental-bmc`.
 
@@ -306,12 +306,18 @@ and `alloc`: `Box`, `Vec` (a listed set of methods), `VecDeque` (not
 and `HashSet` with the default hasher or with `BuildHasherDefault` of a hasher that
 depends only on the key
 ([#13929](https://github.com/esbmc/esbmc/pull/13929)), basic `String` operations,
-`format!`, `write!` to a `String` and `to_string`, `Rc` and `rc::Weak`, `Arc` (without
-`downgrade`), `Mutex` and `RwLock` without contention, `thread_local!` statics,
-single-threaded atomics, drop glue and user `Drop` impls.
+`format!`, `write!` to a `String` and `to_string`, `Cow` ([#14253](https://github.com/esbmc/esbmc/pull/14253)), `Rc`, `Arc` and
+their `Weak` ([#14300](https://github.com/esbmc/esbmc/pull/14300)), `Rc<[T]>`, `Arc<[T]>` and `Box<[T]>` ([#14342](https://github.com/esbmc/esbmc/pull/14342)), `ThinBox`
+([#14483](https://github.com/esbmc/esbmc/pull/14483)), `Mutex` and `RwLock` without contention, `thread_local!` statics,
+single-threaded atomics, drop glue and user `Drop` impls. `Once`, `OnceLock` and
+`LazyLock` are supported on Linux only ([#14308](https://github.com/esbmc/esbmc/pull/14308)). `io::Read` and `io::Write`
+work on byte buffers, but not `Cursor`, `read_line` or the standard streams
+([#14438](https://github.com/esbmc/esbmc/pull/14438)).
 
 **Formatting.** The placeholders are `{}`, `{:?}`, `{:#?}`, `{:x}`, `{:X}`, `{:o}`
-and `{:b}`, with a constant width, precision, fill, alignment and sign. The values
+and `{:b}`, with a fill, alignment, sign, width and precision. An argument can give
+the width or precision, as in `{:>w$}`; a width that is not constant needs
+`--incremental-bmc` ([#14180](https://github.com/esbmc/esbmc/pull/14180)). The values
 are integers, `bool`, `char`, text, collections, and types with a derived or
 user-written `Display` or `Debug` impl, whose code runs
 ([#13811](https://github.com/esbmc/esbmc/pull/13811),
@@ -327,14 +333,91 @@ statics with interior mutability, and `extern` statics of scalar type, which
 start with an arbitrary value.
 
 **Not supported** (rejected), among others: threads; `write!` to a writer other
-than a `String` or `Formatter`; `format!` of a float, or with a width or precision
-given by an argument; `std` and `alloc` APIs not listed above; `core` functions
+than a `String` or `Formatter`; `format!` of a float; `std` and `alloc` APIs not listed above; `core` functions
 without exported MIR; comparing wide raw pointers or `fn` pointers; `char` and
 `str` methods that need Unicode tables, such as `to_uppercase`.
+
+ESBMC starts at `main` and uses its own models of the allocator and the C
+library. It therefore also rejects a crate with a `#[global_allocator]` other
+than `System` ([#14405](https://github.com/esbmc/esbmc/pull/14405)), code that runs before `main`, assembly, and
+definitions of symbols that the library declares, such as `malloc`
+([#14412](https://github.com/esbmc/esbmc/pull/14412)). Casts through which the vtable address of a `dyn` pointer could be
+read as an integer are rejected too, including some harmless ones
+([#14506](https://github.com/esbmc/esbmc/pull/14506)).
 
 A supported operation can still be too hard to verify. Text whose length ESBMC
 cannot compute, such as the `concat` of strings held in a `Vec`, unwinds without
 bound.
+
+## Function contracts
+
+`esbmc::requires` states what the callers of a function must ensure, and
+`esbmc::ensures` what holds of its result. Write them at the start of the
+function:
+
+```rust
+fn add_one(x: u32) -> u32 {
+    esbmc::requires(|| x < 100);
+    esbmc::ensures(|r: &u32| *r == x + 1);
+    x + 1
+}
+
+fn main() {
+    let x = esbmc::any_u32();
+    esbmc::assume(x < 100);
+    assert!(add_one(x) == x + 1);
+}
+```
+
+```bash
+esbmc main.rs --enforce-contract rust::add_one
+esbmc main.rs --replace-call-with-contract rust::add_one
+```
+
+- `--enforce-contract` checks the function: it assumes each `requires`, runs the
+  body and asserts each `ensures`. It does so for the calls that `main` reaches,
+  with their arguments, so pass `esbmc::any_<type>()` values to cover all of
+  them. A call that breaks a `requires` is **not** reported.
+- `--replace-call-with-contract` uses the contract in place of the body: each call
+  asserts the `requires` and returns any value that satisfies every `ensures`. It
+  does not check that the body meets the contract, so enforce it in another run.
+
+Functions are named as in ESBMC's output, such as `rust::Counter::<u8>::next`, and
+`"*"` stands for every function with a contract. If two functions have the same path,
+the later ones have a suffix such as `#5`, and the name without it means only the
+first. Without one of the two options, ESBMC ignores the clauses, but still rejects
+the unsupported ones listed below.
+
+A clause may call functions of the crate. If such a function has a contract of its own
+that is enforced in the same run, as with `"*"`, its `requires` is assumed there too:
+an input that breaks it is then not checked against the clause.
+
+A function may have several clauses of each kind. They are ordinary closures: `&&`
+and `||` short-circuit, a panic in one, such as an overflow, fails the
+verification, and the argument of an `ensures` closure needs its type. In an
+`ensures`, a parameter has the value it was passed, even if the body assigns to it,
+but memory behind a reference is read after the body has run. There is no
+counterpart of `__ESBMC_old` or `__ESBMC_assigns`.
+
+ESBMC rejects, with a message that names the clause or the function:
+
+- a clause after other code of the function, or one that reads a local variable. Code
+  that the compiler puts first counts: a clause cannot dereference a `Box` (call a
+  function that does), and the function cannot be `async` or have a pattern as a
+  parameter;
+- two clauses whose closures come from the same expression;
+- a clause that may write memory, which includes one that reads an atomic;
+- an `ensures` that reads a parameter which the body drops, such as a `Vec` passed
+  by value;
+- a contract in a crate that may read uninitialised memory;
+- replacing the calls of a function that may write memory (through `&mut` or a
+  `Cell`, by allocating, or by dropping a value), or whose result is or contains a
+  reference, a pointer, an enum such as `Option`, a `char`, a `NonZero` or, in a
+  crate with `unsafe` code, a `bool`.
+  Enforcing the contract of a function that calls itself has the same limits, since
+  the calls in its own body are replaced.
+
+See [Function Contracts](/docs/function-contracts) for the C and Python forms.
 
 ## Semantics and caveats
 

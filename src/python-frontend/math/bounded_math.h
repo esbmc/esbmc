@@ -1,12 +1,19 @@
 #pragma once
 
+#include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <util/irep/expr.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
 class python_converter;
+
+namespace transcendental
+{
+struct interval;
+}
 
 namespace python_frontend
 {
@@ -72,38 +79,34 @@ private:
   python_converter &converter_;
   const nlohmann::json &call_;
 
-  exprt
-  bounded_call(const std::string &function, const exprt &x, math_module module);
-  exprt
-  special_cases(const std::string &function, const exprt &x, exprt result);
+  expr2tc
+  bounded_call(const std::string &function, const expr2tc &a, const expr2tc &b);
+  expr2tc
+  special_cases(const std::string &function, const expr2tc &x, expr2tc result);
   void raise_math_errors(
     const std::string &function,
-    const exprt &x,
-    const exprt &value);
-  exprt gamma_family(const std::string &function, const exprt &x);
+    const expr2tc &x,
+    const expr2tc &value);
+  expr2tc gamma_family(const std::string &function, const expr2tc &x);
   exprt power(const exprt &a, const exprt &b, math_module module);
   exprt constant_power(double base, double exponent, math_module module);
-  exprt power_infinite_exponent(const exprt &x, const exprt &y);
-  exprt power_infinite_base(const exprt &x, const exprt &y, const exprt &odd);
-  exprt power_zero_base(const exprt &x, const exprt &y, const exprt &odd);
-  exprt power_magnitude(const exprt &a, const exprt &y, const exprt &regular);
-  exprt power_overflow(const exprt &a, const exprt &y, const exprt &m);
-  exprt power_literal_exponent(const exprt &a, const exprt &y, const exprt &m);
-  exprt relative_to(const exprt &product, const exprt &m, std::size_t steps);
-  exprt hypot(const exprt &x, const exprt &y);
+  expr2tc power_magnitude(
+    const expr2tc &a,
+    const expr2tc &y,
+    const std::optional<double> &exponent,
+    const expr2tc &regular);
+  expr2tc hypot(const expr2tc &x, const expr2tc &y);
   exprt hypot_of_runtime(const std::vector<exprt> &args);
-  exprt arctan2(const exprt &y, const exprt &x);
-  exprt squares_relation(const exprt &x, const exprt &y, const exprt &r);
-  exprt bounded_binary_call(
-    const std::string &function,
-    const exprt &a,
-    const exprt &b);
-  exprt fresh(const std::string &name, const exprt &value);
-  exprt read_once(const exprt &x);
-  exprt within(double low, double high);
+  expr2tc arctan2(const expr2tc &y, const expr2tc &x);
+  expr2tc unknown();
+  expr2tc fresh(const std::string &name, const exprt &value);
+  expr2tc read_once(const exprt &x);
+  expr2tc within(double low, double high);
+  /// As within(), or the value itself where the bounds fix it.
+  expr2tc result_in(const transcendental::interval &bounds);
   void raise_if(
-    const exprt &condition,
+    const expr2tc &condition,
     const std::string &exception,
     const std::string &message);
-  void assume(const exprt &condition);
+  void assume(const expr2tc &condition);
 };

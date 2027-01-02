@@ -37,9 +37,23 @@ def is_name(node, name):
     return isinstance(node, ast.Name) and node.id == name
 
 
+def is_read(node, name):
+    return is_name(node, name) and isinstance(node.ctx, ast.Load)
+
+
 def mentions(tree, name):
     """Whether `tree` holds an `ast.Name` for `name`, in any context."""
     return any(is_name(n, name) for n in ast.walk(tree))
+
+
+def names_in(tree):
+    """The names that `tree` holds an `ast.Name` for, in any context."""
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
+def name_loads(tree, name):
+    """Every read of `name` under `tree`, nested scopes included."""
+    return [n for n in ast.walk(tree) if is_read(n, name)]
 
 
 def has_star_import(module):
@@ -56,6 +70,15 @@ def has_yield(tree):
 def classes_by_name(module):
     """The classes `module` defines at top level, by name."""
     return {s.name: s for s in module.body if isinstance(s, ast.ClassDef)}
+
+
+def abc_names(module):
+    """The names that `module` imports `abc.ABC` under at top level."""
+    return {
+        a.asname or a.name
+        for s in module.body if isinstance(s, ast.ImportFrom) and s.module == "abc" for a in s.names
+        if a.name == "ABC"
+    }
 
 
 def parent_map(tree):

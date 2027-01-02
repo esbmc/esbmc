@@ -14,7 +14,7 @@
 // The out-of-range abort death-test forks and waits on a POSIX child; guard the
 // mechanism (and its test case) out on Windows, which has neither fork() nor
 // <sys/wait.h>.
-#if !defined(_WIN32)
+#ifndef _WIN32
 #  include <csignal>
 #  include <sys/wait.h>
 #  include <unistd.h>
@@ -30,7 +30,7 @@
 
 namespace
 {
-#if !defined(_WIN32)
+#ifndef _WIN32
 void require_aborts(const std::function<void()> &fn)
 {
   pid_t pid = fork();
@@ -137,12 +137,12 @@ TEST_CASE("every kind has a non-empty pretty name (R7)", "[core][irep2]")
   }
 }
 
-#if !defined(_WIN32)
+#ifndef _WIN32
 TEST_CASE("type_to_string aborts on an out-of-range enum (R7)", "[core][irep2]")
 {
   // A value past the last enumerator falls through the switch to the
   // assert(0 && "Unrecognized…") tail.
   require_aborts(
-    []() { (void)type_to_string(static_cast<constant_string_kindt>(99), 0); });
+    [] { (void)type_to_string(static_cast<constant_string_kindt>(99), 0); });
 }
 #endif

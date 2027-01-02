@@ -85,7 +85,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -112,7 +111,8 @@ static std::optional<goto_programt::const_targett> loop_of_marker(
     if (!b->is_backwards_goto())
       continue;
     const auto h = b->targets.front();
-    const unsigned lo = h->location_number, hi = b->location_number;
+    const unsigned lo = h->location_number;
+    const unsigned hi = b->location_number;
     bool exits = (m >= lo && m <= hi) || std::next(b) == marker;
     for (auto p = h; !exits && p != std::next(b); ++p)
       exits =
@@ -156,7 +156,7 @@ static goto_programt::const_targetst live_successors(
 {
   goto_programt::const_targetst next;
   const auto *callee = callee_of(goto_functions, *it);
-  if (!callee || returns.count(callee->first))
+  if (!callee || returns.contains(callee->first))
     body.get_successors(it, next);
   return next;
 }
@@ -200,7 +200,7 @@ static function_sett returning_functions(const goto_functionst &goto_functions)
     for (const auto &[id, fn] : goto_functions.function_map)
       if (
         fn.body_available && !fn.body.instructions.empty() &&
-        !returns.count(id) &&
+        !returns.contains(id) &&
         live_path(
           goto_functions,
           returns,
@@ -260,7 +260,7 @@ static instruction_sett loops_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
     {
-      if (!b->is_backwards_goto() || !live.count(&*b))
+      if (!b->is_backwards_goto() || !live.contains(&*b))
         continue;
       const auto head = b->targets.front();
       const std::string at = head->location.as_string();
@@ -306,7 +306,7 @@ static bool cycle_on_loop_that_may_run_forever(
     for (auto b = fn.body.instructions.begin(); b != fn.body.instructions.end();
          ++b)
       if (
-        forever.count(&*b) &&
+        forever.contains(&*b) &&
         std::all_of(lines.begin(), lines.end(), [&](const irep_idt &line) {
           return std::any_of(
             goto_programt::const_targett(b->targets.front()),
@@ -352,7 +352,7 @@ static std::optional<goto_programt::const_targett> find_termination_marker(
     loops_that_may_run_forever(goto_functions, terminating_loops);
   const auto may_run_forever = [&](goto_programt::const_targett marker) {
     const auto back_edge = loop_of_marker(goto_functions, marker);
-    return back_edge && forever.count(&**back_edge);
+    return back_edge && forever.contains(&**back_edge);
   };
 
   goto_programt::const_targett marker;
@@ -499,10 +499,14 @@ static bool ends_at_violation(optionst &options, bool &any_violation_found)
 
 /// Whether the forward condition and inductive step may follow the base case:
 /// a proof needs the base case refuted, not merely left unviolated. A
-/// formula-only run decides no phase, so each still emits its formula.
+/// formula-only run decides no phase, so each still emits its formula. In one
+/// property table, a claim a weak loop invariant leaves unknown has its own
+/// row, so the others can still be proved.
 static bool may_follow_base_case(const optionst &options, const tvt &base_case)
 {
-  return base_case.is_false() || options.get_bool_option("smt-formula-only");
+  return base_case.is_false() || options.get_bool_option("smt-formula-only") ||
+         (options.get_bool_option("k-step-property-table") &&
+          options.get_bool_option("base-case-weak-invariant"));
 }
 
 // The bound after @p k: k * factor + inc. A base case at a bound covers every
@@ -525,7 +529,7 @@ static uint64_t next_k_step(
 {
   auto advance = [k](uint64_t by, uint64_t add) {
     constexpr uint64_t top = std::numeric_limits<uint64_t>::max();
-    return k > (top - add) / by ? top : k * by + add;
+    return k > (top - add) / by ? top : (k * by) + add;
   };
   uint64_t next = advance(factor, inc);
   if (max_jump > 0)
@@ -788,7 +792,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
   // proof or refutation has been found.  In multi-property mode the loop may
   // have continued past an earlier violation, so we must return 1 even when
   // the closing step (FC/IS) itself succeeds.
-  auto conclude = [&]() -> int {
+  auto conclude = [&] -> int {
     // A coverage run measures reachability; it neither proved nor refuted
     // anything about the program, so it emits no verdict and always exits 0.
     // report_coverage has already printed the completeness line.
@@ -804,7 +808,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
 
   // Where a run ends at a violation: a single BMC run has printed its verdict,
   // while a --multi-property run has yet to print its table and verdict.
-  auto end_at_violation = [&]() -> int {
+  auto end_at_violation = [&] -> int {
     if (!options.get_bool_option("multi-property"))
       return 1;
     report_k_step_property_table(options, goto_functions, namespacet(context));
@@ -857,22 +861,20 @@ int esbmc_parseoptionst::do_bmc_strategy(
       }
 
       // Don't run inductive step for k_step == 1
-      if (k_step > 1)
+      if (
+        (k_step > 1) && (may_prove && is_inductive_step_violated(
+                                        options, goto_functions, k_step)
+                                        .is_false()))
+
       {
-        if (
-          may_prove &&
-          is_inductive_step_violated(options, goto_functions, k_step)
-            .is_false())
-        {
-          if (is_coverage)
-            report_coverage(
-              options,
-              goto_functions.reached_claims,
-              goto_functions.reached_mul_claims,
-              pytest_gen,
-              ctest_gen);
-          return conclude();
-        }
+        if (is_coverage)
+          report_coverage(
+            options,
+            goto_functions.reached_claims,
+            goto_functions.reached_mul_claims,
+            pytest_gen,
+            ctest_gen);
+        return conclude();
       }
     }
     // termination
@@ -946,8 +948,9 @@ int esbmc_parseoptionst::do_bmc_strategy(
           non_termination_loop);
 
       // Skip IS for k = 1 (degenerates to a base-case check).
-      if (
-        does_forward_condition_hold(options, goto_functions, k_step).is_false())
+      const tvt may_iterate =
+        does_forward_condition_hold(options, goto_functions, k_step);
+      if (may_iterate.is_false())
       {
         log_result(
           "\nForward condition shows all executions terminate "
@@ -968,11 +971,12 @@ int esbmc_parseoptionst::do_bmc_strategy(
       // when its modified set is empty — in that case
       // disable-inductive-step gets set mid-symex by the function-
       // pointer / recursion / concurrency hooks and the IS verdict is
-      // treated as inconclusive below. Pointer-modifying loops are
-      // now sound under --add-symex-value-sets thanks to the
-      // value-set assume in symex_dereference, so no extra structural
-      // gate is needed.
-      if (k_step > 1)
+      // treated as inconclusive below. Loops that modify only
+      // pointers are gated by loop_is_is_unreliable in
+      // goto_termination.cpp. The step claims that no execution that completes
+      // an iteration ends, which holds of a program that runs none, so an
+      // execution that exceeds k must be known to exist.
+      if (k_step > 1 && may_iterate.is_true())
       {
         // The inductive step confirms a witness without reading where its
         // cycle is. A cycle off every loop the step can show runs forever is
@@ -990,13 +994,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
         }
         tvt is_res =
           is_inductive_step_violated(options, goto_functions, k_step);
-        // Symex may have set disable-inductive-step mid-run (function
-        // pointers, recursion, concurrency). The IS UNSAT result is
-        // then a vacuous "0 VCCs to falsify" and not a real
-        // non-termination witness. Treat it as inconclusive.
-        if (
-          is_res.is_false() &&
-          !options.get_bool_option("disable-inductive-step"))
+        if (is_res.is_false())
         {
           const std::string comment = fmt::format(
             "Inductive step shows a non-terminating execution (k = {})",
@@ -1130,6 +1128,8 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     return 6;
   }
 
+  const bool measures_coverage =
+    options.get_bool_option("coverage-measurement");
   options.set_option("suppress-bounded-success", true);
 
   for (int cb = 1; cb <= max_cb; ++cb)
@@ -1151,14 +1151,32 @@ int esbmc_parseoptionst::do_context_bound_deepening(
 
     if (!bmc.cs_bound_pruned)
     {
+      options.set_option("suppress-bounded-success", false);
+      // The probes of a coverage run say nothing about the program's claims.
+      // start_bmc maps an unknown verdict to UNSAT for the exit code.
+      if (
+        !measures_coverage &&
+        (bmc.violates_only_the_abstraction() || !bmc.proves_the_program()))
+      {
+        log_fail("\nVERIFICATION UNKNOWN");
+        return 0;
+      }
       log_status(
         "Context bound {} covered every interleaving; result is not bounded by "
         "it",
         cb);
-      options.set_option("suppress-bounded-success", false);
-      log_success("\nVERIFICATION SUCCESSFUL");
+      if (!measures_coverage)
+        log_success("\nVERIFICATION SUCCESSFUL");
       return 0;
     }
+  }
+
+  if (measures_coverage)
+  {
+    note_cov_incomplete(
+      "the run ended at --max-context-bound with thread schedules left; goals "
+      "that need more context switches were never explored");
+    return 0;
   }
 
   log_status(

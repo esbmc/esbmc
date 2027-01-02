@@ -200,6 +200,60 @@ constexpr T *addressof(T &r) noexcept
   return &r;
 }
 
+template <class Ptr>
+struct pointer_traits;
+
+template <class T>
+struct pointer_traits<T *>
+{
+  using pointer = T *;
+  using element_type = T;
+  using difference_type = ptrdiff_t;
+  template <class U>
+  using rebind = U *;
+
+  struct __void_placeholder
+  {
+  };
+  using __pointee =
+    typename conditional<is_void<T>::value, __void_placeholder, T>::type;
+#  if __cplusplus >= 202002L
+  constexpr
+#  endif
+    static pointer pointer_to(__pointee &r) noexcept
+  {
+    return std::addressof(r);
+  }
+};
+
+#  if __cplusplus >= 202002L
+template <class T>
+constexpr T *to_address(T *p) noexcept
+{
+  static_assert(!is_function_v<T>);
+  return p;
+}
+
+template <class Ptr>
+constexpr auto to_address(const Ptr &p) noexcept
+{
+  if constexpr (requires { pointer_traits<Ptr>::to_address(p); })
+    return pointer_traits<Ptr>::to_address(p);
+  else
+    return std::to_address(p.operator->());
+}
+#  endif
+
+inline void *align(size_t alignment, size_t size, void *&ptr, size_t &space)
+{
+  const size_t padding =
+    -reinterpret_cast<__UINTPTR_TYPE__>(ptr) & (alignment - 1);
+  if (size > space || padding > space - size)
+    return nullptr;
+  ptr = static_cast<unsigned char *>(ptr) + padding;
+  space -= padding;
+  return ptr;
+}
 
 template <class T>
 struct default_delete
@@ -465,10 +519,33 @@ struct default_delete<T[]>
   }
 };
 
+namespace __unique_ptr_detail
+{
+/* [unique.ptr.single.general]/3: a deleter may name another pointer type. */
+template <class T, class D, class = void>
+struct pointer_of
+{
+  using type = T *;
+};
+
+template <class T, class D>
+struct pointer_of<T, D, void_t<typename D::pointer>>
+{
+  using type = typename D::pointer;
+};
+} // namespace __unique_ptr_detail
+
 template <class T, class D = default_delete<T> >
 class unique_ptr
 {
-  T *ptr;
+public:
+  using pointer = typename __unique_ptr_detail::
+    pointer_of<T, typename remove_reference<D>::type>::type;
+  using element_type = T;
+  using deleter_type = D;
+
+private:
+  pointer ptr;
   D deleter;
 
 public:
@@ -479,7 +556,7 @@ public:
   {
   }
 
-  explicit unique_ptr(T *p, D del = D()) : ptr(p), deleter(del)
+  explicit unique_ptr(pointer p, D del = D()) : ptr(p), deleter(del)
   {
   }
 
@@ -545,7 +622,7 @@ public:
       deleter(ptr);
   }
 
-  T *operator->() const
+  pointer operator->() const
   {
     return ptr;
   }
@@ -555,23 +632,23 @@ public:
     return *ptr;
   }
 
-  T *release()
+  pointer release()
   {
-    T *temp = ptr;
+    pointer temp = ptr;
     ptr = nullptr;
     return temp;
   }
 
   // [unique.ptr.single.modifiers]/4
-  void reset(T *p = nullptr)
+  void reset(pointer p = pointer())
   {
-    T *old = ptr;
+    pointer old = ptr;
     ptr = p;
     if (old)
       deleter(old);
   }
 
-  T *get() const
+  pointer get() const
   {
     return ptr;
   }
@@ -603,7 +680,14 @@ public:
 template <class T, class D>
 class unique_ptr<T[], D>
 {
-  T *ptr;
+public:
+  using pointer = typename __unique_ptr_detail::
+    pointer_of<T, typename remove_reference<D>::type>::type;
+  using element_type = T;
+  using deleter_type = D;
+
+private:
+  pointer ptr;
   D deleter;
 
 public:
@@ -614,7 +698,7 @@ public:
   {
   }
 
-  explicit unique_ptr(T *p, D del = D()) : ptr(p), deleter(del)
+  explicit unique_ptr(pointer p, D del = D()) : ptr(p), deleter(del)
   {
   }
 
@@ -678,22 +762,22 @@ public:
     return ptr[i];
   }
 
-  T *get() const
+  pointer get() const
   {
     return ptr;
   }
 
-  T *release()
+  pointer release()
   {
-    T *temp = ptr;
+    pointer temp = ptr;
     ptr = nullptr;
     return temp;
   }
 
   // [unique.ptr.single.modifiers]/4
-  void reset(T *p = nullptr)
+  void reset(pointer p = pointer())
   {
-    T *old = ptr;
+    pointer old = ptr;
     ptr = p;
     if (old)
       deleter(old);

@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^VERIFICATION FAILED$
+^  FAILED .* line +8  assertion \(uintptr_t\)p == 1$

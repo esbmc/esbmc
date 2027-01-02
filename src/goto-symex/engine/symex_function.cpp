@@ -62,7 +62,7 @@ bool is_terminating_call(const irep_idt &identifier)
     "__assert",
     "_wassert",
     "__builtin_unreachable"};
-  return terminators.count(trailing_symbol_name(identifier)) != 0;
+  return terminators.contains(trailing_symbol_name(identifier));
 }
 
 // Whether symex_assign can assign to \p e. `&x`, a decayed array or `p + 1`
@@ -75,6 +75,12 @@ bool is_assignable(const expr2tc &e)
     return is_assignable(to_if2t(e).true_value) &&
            is_assignable(to_if2t(e).false_value);
   return is_lvalue(e);
+}
+
+bool declared_noreturn(const namespacet &ns, const irep_idt &identifier)
+{
+  const symbolt *s = ns.lookup(identifier);
+  return s && s->get_type().get_bool("#noreturn");
 }
 
 // A function declared noreturn does not return to its caller (C11 6.7.4p8),
@@ -91,9 +97,8 @@ bool never_returns(const namespacet &ns, const irep_idt &identifier)
     "__builtin_longjmp",
     "pthread_exit",
     "thrd_exit"};
-  const symbolt *s = ns.lookup(identifier);
-  return s && s->get_type().get_bool("#noreturn") &&
-         resume_elsewhere.count(trailing_symbol_name(identifier)) == 0;
+  return declared_noreturn(ns, identifier) &&
+         !resume_elsewhere.contains(trailing_symbol_name(identifier));
 }
 
 // The interval domain never sees a callee's parameter bindings (#8055).
@@ -107,56 +112,89 @@ void havoc_parameters(
     domain->havoc_rec(symbol2tc(type.arguments[i], type.argument_names[i]));
 }
 
-// Whether no path from the entry leaves the function, by END_FUNCTION or a
-// terminating call, without a direct call of itself first. Such a recursion
-// never ends (CWE-674 "Uncontrolled Recursion") rather than being merely deep.
-// The walk follows get_successors() and ignores whether a branch is feasible,
-// so the base case in `if (0) return 0;` counts as long as constant folding
-// keeps the branch. It sees only this body and the names in
-// is_terminating_call: a base case that ends in another way, as through a
-// helper that calls exit(), is missed, and a recursion that ends is then
-// labelled uncontrolled. The result only chooses the comment of a claim that is
-// made at the recursion bound in either case.
-bool recursion_has_no_base_case(
-  const goto_functiont &goto_function,
-  const irep_idt &identifier)
+// Looks for the base case of a recursion: a path that leaves the function, by
+// END_FUNCTION or a call that ends the path, without a direct call of the
+// function itself first. A recursion with none never ends (CWE-674
+// "Uncontrolled Recursion") rather than being merely deep. The walk follows
+// get_successors() and ignores whether a branch is feasible, so the base case
+// in `if (0) return 0;` counts as long as constant folding keeps the branch. A
+// call ends the path if its name is in is_terminating_call, if its function is
+// declared noreturn, or if the body of its function reaches such a call. The
+// result only chooses the comment of a claim that is made at the recursion
+// bound in either case.
+class base_case_findert
 {
-  const goto_programt &body = goto_function.body;
-  if (body.instructions.empty())
-    return false;
-
-  std::unordered_set<const goto_programt::instructiont *> visited;
-  std::vector<goto_programt::const_targett> work{body.instructions.begin()};
-  while (!work.empty())
+public:
+  base_case_findert(
+    const goto_functionst &functions,
+    const namespacet &ns,
+    const irep_idt &recursive)
+    : functions(functions), ns(ns), recursive(recursive)
   {
-    goto_programt::const_targett cur = work.back();
-    work.pop_back();
-    if (!visited.insert(&*cur).second)
-      continue;
-    if (cur->is_end_function())
-      return false; // a normal return: the base case is reachable
-    if (cur->is_function_call())
-    {
-      const code_function_call2t &c = to_code_function_call2t(cur->code);
-      if (is_symbol2t(c.function))
-      {
-        const irep_idt &callee = to_symbol2t(c.function).thename;
-        // An exit behind a self-call needs that call to return first.
-        if (callee == identifier)
-          continue;
-        if (is_terminating_call(callee))
-          return false;
-      }
-    }
-    goto_programt::const_targetst succs;
-    body.get_successors(cur, succs);
-    for (const auto &s : succs)
-      if (s != body.instructions.end())
-        work.push_back(s);
   }
 
-  return true; // every exit is behind a self-call
-}
+  bool has_base_case()
+  {
+    return leaves(recursive, true);
+  }
+
+private:
+  // Whether a path from the entry of \p function ends, or with \p by_return
+  // returns, before it calls the recursive function.
+  bool leaves(const irep_idt &function, bool by_return)
+  {
+    const auto it = functions.function_map.find(function);
+    if (it == functions.function_map.end() || !walked.insert(function).second)
+      return false;
+    const goto_programt &body = it->second.body;
+    if (body.instructions.empty())
+      return by_return;
+
+    std::unordered_set<const goto_programt::instructiont *> visited;
+    std::vector<goto_programt::const_targett> work{body.instructions.begin()};
+    while (!work.empty())
+    {
+      const goto_programt::const_targett cur = work.back();
+      work.pop_back();
+      if (!visited.insert(&*cur).second)
+        continue;
+      if (cur->is_end_function() && by_return)
+        return true;
+      const irep_idt callee = called_function(*cur);
+      // An exit behind a self-call needs that call to return first.
+      if (callee == recursive)
+        continue;
+      if (!callee.empty() && ends_path(callee))
+        return true;
+      goto_programt::const_targetst succs;
+      body.get_successors(cur, succs);
+      for (const auto &s : succs)
+        if (s != body.instructions.end())
+          work.push_back(s);
+    }
+    return false;
+  }
+
+  bool ends_path(const irep_idt &callee)
+  {
+    return is_terminating_call(callee) || declared_noreturn(ns, callee) ||
+           leaves(callee, false);
+  }
+
+  // The function a call names, or "" for any other instruction.
+  static irep_idt called_function(const goto_programt::instructiont &i)
+  {
+    if (!i.is_function_call())
+      return irep_idt();
+    const expr2tc &function = to_code_function_call2t(i.code).function;
+    return is_symbol2t(function) ? to_symbol2t(function).thename : irep_idt();
+  }
+
+  const goto_functionst &functions;
+  const namespacet &ns;
+  const irep_idt &recursive;
+  std::unordered_set<irep_idt, irep_id_hash> walked;
+};
 
 // Whether parameter @p i of the function @p symbol points to const, which a
 // body may not write through (C11 6.7.3p6).
@@ -180,7 +218,7 @@ bool is_external_object(const symbolt &s)
          !s.get_type().is_code() && !is_reference(s.get_type()) &&
          has_prefix(s.id.as_string(), "c:@") &&
          !has_prefix(s.id.as_string(), "c:@N@std@") &&
-         s.id.as_string().find("__ESBMC_") == std::string::npos;
+         !s.id.as_string().contains("__ESBMC_");
 }
 
 // A nondet value for @p object that keeps its vtable pointers: they are set
@@ -229,7 +267,7 @@ void goto_symext::havoc_bodyless_call_writes(
       return;
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), pointer);
-    dereference(deref, dereferencet::INTERNAL, true);
+    dereference(deref, dereferencet::INTERNAL_HAVOC, true);
     collect_write_targets(cur_state->guard, targets);
   };
   for (size_t i = 0; i < call.operands.size(); ++i)
@@ -311,15 +349,13 @@ void goto_symext::havoc_bodyless_targets(
   merge_state_list.back().guard.add(reached);
 }
 
-void goto_symext::recursion_bound(
-  const goto_functiont &goto_function,
-  const irep_idt &identifier)
+void goto_symext::recursion_bound(const irep_idt &identifier)
 {
   if (!no_unwinding_assertions)
   {
     // Only a recursion with no reachable base case gets the comment that maps
     // to CWE-674; one that reached the bound stays unmapped.
-    if (recursion_has_no_base_case(goto_function, identifier))
+    if (!base_case_findert(goto_functions, ns, identifier).has_base_case())
       claim(
         gen_false_expr(),
         "uncontrolled recursion in " + get_pretty_name(identifier.as_string()));
@@ -341,13 +377,17 @@ void goto_symext::recursion_bound(
       halt_thread_at_bound(gen_true_expr()))
       cur_state->guard.make_false();
   }
-  else if (halt_thread_at_bound(gen_true_expr()))
-    cur_state->guard.make_false();
   else
   {
-    expr2tc now_guard = cur_state->guard.as_expr();
-    expr2tc not_now = not2tc(now_guard);
-    target->assumption(now_guard, not_now, cur_state->source, first_loop);
+    note_bounded_loop_truncation();
+    if (halt_thread_at_bound(gen_true_expr()))
+      cur_state->guard.make_false();
+    else
+    {
+      expr2tc now_guard = cur_state->guard.as_expr();
+      expr2tc not_now = not2tc(now_guard);
+      target->assumption(now_guard, not_now, cur_state->source, first_loop);
+    }
   }
 }
 
@@ -465,7 +505,7 @@ unsigned goto_symext::argument_assignments(
         id2string(function_identifier),
         id2string(identifier));
 
-      if (identifier != "")
+      if (!identifier.empty())
       {
         const type2tc &arg_type = function_type.arguments[name_idx];
         expr2tc lhs = symbol2tc(arg_type, identifier);
@@ -483,7 +523,7 @@ unsigned goto_symext::argument_assignments(
     }
 
     // Don't assign arguments if they have no name, see regression spec21
-    if (identifier == "")
+    if (identifier.empty())
     {
       ++it1;
       continue;
@@ -744,7 +784,7 @@ void goto_symext::symex_function_call_code(const expr2tc &expr)
   // where D is the largest depth the inputs allow.
   if (get_unwind_recursion(identifier, unwinding_counter))
   {
-    recursion_bound(goto_function, identifier);
+    recursion_bound(identifier);
     cur_state->source.pc++;
     return;
   }
@@ -912,7 +952,7 @@ static bool has_call_target(const expr2tc &expr)
 
   const std::string &name = to_symbol2t(expr).thename.as_string();
   return !has_prefix(name, "symex::invalid_object") &&
-         name.find("$object") == std::string::npos;
+         !name.contains("$object");
 }
 
 static std::list<std::pair<guard2tc, expr2tc>>
@@ -922,7 +962,8 @@ get_function_list(const expr2tc &expr)
 
   if (is_if2t(expr))
   {
-    std::list<std::pair<guard2tc, expr2tc>> l1, l2;
+    std::list<std::pair<guard2tc, expr2tc>> l1;
+    std::list<std::pair<guard2tc, expr2tc>> l2;
     const if2t &ifexpr = to_if2t(expr);
     expr2tc guardexpr = ifexpr.cond;
     expr2tc notguardexpr = not2tc(guardexpr);
@@ -989,7 +1030,7 @@ void goto_symext::claim_compatible_target(const guard2tc &guard)
 void goto_symext::symex_function_call_deref(const expr2tc &expr)
 {
   const code_function_call2t &call = to_code_function_call2t(expr);
-  assert(cur_state->top().cur_function_ptr_targets.size() == 0);
+  assert(cur_state->top().cur_function_ptr_targets.empty());
 
   if (is_nil_expr(call.function))
   {
@@ -999,55 +1040,25 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   }
 
   // --closed-world-fnptr: the whole program is given, so a call with no
-  // compatible target cannot happen and its path is dead. Decide that on a
-  // copy, without the pointer-safety claims: the dereference below would first
-  // claim that the pointer is invalid (#604). If there is a target, nothing is
-  // skipped.
-  if (options.get_bool_option("closed-world-fnptr"))
-  {
-    expr2tc probe = call.function;
-    dereference(probe, dereferencet::READ, true);
-    if (!has_call_target(probe))
-    {
-      log_status(
-        "No target candidate for function call {}; assuming unreachable "
-        "(--closed-world-fnptr)",
-        from_expr(ns, "", call.function));
-      assume(gen_false_expr());
-      cur_state->source.pc++;
-      return;
-    }
-  }
-
+  // compatible target cannot happen and its path is dead. Decide that without
+  // the pointer-safety claims: they would first claim that the pointer is
+  // invalid (#604). If there is a target, nothing is skipped.
+  const bool closed_world = options.get_bool_option("closed-world-fnptr");
   expr2tc func_ptr = call.function;
-  dereference(func_ptr, dereferencet::READ);
-
-  // Either spelling of a failed symbol.
-  if (
-    is_symbol2t(func_ptr) &&
-    (has_prefix(
-       to_symbol2t(func_ptr).thename.as_string(), "symex::invalid_object") ||
-     to_symbol2t(func_ptr).thename.as_string().find("$object") !=
-       std::string::npos))
+  dereference(func_ptr, dereferencet::READ, closed_world);
+  const bool has_target = has_call_target(func_ptr);
+  if (closed_world && has_target)
   {
-    // XXX jmorse - no location information any more.
-    log_status(
-      "No target candidate for function call {}",
-      from_expr(ns, "", call.function));
-    // By default the definition may be in a translation unit we were not given,
-    // so skip the call and leave its result nondeterministic.
-    if (options.get_bool_option("closed-world-fnptr"))
-      assume(gen_false_expr());
-    else
-      assign_nondet_call_result(call.ret);
-    cur_state->source.pc++;
-    return;
+    func_ptr = call.function;
+    dereference(func_ptr, dereferencet::READ);
   }
 
-  // A call with a target is not modelled by the inductive step; a call with
-  // none is skipped the same way in both steps and costs the proof nothing.
+  // A call with a target is not modelled by the inductive step. One that never
+  // has a target is skipped the same way in both steps and costs the proof
+  // nothing. For any other, the step may have lost the target to a havoc.
   if (
     (k_induction || inductive_step) &&
+    (has_target || !cur_state->source.pc->may_stay_unresolved) &&
     !options.get_bool_option("disable-inductive-step"))
   {
     log_warning(
@@ -1058,6 +1069,29 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
     // See get_unwind_recursion for the reason.
     if (inductive_step)
       throw inductive_step_disabled_exceptiont("function pointer call");
+  }
+
+  if (!has_target)
+  {
+    // XXX jmorse - no location information any more.
+    const std::string call_expr = from_expr(ns, "", call.function);
+    if (closed_world)
+    {
+      log_status(
+        "No target candidate for function call {}; assuming unreachable "
+        "(--closed-world-fnptr)",
+        call_expr);
+      assume(gen_false_expr());
+    }
+    else
+    {
+      // The definition may be in a translation unit we were not given, so skip
+      // the call and leave its result nondeterministic.
+      log_status("No target candidate for function call {}", call_expr);
+      assign_nondet_call_result(call.ret);
+    }
+    cur_state->source.pc++;
+    return;
   }
 
   std::list<std::pair<guard2tc, expr2tc>> l = get_function_list(func_ptr);
@@ -1160,7 +1194,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   if (!run_next_function_ptr_target(true))
   {
     // As for a failed symbol above.
-    if (options.get_bool_option("closed-world-fnptr"))
+    if (closed_world)
       assume(gen_false_expr());
     cur_state->source.pc++;
   }
@@ -1171,7 +1205,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   if (cur_state->call_stack.empty())
     return false;
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     return false;
 
   // Merge the state after each target at the instruction that follows the call.
@@ -1206,7 +1240,7 @@ bool goto_symext::run_next_function_ptr_target(bool first)
   to_code_function_call2t(state_call).function = target_symbol;
   goto_symex_statet::framet &cur_frame = cur_state->top();
 
-  if (cur_state->top().cur_function_ptr_targets.size() == 0)
+  if (cur_state->top().cur_function_ptr_targets.empty())
     cur_frame.orig_func_ptr_call = expr2tc();
 
   const size_t depth = cur_state->call_stack.size();

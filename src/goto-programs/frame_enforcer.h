@@ -23,7 +23,9 @@
 #include <goto-programs/goto_program.h>
 #include <util/symtab/context.h>
 #include <irep2/irep2_expr.h>
+#include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -72,14 +74,26 @@ public:
     goto_programt &dest,
     const locationt &loc);
 
+  /// \brief Give what holds whenever the loop starts an iteration.
+  /// An index that the loop changes, `a[i]` in a loop that steps `i`, names
+  /// another element in every iteration. With these conditions ASSUME mode
+  /// keeps the elements that no iteration can name; without them it assumes
+  /// nothing of such an array. Call after materialize_snapshots, and only for a
+  /// loop that changes nothing but the snapshotted variables. \p complete is
+  /// false where more holds than \p conditions say.
+  void set_iteration_conditions(
+    const std::vector<expr2tc> &conditions,
+    bool complete);
+
   /// \brief Enforce frame rule with configurable mode.
   /// For each snapshotted variable NOT in explicit_assigns, generates either
   /// ASSUME(var == snapshot_var) or ASSERT(var == snapshot_var).
   ///
   /// ASSUME mode (loops): constrains search space for k-induction
   /// ASSERT mode (contracts): checks assigns clause compliance
-  /// An array whose ASSUME is withheld is snapshotted again there, and a later
-  /// ASSERT on the same enforcer compares it against that post-havoc copy.
+  /// An array whose ASSUME is withheld, or whose named elements differ between
+  /// iterations, is snapshotted again there, and a later ASSERT on the same
+  /// enforcer compares it against that post-havoc copy.
   ///
   /// \param explicit_assigns Variables explicitly allowed to change
   /// \param dest GOTO program to append instructions to
@@ -90,6 +104,16 @@ public:
     goto_programt &dest,
     const locationt &loc,
     frame_modet mode = frame_modet::ASSUME);
+
+  /// \brief The condition that an assigns target reached through a pointer on
+  /// entry may name member \p path of the \p pointee that \p ptr points at, or
+  /// anything of it if \p path is empty. Targets through a pointer for which
+  /// \p excluded holds do not count. Call after capture_pointee_targets.
+  expr2tc named_by_pointer(
+    const expr2tc &ptr,
+    const type2tc &pointee,
+    const std::vector<irep_idt> &path,
+    const std::function<bool(const expr2tc &)> &excluded) const;
 
   /// \brief Replace old() references in an expression with snapshot variables.
   /// Walks the expression tree and replaces any symbol matching a snapshotted
@@ -134,6 +158,7 @@ public:
     /// paths explicitly assigned through that pointer.
     /// Example: __ESBMC_assigns(ctx->count, ctx->pos.x) →
     /// ptr_field_targets["ctx"] = {{"count"}, {"pos", "x"}}
+    /// A path through a second pointer, `ctx->sub->a`, names no member of *ctx.
     std::map<irep_idt, std::set<std::vector<irep_idt>>> ptr_field_targets;
     /// Array-element targets: maps an array symbol name to the indices the
     /// clause names. Used to assert every *other* element unchanged instead of
@@ -163,12 +188,69 @@ private:
   /// An assigns target reached through a pointer.
   struct pointee_targett
   {
-    expr2tc entry_ptr;          ///< The pointer's value on entry
+    expr2tc ptr;                ///< The pointer
+    expr2tc entry_ptr;          ///< Its value on entry
     std::vector<irep_idt> path; ///< Members named in its pointee, or empty
   };
   std::vector<pointee_targett> pointee_targets;
 
   std::string snapshot_prefix;
+
+  /// The iteration conditions that can be evaluated on any values, and whether
+  /// these are all of them.
+  struct iteration_conditionst
+  {
+    std::vector<expr2tc> usable;
+    bool complete;
+    void add(const expr2tc &condition);
+  };
+  std::optional<iteration_conditionst> iteration_conditions;
+
+  /// The variables that indices of assigns targets read and the loop changes,
+  /// with their values at the start of the iteration.
+  std::vector<snapshot_entryt> iteration_start;
+
+  /// Replace each index of an assigns target by its value on entry.
+  void read_indices_at_entry(classified_assignst &classified) const;
+
+  /// Frame \p var, whose baseline is \p snap, if it is an array of which the
+  /// clause names elements. Returns false if that is left to the caller.
+  bool frame_named_elements(
+    classified_assignst &classified,
+    const expr2tc &var,
+    const expr2tc &snap,
+    frame_modet mode,
+    goto_programt &dest,
+    const locationt &loc);
+
+  /// Take from \p classified the indices into \p var that the loop changes.
+  std::vector<expr2tc> take_moving_indices(
+    classified_assignst &classified,
+    const expr2tc &var) const;
+
+  /// Whether the iteration conditions say which elements \p indices can name.
+  bool bounds_named_elements(const std::vector<expr2tc> &indices) const;
+
+  /// The condition that \p element is what one of \p indices names in some
+  /// iteration, whose state is declared in \p dest.
+  expr2tc named_in_some_iteration(
+    const std::vector<expr2tc> &indices,
+    const expr2tc &element,
+    goto_programt &dest,
+    const locationt &loc);
+
+  /// Keep the values that \p var and what \p indices read have now, after the
+  /// havoc, for the compliance check of the iteration.
+  void start_iteration(
+    const expr2tc &var,
+    const std::vector<expr2tc> &indices,
+    goto_programt &dest,
+    const locationt &loc);
+
+  /// \p expr with each variable of \p values replaced by the value it has
+  /// there.
+  static expr2tc
+  with_values(const expr2tc &expr, const std::vector<snapshot_entryt> &values);
 
   expr2tc capture(
     const expr2tc &var,

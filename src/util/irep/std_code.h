@@ -195,17 +195,17 @@ public:
     operands().resize(1);
   }
 
-  inline explicit code_assumet(const exprt &expr) : codet("assume")
+  explicit code_assumet(const exprt &expr) : codet("assume")
   {
     copy_to_operands(expr);
   }
 
-  inline const exprt &assumption() const
+  const exprt &assumption() const
   {
     return op0();
   }
 
-  inline exprt &assumption()
+  exprt &assumption()
   {
     return op0();
   }
@@ -219,17 +219,17 @@ public:
     operands().resize(1);
   }
 
-  inline explicit code_assertt(const exprt &expr) : codet("assert")
+  explicit code_assertt(const exprt &expr) : codet("assert")
   {
     copy_to_operands(expr);
   }
 
-  inline const exprt &assertion() const
+  const exprt &assertion() const
   {
     return op0();
   }
 
-  inline exprt &assertion()
+  exprt &assertion()
   {
     return op0();
   }
@@ -293,27 +293,27 @@ extern inline code_ifthenelset &to_code_ifthenelse(codet &code)
 class code_switcht : public codet
 {
 public:
-  inline code_switcht() : codet("switch")
+  code_switcht() : codet("switch")
   {
     operands().resize(2);
   }
 
-  inline const exprt &value() const
+  const exprt &value() const
   {
     return op0();
   }
 
-  inline exprt &value()
+  exprt &value()
   {
     return op0();
   }
 
-  inline const codet &body() const
+  const codet &body() const
   {
     return to_code(op1());
   }
 
-  inline codet &body()
+  codet &body()
   {
     return static_cast<codet &>(op1());
   }
@@ -336,27 +336,27 @@ static inline code_switcht &to_code_switch(codet &code)
 class code_whilet : public codet
 {
 public:
-  inline code_whilet() : codet("while")
+  code_whilet() : codet("while")
   {
     operands().resize(2);
   }
 
-  inline const exprt &cond() const
+  const exprt &cond() const
   {
     return op0();
   }
 
-  inline exprt &cond()
+  exprt &cond()
   {
     return op0();
   }
 
-  inline const codet &body() const
+  const codet &body() const
   {
     return to_code(op1());
   }
 
-  inline codet &body()
+  codet &body()
   {
     return static_cast<codet &>(op1());
   }
@@ -379,27 +379,27 @@ static inline code_whilet &to_code_while(codet &code)
 class code_dowhilet : public codet
 {
 public:
-  inline code_dowhilet() : codet("dowhile")
+  code_dowhilet() : codet("dowhile")
   {
     operands().resize(2);
   }
 
-  inline const exprt &cond() const
+  const exprt &cond() const
   {
     return op0();
   }
 
-  inline exprt &cond()
+  exprt &cond()
   {
     return op0();
   }
 
-  inline const codet &body() const
+  const codet &body() const
   {
     return to_code(op1());
   }
 
-  inline codet &body()
+  codet &body()
   {
     return static_cast<codet &>(op1());
   }
@@ -422,48 +422,48 @@ static inline code_dowhilet &to_code_dowhile(codet &code)
 class code_fort : public codet
 {
 public:
-  inline code_fort() : codet("for")
+  code_fort() : codet("for")
   {
     operands().resize(4);
   }
 
   // nil or a statement
-  inline const exprt &init() const
+  const exprt &init() const
   {
     return op0();
   }
 
-  inline exprt &init()
+  exprt &init()
   {
     return op0();
   }
 
-  inline const exprt &cond() const
+  const exprt &cond() const
   {
     return op1();
   }
 
-  inline exprt &cond()
+  exprt &cond()
   {
     return op1();
   }
 
-  inline const exprt &iter() const
+  const exprt &iter() const
   {
     return op2();
   }
 
-  inline exprt &iter()
+  exprt &iter()
   {
     return op2();
   }
 
-  inline const codet &body() const
+  const codet &body() const
   {
     return to_code(op3());
   }
 
-  inline codet &body()
+  codet &body()
   {
     return static_cast<codet &>(op3());
   }
@@ -486,11 +486,11 @@ static inline code_fort &to_code_for(codet &code)
 class code_gotot : public codet
 {
 public:
-  inline code_gotot() : codet("goto")
+  code_gotot() : codet("goto")
   {
   }
 
-  explicit inline code_gotot(const irep_idt &label) : codet("goto")
+  explicit code_gotot(const irep_idt &label) : codet("goto")
   {
     set_destination(label);
   }
@@ -647,44 +647,44 @@ extern inline code_labelt &to_code_label(codet &code)
 class code_switch_caset : public codet
 {
 public:
-  inline code_switch_caset() : codet("switch_case")
+  code_switch_caset() : codet("switch_case")
   {
     operands().resize(2);
   }
 
-  inline code_switch_caset(const exprt &_case_op, const codet &_code)
+  code_switch_caset(const exprt &_case_op, const codet &_code)
     : codet("switch_case")
   {
     copy_to_operands(_case_op, _code);
   }
 
-  inline bool is_default() const
+  bool is_default() const
   {
     return dfault();
   }
 
-  inline void set_default(bool value)
+  void set_default(bool value)
   {
-    return dfault(value);
+    dfault(value);
   }
 
-  inline const exprt &case_op() const
+  const exprt &case_op() const
   {
     return op0();
   }
 
-  inline exprt &case_op()
+  exprt &case_op()
   {
     return op0();
   }
 
   /// Upper bound of a GNU case range `case lo ... hi:`; nil otherwise.
-  inline const exprt &case_range_hi() const
+  const exprt &case_range_hi() const
   {
     return static_cast<const exprt &>(find("case_range_hi"));
   }
 
-  inline exprt &case_range_hi()
+  exprt &case_range_hi()
   {
     return static_cast<exprt &>(add("case_range_hi"));
   }
@@ -765,12 +765,12 @@ public:
     copy_to_operands(expr);
   }
 
-  inline const exprt &expression() const
+  const exprt &expression() const
   {
     return op0();
   }
 
-  inline exprt &expression()
+  exprt &expression()
   {
     return op0();
   }
@@ -799,7 +799,7 @@ public:
     set_statement(statement);
   }
 
-  inline side_effect_exprt(const irep_idt &statement, const typet &_type)
+  side_effect_exprt(const irep_idt &statement, const typet &_type)
     : exprt("sideeffect", _type)
   {
     set_statement(statement);
@@ -812,7 +812,7 @@ public:
 
   void set_statement(const irep_idt &statement)
   {
-    return this->statement(statement);
+    this->statement(statement);
   }
 };
 

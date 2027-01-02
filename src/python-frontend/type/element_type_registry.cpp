@@ -65,9 +65,23 @@ void element_type_registry::record(
   map_for(slot)[id].push_back(added);
 }
 
+void element_type_registry::insert(
+  const std::string &id,
+  size_t position,
+  const std::string &elem_id,
+  const typet &elem_type)
+{
+  record(id, elem_id, elem_type);
+  entries &held = map_for(type_slot::elements)[id];
+  std::rotate(
+    held.begin() + std::min(position, held.size() - 1),
+    held.end() - 1,
+    held.end());
+}
+
 bool element_type_registry::is_mixed(const std::string &id) const
 {
-  return mixed_.count(id) != 0;
+  return mixed_.contains(id);
 }
 
 void element_type_registry::mark_mixed(const std::string &id)
@@ -140,35 +154,63 @@ void element_type_registry::assign(
   map_for(slot)[id] = {entry(std::string(), elem_type)};
 }
 
+const element_type_registry::entry *element_type_registry::common_entry(
+  const entry &l,
+  const entry &r,
+  type_slot slot) const
+{
+  if (l.second != r.second)
+    return nullptr;
+  const entries *el = l.first.empty() ? nullptr : find(l.first, slot);
+  const entries *er = r.first.empty() ? nullptr : find(r.first, slot);
+  if (!el || !er)
+    return el == er ? &l : nullptr;
+  if (same_element_types(l.first, r.first, slot))
+    return &l;
+  // Lists of different lengths read alike when all they hold is one scalar
+  // type.
+  const typet type = uniform_element_type(l.first, slot);
+  return is_int_or_float(type) && type == uniform_element_type(r.first, slot)
+           ? &l
+           : nullptr;
+}
+
 bool element_type_registry::assign_join(
-  const std::string &a,
-  const std::string &b,
+  const std::vector<std::string> &from,
   const std::string &to,
   type_slot slot)
 {
-  const entries *ea = find(a, slot), *eb = find(b, slot);
-  if (!ea || !eb)
-    return false;
   entries joined;
-  for (size_t i = 0; i < std::max(ea->size(), eb->size()); ++i)
+  for (const std::string &id : from)
   {
-    if (i >= ea->size() || i >= eb->size())
-    {
-      joined.push_back(i < ea->size() ? (*ea)[i] : (*eb)[i]);
-      continue;
-    }
-    const entry &l = (*ea)[i], &r = (*eb)[i];
-    if (l == r)
-      joined.push_back(l);
-    else if (is_int_or_float(l.second) && is_int_or_float(r.second))
-      joined.emplace_back("", double_type());
-    else
+    const entries *held = find(id, slot);
+    if (!held)
       return false;
+    for (size_t i = 0; i < held->size(); ++i)
+    {
+      const entry &r = (*held)[i];
+      if (i == joined.size())
+      {
+        joined.push_back(r);
+        continue;
+      }
+      entry &l = joined[i];
+      if (const entry *common = common_entry(l, r, slot))
+        l = *common;
+      else if (is_int_or_float(l.second) && is_int_or_float(r.second))
+        l = entry("", double_type());
+      else if (is_string_type(l.second) && is_string_type(r.second))
+        l = entry("", pointer_typet(char_type()));
+      else
+        return false;
+    }
   }
   if (slot == type_slot::elements)
   {
     placeholders_.erase(to);
-    if (is_mixed(a) || is_mixed(b) || !read_alike(ea->front(), eb->front()))
+    if (std::any_of(from.begin(), from.end(), [&](const std::string &id) {
+          return is_mixed(id) || !read_alike(find(id)->front(), joined.front());
+        }))
       mixed_.insert(to);
   }
   map_for(slot)[to] = std::move(joined);
@@ -267,7 +309,7 @@ void element_type_registry::append_from(
   if (slot == type_slot::elements && is_mixed(from))
     mixed_.insert(to);
   entries &target = map_for(slot)[to];
-  target.reserve(target.size() + copied.size() * times);
+  target.reserve(target.size() + (copied.size() * times));
   for (size_t i = 0; i < times; ++i)
     target.insert(target.end(), copied.begin(), copied.end());
 }
@@ -384,7 +426,8 @@ bool element_type_registry::has_mixed_numeric(
   if (!e)
     return false;
 
-  bool has_int = false, has_float = false;
+  bool has_int = false;
+  bool has_float = false;
   for (const entry &elem : *e)
   {
     if (is_float_type(elem.second))
@@ -441,12 +484,14 @@ bool element_type_registry::same_element_types(
     {
       if (x == y)
         continue;
-      const entries *ex = find(x, slot), *ey = find(y, slot);
+      const entries *ex = find(x, slot);
+      const entries *ey = find(y, slot);
       if (!ex || !ey || ex->size() != ey->size())
         return false;
       for (size_t i = 0; i < ex->size(); ++i)
       {
-        const entry &l = (*ex)[i], &r = (*ey)[i];
+        const entry &l = (*ex)[i];
+        const entry &r = (*ey)[i];
         if (l.second != r.second)
           return false;
         const bool l_rec = !l.first.empty() && find(l.first, slot);
@@ -553,17 +598,18 @@ typet element_type_registry::homogeneous_element_type(
   return elem_type;
 }
 
-typet element_type_registry::memoized_pop_type(const std::string &site) const
+element_type_registry::entry
+element_type_registry::memoized_pop(const std::string &site) const
 {
   auto it = pop_memo_.find(site);
-  return it != pop_memo_.end() ? it->second : typet();
+  return it != pop_memo_.end() ? it->second : entry();
 }
 
-void element_type_registry::memoize_pop_type(
+void element_type_registry::memoize_pop(
   const std::string &site,
-  const typet &elem_type)
+  const entry &popped)
 {
-  pop_memo_[site] = elem_type;
+  pop_memo_[site] = popped;
 }
 
 // The type_flag and float_type_id of the elements of every list in @p lists;

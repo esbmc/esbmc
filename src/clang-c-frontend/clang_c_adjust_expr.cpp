@@ -222,6 +222,7 @@ void clang_c_adjust::adjust_expr(exprt &expr)
     // Just check operands of everything else
     adjust_operands(expr);
     adjust_base_to_derived(expr);
+    adjust_row_pointer_elements(expr);
   }
 }
 
@@ -331,7 +332,7 @@ void clang_c_adjust::adjust_derived_to_base(
   gen_typecast(ns, adjusted, char_ptr);
   // plus_exprt leaves the node's type nil, so set it before casting back.
   adjusted = plus_exprt(adjusted, from_integer(offset, index_type()));
-  adjusted.type() = char_ptr;
+  adjusted.type() = std::move(char_ptr);
   gen_typecast(ns, adjusted, base_ptr);
 
   if (guard)
@@ -346,14 +347,14 @@ void clang_c_adjust::adjust_derived_to_base(
   if (ptr_mode)
   {
     adjusted.location() = expr.location();
-    expr = adjusted;
+    expr = std::move(adjusted);
     return;
   }
 
   // dereference_exprt takes the pointer type and uses its subtype.
   dereference_exprt deref(adjusted, base_ptr);
   deref.location() = expr.location();
-  expr = deref;
+  expr = std::move(deref);
 }
 
 void clang_c_adjust::adjust_base_to_derived(exprt &expr)
@@ -395,7 +396,7 @@ void clang_c_adjust::adjust_base_to_derived(exprt &expr)
   gen_typecast(ns, adjusted, char_ptr);
   // minus_exprt leaves the node's type nil, so set it before casting back.
   adjusted = minus_exprt(adjusted, from_integer(offset, index_type()));
-  adjusted.type() = char_ptr;
+  adjusted.type() = std::move(char_ptr);
   gen_typecast(ns, adjusted, expr.type());
 
   // [expr.static.cast]/11: a null pointer operand yields a null pointer, so
@@ -404,7 +405,7 @@ void clang_c_adjust::adjust_base_to_derived(exprt &expr)
   exprt guarded = if_exprt(
     equality_exprt(src, gen_zero(src.type())), gen_zero(expr.type()), adjusted);
   guarded.location() = expr.location();
-  expr = guarded;
+  expr = std::move(guarded);
 }
 
 void clang_c_adjust::adjust_symbol(exprt &expr)
@@ -428,14 +429,14 @@ void clang_c_adjust::adjust_symbol(exprt &expr)
     expr = symbol.get_value();
 
     // put it back
-    expr.location() = location;
+    expr.location() = std::move(location);
   }
   else
   {
     expr = symbol_expr(symbol);
 
     // put it back
-    expr.location() = location;
+    expr.location() = std::move(location);
 
     if (expr.type().is_code()) // function designator
     {
@@ -797,7 +798,8 @@ static void recover_complex_infinities(
     return and_exprt(pred("isfinite", x), pred("isfinite", y));
   };
   // Applied in reverse of _Cdivd's if / else if order, so the first case wins.
-  const exprt c1 = box(c), d1 = box(d);
+  const exprt c1 = box(c);
+  const exprt d1 = box(d);
   recover(
     and_exprt(w_inf, finite(a, b)),
     make_op(
@@ -806,7 +808,8 @@ static void recover_complex_infinities(
       "*",
       constant(0),
       make_op("-", make_op("*", b, c1), make_op("*", a, d1))));
-  const exprt a1 = box(a), b1 = box(b);
+  const exprt a1 = box(a);
+  const exprt b1 = box(b);
   recover(
     and_exprt(z_inf, finite(c, d)),
     make_op("*", inf, make_op("+", make_op("*", a1, c), make_op("*", b1, d))),
@@ -895,7 +898,7 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
       struct_exprt promoted(complex_t);
       promoted.operands().push_back(op0);
       promoted.operands().push_back(gen_zero(elem_t));
-      op0 = promoted;
+      op0 = std::move(promoted);
     }
     parts = lower_complex_complex(op, op0, op1, elem_t);
   }
@@ -908,33 +911,21 @@ bool clang_c_adjust::lower_complex_binary_arithmetic(exprt &expr)
 }
 
 /// adjust_address_of rewrites &a to &a[0], so a pointer-to-array operand has
-/// the element pointer type and the offset would be scaled by the element, not
-/// by the array. Restore the type clang gave the sum (#12691).
-static void restore_array_pointer_operand(
-  const namespacet &ns,
-  const exprt &expr,
-  exprt &op0,
-  exprt &op1)
+/// the element pointer type and an offset or a difference would be scaled by
+/// the element, not by the array. Restore the type clang gave the operand
+/// (#12691, #14088).
+static void
+restore_array_pointer(const namespacet &ns, exprt &op, const typet &type)
 {
-  const typet type = ns.follow(expr.type());
-  if (
-    (expr.id() != "+" && expr.id() != "-") || !type.is_pointer() ||
-    !ns.follow(type.subtype()).is_array())
-    return;
-  const bool is_add = expr.id() == "+";
-  for (exprt *op : {&op0, is_add ? &op1 : &op0})
-  {
-    const typet t = ns.follow(op->type());
-    if (t.is_pointer() && t != type)
-    {
-      gen_typecast(ns, *op, expr.type());
-      return;
-    }
-  }
+  const typet t = ns.follow(type);
+  if (t.is_pointer() && ns.follow(t.subtype()).is_array() && op.type() != type)
+    gen_typecast(ns, op, type);
 }
 
 void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
 {
+  const typet clang_type0 = expr.op0().type();
+  const typet clang_type1 = expr.op1().type();
   adjust_operands(expr);
 
   if (lower_complex_binary_arithmetic(expr))
@@ -946,7 +937,8 @@ void clang_c_adjust::adjust_expr_binary_arithmetic(exprt &expr)
   const typet o_type0 = ns.follow(op0.type());
   const typet o_type1 = ns.follow(op1.type());
 
-  restore_array_pointer_operand(ns, expr, op0, op1);
+  restore_array_pointer(ns, op0, clang_type0);
+  restore_array_pointer(ns, op1, clang_type1);
 
   if (!is_bit_precise_operation(expr.type(), op0, op1, ns))
     gen_typecast_arithmetic(ns, op0, op1);
@@ -1244,6 +1236,20 @@ void clang_c_adjust::adjust_address_of(exprt &expr)
   expr.type().subtype() = op.type();
 }
 
+// adjust_address_of makes &row, and a decayed matrix, a pointer to the first
+// element of the row. An element of an array initializer is read with its own
+// type, so cast it back to the pointer to a row it was declared as.
+void clang_c_adjust::adjust_row_pointer_elements(exprt &init)
+{
+  if (!init.is_constant() || !init.type().is_array())
+    return;
+
+  const typet elem_type = init.type().subtype();
+  if (elem_type.is_pointer() && elem_type.subtype().is_array())
+    for (exprt &elem : init.operands())
+      gen_typecast(ns, elem, elem_type);
+}
+
 void clang_c_adjust::adjust_dereference(exprt &deref)
 {
   adjust_operands(deref);
@@ -1456,7 +1462,8 @@ void clang_c_adjust::adjust_side_effect_assignment(exprt &expr)
   exprt &op1 = expr.op1();
 
   const typet type0 = op0.type();
-  expr.type() = type0;
+  if (!is_narrower_integer(type0, expr.type()))
+    expr.type() = type0;
 
   if (statement == "assign")
   {
@@ -1532,7 +1539,7 @@ void clang_c_adjust::adjust_side_effect_function_call(
         f_op = symbol_expr(symbol);
 
         // Restore location
-        f_op.location() = location;
+        f_op.location() = std::move(location);
 
         align_se_function_call_return_type(f_op, expr);
       }
@@ -1748,7 +1755,7 @@ static bool is_popcount_builtin(const irep_idt &identifier)
     "__builtin_popcountl",
     "__builtin_popcountll",
     "__builtin_popcountg"};
-  return names.count(identifier.as_string()) != 0;
+  return names.contains(identifier.as_string());
 }
 
 void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
@@ -2048,7 +2055,7 @@ void clang_c_adjust::do_special_functions(side_effect_expr_function_callt &expr)
       assert(
         t.is_floatbv() || t.is_vector() || t.is_signedbv() ||
         t.is_unsignedbv());
-      expr.type() = t;
+      expr.type() = std::move(t);
     }
     else if (identifier == "__builtin_is_constant_evaluated")
     {

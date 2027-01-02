@@ -235,7 +235,8 @@ void goto_checkt::float_overflow_check(
 
   // We could use get_sub_expr(idx) instead of this switch case,
   // but the documentation states that the order is not guaranteed
-  expr2tc side_1, side_2;
+  expr2tc side_1;
+  expr2tc side_2;
   switch (expr->expr_id)
   {
   case expr2t::ieee_add_id:
@@ -646,7 +647,8 @@ void goto_checkt::input_overflow_check(
   const std::string func_name =
     to_symbol2t(func_call.function).thename.as_string();
 
-  unsigned number_of_format_args, fmt_idx;
+  unsigned number_of_format_args;
+  unsigned fmt_idx;
 
   if (func_name == "c:@F@scanf")
   {
@@ -708,7 +710,7 @@ void goto_checkt::input_overflow_check(
       // %ms allocates its buffer (POSIX), so a field width cannot overflow it.
       if (conv_pos < fmt.length() && fmt[conv_pos] == 'm')
       {
-        limits.push_back("BOUNDED");
+        limits.emplace_back("BOUNDED");
         tmp_str = "";
         continue;
       }
@@ -716,10 +718,10 @@ void goto_checkt::input_overflow_check(
         conv_pos < fmt.length() &&
         (fmt[conv_pos] == 's' || fmt[conv_pos] == 'S' || fmt[conv_pos] == '[');
 
-      if (tmp_str != "")
+      if (!tmp_str.empty())
         limits.push_back(tmp_str);
       else
-        limits.push_back(is_string_conv ? "INF" : "BOUNDED");
+        limits.emplace_back(is_string_conv ? "INF" : "BOUNDED");
       tmp_str = "";
     }
   }
@@ -1232,7 +1234,7 @@ void goto_checkt::bounds_check(
     const std::string name = to_symbol2t(ind.source_value).thename.as_string();
     if (
       name == "argv'" || name == "envp'" ||
-      name.rfind("__ESBMC_argv_str_", 0) == 0)
+      name.starts_with("__ESBMC_argv_str_"))
       return;
   }
 
@@ -1565,7 +1567,8 @@ static incoming_jumpst incoming_jumps(const goto_programt &program)
 /// `d` of a jump guard `!(d == 0)` or `d != 0`, or nil.
 static expr2tc nonzero_operand(const expr2tc &guard)
 {
-  expr2tc side_1, side_2;
+  expr2tc side_1;
+  expr2tc side_2;
   if (is_notequal2t(guard))
   {
     side_1 = to_notequal2t(guard).side_1;
@@ -1626,6 +1629,11 @@ void goto_checkt::goto_check(goto_programt &goto_program)
     goto_programt::instructiont &i = *it;
     const locationt &loc = i.location;
 
+    // goto_check_uninit_vars repeats the index of an access that gets its own
+    // claims (#14662). An ASSUME can cut the path before those are reached.
+    if (loc.property() == "uninitialised-variable" && !i.is_assume())
+      continue;
+
     new_code.clear();
     assertions.clear();
     nonzero_divisor = guarded_divisor(it, goto_program, jumps);
@@ -1661,31 +1669,28 @@ void goto_checkt::goto_check(goto_programt &goto_program)
           (enable_overflow_check || enable_unsigned_overflow_check) &&
           loc.get("#sol_unchecked") != "1")
         {
-          const std::string &file = loc.get_file().as_string();
-          if (file.size() >= 4 && file.substr(file.size() - 4) == ".sol")
+          // Check if the target is a typecast wrapping a narrower variable
+          if (
+            loc.get_file().as_string().ends_with(".sol") &&
+            is_typecast2t(assign.target))
           {
-            // Check if the target is a typecast wrapping a narrower variable
-            if (is_typecast2t(assign.target))
+            const typecast2t &tc = to_typecast2t(assign.target);
+            const type2tc &inner_type = ns.follow(tc.from->type);
+            const type2tc &outer_type = ns.follow(assign.target->type);
+            if (
+              is_bv_type(inner_type) &&
+              inner_type->get_width() < outer_type->get_width())
             {
-              const typecast2t &tc = to_typecast2t(assign.target);
-              const type2tc &inner_type = ns.follow(tc.from->type);
-              const type2tc &outer_type = ns.follow(assign.target->type);
-              if (
-                (is_unsignedbv_type(inner_type) ||
-                 is_signedbv_type(inner_type)) &&
-                inner_type->get_width() < outer_type->get_width())
-              {
-                expr2tc cast_overflow =
-                  narrowing_overflow(assign.source, inner_type);
-                make_not(cast_overflow);
-                guard2tc guard;
-                add_guarded_claim(
-                  cast_overflow,
-                  "Narrowing assignment overflow",
-                  "overflow",
-                  loc,
-                  guard);
-              }
+              expr2tc cast_overflow =
+                narrowing_overflow(assign.source, inner_type);
+              make_not(cast_overflow);
+              guard2tc guard;
+              add_guarded_claim(
+                cast_overflow,
+                "Narrowing assignment overflow",
+                "overflow",
+                loc,
+                guard);
             }
           }
         }

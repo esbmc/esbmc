@@ -1,4 +1,4 @@
 CORE
 main.c
--I . --context-bound 6
+-I .
 ^VERIFICATION SUCCESSFUL$

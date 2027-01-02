@@ -41,7 +41,7 @@ inline expr2tc invoke_intrinsic(
   code_type.return_type() = type;
   code_type.type() = type;
   for (const exprt &arg : args)
-    code_type.arguments().push_back(arg.type());
+    code_type.arguments().emplace_back(arg.type());
 
   exprt fn("symbol", code_type);
   fn.identifier(name);
@@ -137,11 +137,11 @@ static threads_mutex<std::mutex> bin2int_map_signed_mutex,
 const BigInt &binary2bigint(irep_idt binary, bool is_signed)
 {
   std::map<irep_idt, BigInt> &ref =
-    (is_signed) ? bin2int_map_signed : bin2int_map_unsigned;
+    is_signed ? bin2int_map_signed : bin2int_map_unsigned;
   threads_mutex<std::mutex> &ref_mutex =
-    (is_signed) ? bin2int_map_signed_mutex : bin2int_map_unsigned_mutex;
+    is_signed ? bin2int_map_signed_mutex : bin2int_map_unsigned_mutex;
 
-  std::lock_guard lock(ref_mutex);
+  std::scoped_lock lock(ref_mutex);
 
   std::map<irep_idt, BigInt>::iterator it = ref.find(binary);
   if (it != ref.end())
@@ -193,10 +193,7 @@ static pointer_ref_kindt pointer_ref_kind(const typet &type)
   return pointer_ref_kindt::NONE;
 }
 
-/// An explicit `alignas` in bytes, or zero when the record has none. It travels
-/// as an `alignment` sub-irep and add_padding reads it back to size a record's
-/// trailing pad (docs/roadmap/scope-clang-cpp-irep2.md §7.4).
-static BigInt explicit_alignment(const typet &type)
+BigInt explicit_alignment(const typet &type)
 {
   const irept &a = type.find("alignment");
   if (a.is_nil())
@@ -207,6 +204,12 @@ static BigInt explicit_alignment(const typet &type)
     return 0;
 
   return v;
+}
+
+/// The n of a `#pragma pack(n)` in bytes, or zero when the record has none.
+static unsigned int max_field_alignment(const typet &type)
+{
+  return atoi(type.get_string("max_field_alignment").c_str());
 }
 
 /// Type ids that carry no storage and so migrate to the empty type: an unset
@@ -383,7 +386,7 @@ static type2tc migrate_type0(const typet &type)
     }
 
     irep_idt name = type.get("tag");
-    if (name.as_string() == "")
+    if (name.as_string().empty())
       name = type.get("name"); // C++
 
     bool packed = type.get_bool("packed");
@@ -398,7 +401,8 @@ static type2tc migrate_type0(const typet &type)
       explicit_alignment(type),
       python_aggregate_kind(type),
       type.find("bases").is_not_nil(),
-      struct_bases(type));
+      struct_bases(type),
+      max_field_alignment(type));
   }
 
   if (type.id() == typet::t_union)
@@ -419,7 +423,7 @@ static type2tc migrate_type0(const typet &type)
     }
 
     irep_idt name = type.get("tag");
-    if (name.as_string() == "")
+    if (name.as_string().empty())
       name = type.get("name"); // CBMC serializes the aggregate tag under "name"
     return union_type2tc(
       members,
@@ -427,7 +431,8 @@ static type2tc migrate_type0(const typet &type)
       pretty_names,
       name,
       type.get_bool("packed"),
-      explicit_alignment(type));
+      explicit_alignment(type),
+      max_field_alignment(type));
   }
 
   if (type.id() == typet::t_fixedbv)
@@ -829,7 +834,8 @@ static bool handle_introspection_expr(const exprt &expr, expr2tc &new_expr_ref)
 {
   if (expr.id() == "isinstance" || expr.id() == "hasattr")
   {
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     new_expr_ref = expr.id() == "isinstance" ? isinstance2tc(op0, op1)
                                              : hasattr2tc(op0, op1);
@@ -842,7 +848,10 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
 {
   const symbolt *sym = migrate_namespace_lookup->lookup(init);
   symbol2t::renaming_level target_level;
-  unsigned int level1_num = 0, thread_num = 0, node_num = 0, level2_num = 0;
+  unsigned int level1_num = 0;
+  unsigned int thread_num = 0;
+  unsigned int node_num = 0;
+  unsigned int level2_num = 0;
 
   const std::string &thestr = init.as_string();
   // If this is an existing symbol name, then we're not renamed at all. Can't
@@ -869,9 +878,9 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
       0);
   }
   if (
-    init.as_string().compare(0, 3, "cs$") == 0 ||
-    init.as_string().compare(0, 8, "kindice$") == 0 ||
-    init.as_string().compare(0, 2, "s$") == 0 ||
+    init.as_string().starts_with("cs$") ||
+    init.as_string().starts_with("kindice$") ||
+    init.as_string().starts_with("s$") ||
     init.as_string().compare(0, 5, "i$") == 0)
   {
     // This is part of k-induction, where the type is slowly accumulated over
@@ -880,14 +889,15 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
   }
 
   // Renamed to at least level 1,
-  size_t at_pos = thestr.rfind("?");
-  size_t exm_pos = thestr.rfind("!");
+  size_t at_pos = thestr.rfind('?');
+  size_t exm_pos = thestr.rfind('!');
   size_t end_of_name_pos = at_pos;
 
   // A renaming suffix follows the base name, which for a C++ symbol (a clang
   // USR) can itself contain '#' and '&', so search for its marks after the '?'.
   const size_t suffix_pos = at_pos == std::string::npos ? 0 : at_pos;
-  size_t and_pos, hash_pos;
+  size_t and_pos;
+  size_t hash_pos;
   if (thestr.find('#', suffix_pos) == std::string::npos)
   {
     // We're level 1.
@@ -947,7 +957,8 @@ expr2tc sym_name_to_symbol(const irep_idt &init, const type2tc &type)
     std::string atstr = thestr.substr(at_pos + 1, exm_pos - at_pos - 1);
     std::string exmstr = thestr.substr(exm_pos + 1, and_pos - exm_pos - 1);
 
-    char *endatptr, *endexmptr;
+    char *endatptr;
+    char *endexmptr;
     level1_num = strtol(atstr.c_str(), &endatptr, 10);
     // assertion could fail due to invalid symbol identifier.
     assert(endatptr != atstr.c_str());
@@ -1064,7 +1075,7 @@ static expr2tc migrate_builtin_va_arg(const exprt &expr)
 
   side_effect_expr_function_callt call;
   call.function() = symbol_exprt("__ESBMC_va_arg");
-  call.function().type() = call_type;
+  call.function().type() = std::move(call_type);
   call.arguments().push_back(arg);
   call.type() = expr.type();
 
@@ -1105,7 +1116,8 @@ static bool migrate_ieee_arith_2op(const exprt &expr, expr2tc &new_expr_ref)
 
   type2tc type = migrate_type(expr.type());
 
-  expr2tc side1, side2;
+  expr2tc side1;
+  expr2tc side2;
   convert_operand_pair(expr, side1, side2);
 
   /* fp.rem is exact, so no rounding mode participates for ieee_rem; the field
@@ -1174,7 +1186,8 @@ static expr2tc migrate_pointer_ok(const exprt &expr)
 {
   assert(expr.operands().size() == 2);
 
-  expr2tc ptr, size;
+  expr2tc ptr;
+  expr2tc size;
   migrate_expr(expr.op0(), ptr);
   migrate_expr(expr.op1(), size);
 
@@ -1314,7 +1327,8 @@ static bool migrate_right_shift(const exprt &expr, expr2tc &new_expr_ref)
   assert(expr.operands().size() == 2);
 
   const type2tc type = migrate_type(expr.type());
-  expr2tc side1, side2;
+  expr2tc side1;
+  expr2tc side2;
   convert_operand_pair(expr, side1, side2);
 
   new_expr_ref = logical ? expr2tc(lshr2tc(type, side1, side2))
@@ -1355,6 +1369,18 @@ static void migrate_cpp_delete(const exprt &expr, std::vector<expr2tc> &args)
     migrate_expr(dealloc_alignment, align);
     args.push_back(align);
   }
+}
+
+/// The size of an allocation and, if it asks for one, its alignment.
+static void migrate_allocation(
+  const exprt &expr,
+  expr2tc &size,
+  std::vector<expr2tc> &arguments)
+{
+  migrate_expr(static_cast<const exprt &>(expr.cmt_size()), size);
+  const irept &align = expr.find("alloc_alignment");
+  if (align.is_not_nil())
+    migrate_expr(static_cast<const exprt &>(align), arguments.emplace_back());
 }
 
 // The parts of a cpp_new side effect that sideeffect2t has no field for.
@@ -1664,7 +1690,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::typecast)
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -1687,7 +1713,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "bitcast")
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -1699,7 +1725,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "nearbyint")
   {
-    assert(expr.op0().id_string() != "");
+    assert(!expr.op0().id_string().empty());
     type = migrate_type(expr.type());
 
     expr2tc old_expr;
@@ -1807,7 +1833,9 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc cond, true_val, false_val;
+    expr2tc cond;
+    expr2tc true_val;
+    expr2tc false_val;
     migrate_expr(expr.op0(), cond);
     migrate_expr(expr.op1(), true_val);
     migrate_expr(expr.op2(), false_val);
@@ -1830,7 +1858,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::equality)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1840,7 +1869,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::notequal)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1850,7 +1880,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::i_lt)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1860,7 +1891,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::i_gt)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     migrate_expr(expr.op0(), side1);
     migrate_expr(expr.op1(), side2);
 
@@ -1870,7 +1902,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::i_le)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1880,7 +1913,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::i_cmp_three_way)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
     type2tc t = migrate_type(expr.type());
     new_expr_ref = cmp_three_way2tc(t, side1, side2);
@@ -1889,7 +1923,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == exprt::i_ge)
   {
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1910,7 +1945,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == exprt::i_and)
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     if (expr.operands().size() > 2)
     {
       splice_expr(expr, new_expr_ref);
@@ -1926,7 +1962,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == exprt::i_or)
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     if (expr.operands().size() > 2)
     {
@@ -1944,7 +1981,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     assert(expr.type().id() == typet::t_bool);
     assert(expr.operands().size() == 2);
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1956,7 +1994,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     assert(expr.type().id() == typet::t_bool);
     assert(expr.operands().size() == 2);
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
 
     convert_operand_pair(expr, side1, side2);
 
@@ -1968,7 +2007,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     if (expr.operands().size() > 2)
     {
       splice_expr(expr, new_expr_ref);
@@ -1985,7 +2025,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     if (expr.operands().size() > 2)
     {
       splice_expr(expr, new_expr_ref);
@@ -2002,7 +2043,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     if (expr.operands().size() > 2)
     {
       splice_expr(expr, new_expr_ref);
@@ -2053,7 +2095,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     if (expr.operands().size() > 2)
     {
       splice_expr(expr, new_expr_ref);
@@ -2078,7 +2121,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       return;
     }
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
     decay_array_operand(side1);
     decay_array_operand(side2);
@@ -2097,7 +2141,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       return;
     }
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
 
     new_expr_ref = mul2tc(type, side1, side2);
@@ -2110,7 +2155,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 2);
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
 
     new_expr_ref = div2tc(type, side1, side2);
@@ -2124,7 +2170,9 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc v1, v2, v3;
+    expr2tc v1;
+    expr2tc v2;
+    expr2tc v3;
     migrate_expr(expr.op0(), v1);
     migrate_expr(expr.op1(), v2);
     migrate_expr(expr.op2(), v3);
@@ -2154,7 +2202,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 2);
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
 
     new_expr_ref = modulus2tc(type, side1, side2);
@@ -2170,7 +2219,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 2);
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
 
     new_expr_ref = shl2tc(type, side1, side2);
@@ -2231,7 +2281,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 2);
 
-    expr2tc side1, side2;
+    expr2tc side1;
+    expr2tc side2;
     convert_operand_pair(expr, side1, side2);
 
     bool big_endian = (expr.id() == "byte_extract_big_endian") ? true : false;
@@ -2248,7 +2299,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 3);
 
-    expr2tc sourceval, offs;
+    expr2tc sourceval;
+    expr2tc offs;
     convert_operand_pair(expr, sourceval, offs);
 
     expr2tc update;
@@ -2265,7 +2317,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     type = migrate_type(expr.type());
 
-    expr2tc sourcedata, idx;
+    expr2tc sourcedata;
+    expr2tc idx;
     migrate_expr(expr.op0(), sourcedata);
 
     if (expr.op1().id() == "member_name")
@@ -2310,7 +2363,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == exprt::ptr_mem)
   {
     type = migrate_type(expr.type());
-    expr2tc source, pointer;
+    expr2tc source;
+    expr2tc pointer;
     convert_operand_pair(expr, source, pointer);
 
     new_expr_ref = ptr_mem2tc(type, source, pointer);
@@ -2322,7 +2376,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     type = migrate_type(expr.type());
 
     assert(expr.operands().size() == 2);
-    expr2tc source, index;
+    expr2tc source;
+    expr2tc index;
     convert_operand_pair(expr, source, index);
 
     new_expr_ref = index2tc(type, source, index);
@@ -2336,7 +2391,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
     assert(expr.operands().size() == 2);
     assert(expr.type().id() == typet::t_bool);
-    expr2tc source, index;
+    expr2tc source;
+    expr2tc index;
     convert_operand_pair(expr, source, index);
 
     new_expr_ref = index2tc(type, source, index);
@@ -2369,7 +2425,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   {
     assert(expr.operands().size() == 2);
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
 
     new_expr_ref = same_object2tc(op0, op1);
@@ -2393,7 +2450,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow-+")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc add = add2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(add);
@@ -2403,7 +2461,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow--")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc sub = sub2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(sub);
@@ -2413,7 +2472,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow-*")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc mul = mul2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(mul);
@@ -2423,7 +2483,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow-/")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc div = div2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(div);
@@ -2433,7 +2494,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow-mod")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc mod = modulus2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(mod);
@@ -2443,7 +2505,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "overflow-shl")
   {
     assert(expr.type().id() == typet::t_bool);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc shl = shl2tc(op0->type, op0, op1); // XXX type?
     new_expr_ref = overflow2tc(shl);
@@ -2492,7 +2555,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "dynamic_object")
   {
     type = migrate_type(expr.type());
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
 
     bool invalid = false;
@@ -2538,7 +2602,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "isnone")
   {
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     new_expr_ref = isnone2tc(op0, op1);
     return;
@@ -2597,7 +2662,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       stmt == "assign_bitxor" || stmt == "assign_bitor")
     {
       assert(expr.operands().size() == 2);
-      expr2tc lhs, rhs;
+      expr2tc lhs;
+      expr2tc rhs;
       migrate_expr(expr.op0(), lhs);
       migrate_expr(expr.op1(), rhs);
       new_expr_ref = sideeffect_assign2tc(
@@ -2610,7 +2676,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       return;
     }
 
-    expr2tc operand, thesize;
+    expr2tc operand;
+    expr2tc thesize;
     std::vector<expr2tc> args;
     if (
       expr.statement() != "nondet" && expr.statement() != "cpp_new" &&
@@ -2630,7 +2697,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       // under --irep2-bodies when a side-effect appears in a type's size
       // expression (e.g. the VLA dimension `b[++a]`), migrated before
       // goto_convert lowers it. `thesize` stays nil there, which is correct.
-      migrate_expr(static_cast<const exprt &>(expr.cmt_size()), thesize);
+      migrate_allocation(expr, thesize, args);
 
     type2tc cmt_type =
       migrate_type(static_cast<const typet &>(expr.cmt_type()));
@@ -2794,7 +2861,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == irept::id_code && expr.statement() == "assign")
   {
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     new_expr_ref = code_assign2tc(op0, op1, expr.location());
     return;
@@ -2862,7 +2930,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     if (expr.operands().size() == 1)
       migrate_expr(expr.op0(), theop);
     else
-      assert(expr.operands().size() == 0);
+      assert(expr.operands().empty());
     new_expr_ref = code_return2tc(theop, expr.location());
     return;
   }
@@ -2897,7 +2965,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "object_descriptor")
   {
     type = migrate_type(expr.op0().type());
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     new_expr_ref = object_descriptor2tc(type, op0, op1, 0);
     return;
@@ -2905,7 +2974,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == irept::id_code && expr.statement() == "function_call")
   {
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
 
     std::vector<expr2tc> args;
@@ -2945,7 +3015,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "comma")
   {
     type = migrate_type(expr.type());
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     new_expr_ref = code_comma2tc(type, op0, op1);
     return;
@@ -3052,7 +3123,9 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   // the way back, so a future IREP2-native goto_convert can stamp instructions.
   if (expr.id() == "code" && expr.statement() == "ifthenelse")
   {
-    expr2tc cond, then_case, else_case;
+    expr2tc cond;
+    expr2tc then_case;
+    expr2tc else_case;
     migrate_expr(expr.op0(), cond);
     migrate_expr(expr.op1(), then_case);
     // The Clang C frontend only adds an else operand when an else branch
@@ -3066,7 +3139,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "code" && expr.statement() == "while")
   {
-    expr2tc cond, body;
+    expr2tc cond;
+    expr2tc body;
     migrate_expr(expr.op0(), cond);
     migrate_expr(expr.op1(), body);
     new_expr_ref =
@@ -3076,7 +3150,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "code" && expr.statement() == "dowhile")
   {
-    expr2tc cond, body;
+    expr2tc cond;
+    expr2tc body;
     migrate_expr(expr.op0(), cond);
     migrate_expr(expr.op1(), body);
     new_expr_ref =
@@ -3102,7 +3177,10 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "code" && expr.statement() == "for")
   {
-    expr2tc init, cond, iter, body;
+    expr2tc init;
+    expr2tc cond;
+    expr2tc iter;
+    expr2tc body;
     migrate_expr(expr.op0(), init);
     migrate_expr(expr.op1(), cond);
     migrate_expr(expr.op2(), iter);
@@ -3114,7 +3192,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "code" && expr.statement() == "switch")
   {
-    expr2tc value, body;
+    expr2tc value;
+    expr2tc body;
     migrate_expr(expr.op0(), value);
     migrate_expr(expr.op1(), body);
     new_expr_ref = code_switch2tc(value, body, expr.location());
@@ -3182,7 +3261,9 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
   if (expr.id() == "code" && expr.statement() == "switch_case")
   {
     const auto &sc = to_code_switch_case(to_code(expr));
-    expr2tc case_op, case_op_hi, body;
+    expr2tc case_op;
+    expr2tc case_op_hi;
+    expr2tc body;
     if (!sc.is_default())
       migrate_expr(sc.case_op(), case_op);
     migrate_expr(sc.case_range_hi(), case_op_hi);
@@ -3302,7 +3383,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
 
   if (expr.id() == "concat")
   {
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     type = migrate_type(expr.type());
     new_expr_ref = concat2tc(type, op0, op1);
@@ -3381,7 +3463,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     // Overflow_result : {result = op0 + op1, overflowed = overflow(op0 + op1)}
     type = migrate_type(expr.type());
     assert(expr.operands().size() == 2);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc add = add2tc(op0->type, op0, op1); // XXX type?
 
@@ -3397,7 +3480,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     // Overflow_result : {result = op0 - op1, overflowed = overflow(op0 - op1)}
     type = migrate_type(expr.type());
     assert(expr.operands().size() == 2);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc add = sub2tc(op0->type, op0, op1); // XXX type?
 
@@ -3414,7 +3498,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     // op1)}
     type = migrate_type(expr.type());
     assert(expr.operands().size() == 2);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc add = ashr2tc(op0->type, op0, op1); // XXX type?
 
@@ -3430,7 +3515,8 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
     // Overflow_result : {result = op0 * op1, overflowed = overflow(op0 * op1)}
     type = migrate_type(expr.type());
     assert(expr.operands().size() == 2);
-    expr2tc op0, op1;
+    expr2tc op0;
+    expr2tc op1;
     convert_operand_pair(expr, op0, op1);
     expr2tc add = mul2tc(op0->type, op0, op1); // XXX type?
 
@@ -3564,6 +3650,18 @@ static void restore_type_comments(
     t.cpp_type(cpp_type);
 }
 
+/// The layout attributes that struct_type2t and union_type2t both carry.
+template <class record_type2t>
+static void migrate_layout_attributes_back(const record_type2t &ref, typet &t)
+{
+  if (ref.packed)
+    t.set("packed", true);
+  if (ref.alignment != 0)
+    t.set("alignment", constant_exprt(ref.alignment, size_type()));
+  if (ref.max_field_alignment != 0)
+    t.set("max_field_alignment", ref.max_field_alignment);
+}
+
 static typet migrate_type_back_uncached(const type2tc &ref)
 {
   switch (ref->type_id)
@@ -3588,10 +3686,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
       ref2.member_pretty_names,
       ref2.member_base_names);
     thetype.set("tag", ref2.name);
-    if (ref2.packed)
-      thetype.set("packed", true);
-    if (ref2.alignment != 0)
-      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
+    migrate_layout_attributes_back(ref2, thetype);
     if (!ref2.python_aggregate.empty())
       set_python_aggregate_kind(thetype, ref2.python_aggregate);
     migrate_struct_bases_back(ref2, thetype);
@@ -3605,10 +3700,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     thetype.components() = migrate_components_back(
       ref2.members, ref2.member_names, ref2.member_pretty_names, {});
     thetype.set("tag", ref2.name);
-    if (ref2.packed)
-      thetype.set("packed", true);
-    if (ref2.alignment != 0)
-      thetype.set("alignment", constant_exprt(ref2.alignment, size_type()));
+    migrate_layout_attributes_back(ref2, thetype);
     return thetype;
   }
   case type2t::code_id:
@@ -3620,7 +3712,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     assert(ref2.arguments.size() == ref2.argument_names.size());
 
     code.arguments() = migrate_arguments_back(ref2);
-    code.return_type() = ret_type;
+    code.return_type() = std::move(ret_type);
 
     migrate_exception_spec_back(ref2, code);
     migrate_ctor_dtor_marker_back(ref2, code);
@@ -3725,7 +3817,7 @@ static typet migrate_type_back_uncached(const type2tc &ref)
     name.identifier(ref2.name);
     thetype.get_sub().push_back(name);
 
-    if (ref2.template_args.size() != 0)
+    if (!ref2.template_args.empty())
     {
       exprt args("template_args");
       exprt &arglist = static_cast<exprt &>(args.add("arguments"));
@@ -3891,7 +3983,9 @@ static void back_sideeffect_cpp_new(const sideeffect2t &ref2, exprt &theexpr)
 
 static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
 {
-  if (ref2.kind == sideeffect2t::allockind::function_call)
+  switch (ref2.kind)
+  {
+  case sideeffect2t::allockind::function_call:
   {
     // "Operand" is 1st op,
     exprt operand = migrate_expr_back(ref2.operand);
@@ -3900,13 +3994,11 @@ static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
     for (const auto &argument : ref2.arguments)
       args.copy_to_operands(migrate_expr_back(argument));
     theexpr.copy_to_operands(operand, args);
+    break;
   }
-  else if (ref2.kind == sideeffect2t::allockind::nondet)
-  {
-    ; // Do nothing
-  }
-  else if (ref2.kind == sideeffect2t::allockind::temporary_object)
-  {
+  case sideeffect2t::allockind::nondet:
+    break;
+  case sideeffect2t::allockind::temporary_object:
     // initializer-form (operands empty, initializer carries body) vs
     // 1-op form (single direct operand). Back-migration preserves the
     // invariant: arguments[0] → theexpr.initializer(), operand →
@@ -3915,26 +4007,29 @@ static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
       theexpr.initializer(migrate_expr_back(ref2.arguments[0]));
     else if (!is_nil_expr(ref2.operand))
       theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
-  }
-  else if (ref2.kind == sideeffect2t::allockind::gcc_conditional_expression)
-  {
+    break;
+  case sideeffect2t::allockind::gcc_conditional_expression:
     // op0 = condition (in `operand`), op1 = false-branch (in arguments[0]).
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (!ref2.arguments.empty())
       theexpr.copy_to_operands(migrate_expr_back(ref2.arguments[0]));
-  }
-  else if (
-    ref2.kind == sideeffect2t::allockind::cpp_delete ||
-    ref2.kind == sideeffect2t::allockind::cpp_delete_array)
+    break;
+  case sideeffect2t::allockind::cpp_delete:
+  case sideeffect2t::allockind::cpp_delete_array:
     back_sideeffect_cpp_delete(ref2, theexpr);
-  else if (
-    ref2.kind == sideeffect2t::allockind::cpp_new ||
-    ref2.kind == sideeffect2t::allockind::cpp_new_arr)
+    break;
+  case sideeffect2t::allockind::cpp_new:
+  case sideeffect2t::allockind::cpp_new_arr:
     back_sideeffect_cpp_new(ref2, theexpr);
-  else
-  {
-    exprt operand = migrate_expr_back(ref2.operand);
-    theexpr.copy_to_operands(operand);
+    break;
+  case sideeffect2t::allockind::malloc:
+  case sideeffect2t::allockind::realloc:
+    theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
+    if (!ref2.arguments.empty())
+      theexpr.add("alloc_alignment") = migrate_expr_back(ref2.arguments[0]);
+    break;
+  default:
+    theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
   }
 }
 
@@ -4702,7 +4797,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     const overflow2t &ref2 = to_overflow2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt theexpr;
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     if (is_add2t(ref2.operand))
     {
       theexpr.id("overflow-+");
@@ -4762,7 +4857,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     irep_idt tmp("overflow-typecast-" + std::string(buffer));
     exprt theexpr(tmp);
     typet thetype = migrate_type_back(ref->type);
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     return theexpr;
   }
@@ -4771,7 +4866,7 @@ static exprt migrate_expr_back_rest2(const expr2tc &ref)
     const overflow_neg2t &ref2 = to_overflow_neg2t(ref);
     exprt theexpr("overflow-unary-");
     typet thetype = migrate_type_back(ref->type);
-    theexpr.type() = thetype;
+    theexpr.type() = std::move(thetype);
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     return theexpr;
   }
@@ -5073,7 +5168,7 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
       migrate_expr_back(ref2.cond),
       migrate_expr_back(ref2.true_value),
       migrate_expr_back(ref2.false_value));
-    theif.type() = thetype;
+    theif.type() = std::move(thetype);
     if (ref2.location.is_not_nil())
       theif.location() = ref2.location;
     return theif;
@@ -5413,8 +5508,8 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
     const byte_extract2t &ref2 = to_byte_extract2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt byte_extract(
-      (ref2.big_endian) ? "byte_extract_big_endian"
-                        : "byte_extract_little_endian",
+      ref2.big_endian ? "byte_extract_big_endian"
+                      : "byte_extract_little_endian",
       thetype);
     byte_extract.copy_to_operands(
       migrate_expr_back(ref2.source_value),
@@ -5426,8 +5521,7 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
     const byte_update2t &ref2 = to_byte_update2t(ref);
     typet thetype = migrate_type_back(ref->type);
     exprt byte_update(
-      (ref2.big_endian) ? "byte_update_big_endian"
-                        : "byte_update_little_endian",
+      ref2.big_endian ? "byte_update_big_endian" : "byte_update_little_endian",
       thetype);
     byte_update.copy_to_operands(
       migrate_expr_back(ref2.source_value),
@@ -5442,7 +5536,9 @@ static exprt migrate_expr_back_dispatch(const expr2tc &ref)
 
 void migrate_census(const contextt &context)
 {
-  unsigned long symbols = 0, values = 0, failures = 0;
+  unsigned long symbols = 0;
+  unsigned long values = 0;
+  unsigned long failures = 0;
   // The kind tally is what stops the census being vacuous: a count of symbols
   // or values is identical on either representation, so swapping get_type2()
   // for get_type() would migrate nothing and print the same line. A type_id

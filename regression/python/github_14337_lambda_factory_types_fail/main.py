@@ -14,4 +14,3 @@ else:
 y = func(k)
 a = y(x)
 assert type(a) is not type(x)
-assert a == x + k

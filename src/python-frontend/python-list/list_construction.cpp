@@ -38,7 +38,7 @@ symbolt &python_list::create_list()
   list_create_func_call.function() = build_symbol(*create_func_sym);
   list_create_func_call.lhs() = build_symbol(list_symbol);
   list_create_func_call.type() = list_type;
-  list_create_func_call.location() = location;
+  list_create_func_call.location() = std::move(location);
   converter_.add_instruction(list_create_func_call);
 
   return list_symbol;
@@ -48,8 +48,8 @@ exprt python_list::build_symbolic_fill_list(
   const exprt &size,
   const exprt &fill_value,
   const typet &elem_type,
-  const exprt *index_base,
-  const exprt *index_step)
+  const expr2tc &index_base,
+  const expr2tc &index_step)
 {
   using namespace python_list_detail;
   locationt location = converter_.get_location_from_decl(list_value_);
@@ -85,7 +85,7 @@ exprt python_list::build_symbolic_fill_list(
     throw_code.operands().push_back(raise);
     code_ifthenelset guard;
     guard.cond() = build_less_than(size, gen_zero(size.type()));
-    guard.then_case() = throw_code;
+    guard.then_case() = std::move(throw_code);
     guard.location() = location;
     guard.location().property("skipped");
     converter_.add_instruction(guard);
@@ -99,18 +99,21 @@ exprt python_list::build_symbolic_fill_list(
 
   // Same reason as the size above: the base may be a call, so evaluate it
   // once rather than on every iteration.
-  exprt base;
-  if (index_base)
+  const bool indexed = !is_nil_expr(index_base);
+  expr2tc base;
+  if (indexed)
   {
     symbolt &base_sym = converter_.create_tmp_symbol(
       list_value_, "$sfill_b$", elem_type, gen_zero(elem_type));
-    base = build_symbol(base_sym);
+    base = symbol_expr2tc(base_sym);
 
-    code_declt base_decl(base);
+    code_declt base_decl(build_symbol(base_sym));
     base_decl.location() = location;
     converter_.add_instruction(base_decl);
 
-    code_assignt base_assign(base, build_typecast(*index_base, elem_type));
+    code_assignt base_assign(
+      build_symbol(base_sym),
+      migrate_expr_back(typecast2tc(base->type, index_base)));
     base_assign.location() = location;
     converter_.add_instruction(base_assign);
   }
@@ -122,12 +125,13 @@ exprt python_list::build_symbolic_fill_list(
   converter_.current_block = &loop_body;
 
   exprt pushed = fill_value;
-  if (index_base)
+  if (indexed)
   {
-    exprt offset = build_typecast(build_symbol(index_var), elem_type);
-    if (index_step)
-      offset = build_mul(offset, *index_step, elem_type);
-    pushed = build_add(base, offset, elem_type);
+    expr2tc offset = typecast2tc(base->type, symbol_expr2tc(index_var));
+    if (!is_nil_expr(index_step))
+      offset = mul2tc(base->type, offset, index_step);
+    pushed = migrate_expr_back(add2tc(base->type, base, offset));
+    pushed.type() = elem_type;
   }
 
   exprt push_call = build_push_list_call(result, list_value_, pushed);
@@ -147,7 +151,7 @@ exprt python_list::build_symbolic_fill_list(
   codet while_stmt;
   while_stmt.set_statement("while");
   while_stmt.copy_to_operands(loop_cond, loop_body);
-  while_stmt.location() = location;
+  while_stmt.location() = std::move(location);
   converter_.add_instruction(while_stmt);
 
   elem_types().record(result_id, "", elem_type);
@@ -189,8 +193,10 @@ exprt python_list::get()
   // element's own type (#8629).
   std::vector<exprt> elems;
   elems.reserve(list_value_["elts"].size());
-  bool has_int = false, has_float = false, has_other = false;
-  for (auto &e : list_value_["elts"])
+  bool has_int = false;
+  bool has_float = false;
+  bool has_other = false;
+  for (const auto &e : list_value_["elts"])
   {
     // Clear current_lhs so that constructor calls inside list elements
     // (e.g. [A(), B()]) create their own self temp variable instead of
@@ -409,84 +415,34 @@ exprt python_list::build_list_from_tuple(
   return helper.build_list_from_exprs(components);
 }
 
-void python_list::set_list_symbolic_size(
-  python_converter &converter,
-  exprt &list_expr,
-  const exprt &size_expr,
-  const nlohmann::json &element)
-{
-  if (!is_pointer_type(migrate_type(list_expr.type())))
-    return;
-
-  typet pointee_type = list_expr.type().subtype();
-
-  // Follow symbol types to get actual struct type
-  if (pointee_type.is_symbol())
-    pointee_type = converter.ns.follow(pointee_type);
-
-  if (!pointee_type.is_struct())
-    return;
-
-  const struct_typet &struct_type = to_struct_type(pointee_type);
-
-  // Find and update the size member
-  for (const auto &comp : struct_type.components())
-  {
-    if (comp.get_name() == "size")
-    {
-      // Create assignment: list->size = n. pointee_type is a resolved struct
-      // (followed and checked above), so build *(list).size in IREP2 (V.3).
-      exprt deref = build_dereference(list_expr, pointee_type);
-      exprt size_member = build_member(deref, comp.get_name(), comp.type());
-      exprt size_value = build_typecast(size_expr, comp.type());
-      code_assignt size_assignment(size_member, size_value);
-
-      size_assignment.location() = element.contains("lineno")
-                                     ? converter.get_location_from_decl(element)
-                                     : locationt();
-
-      converter.current_block->operands().push_back(size_assignment);
-      break;
-    }
-  }
-}
-
-static exprt build_div(const exprt &a, const exprt &b, const typet &t)
-{
-  exprt div(exprt::div, t);
-  div.copy_to_operands(a, b);
-  return div;
-}
-
 // The number of elements range(start, stop, step) yields: the ceiling of
 // (stop - start) / step, or zero when the range runs the other way.
-static exprt range_count(
-  const exprt &start,
-  const exprt &stop,
-  const exprt &step,
-  const typet &t)
+static expr2tc
+range_count(const expr2tc &start, const expr2tc &stop, const expr2tc &step)
 {
-  const exprt zero = gen_zero(t);
-  const exprt one = gen_one(t);
-  const exprt neg_step = build_sub(zero, step, t);
-  const exprt up = build_div(
-    build_sub(build_add(build_sub(stop, start, t), step, t), one, t), step, t);
-  const exprt down = build_div(
-    build_sub(build_add(build_sub(start, stop, t), neg_step, t), one, t),
-    neg_step,
-    t);
-  return build_if(
-    build_less_than(zero, step),
-    build_if(build_less_than(start, stop), up, zero),
-    build_if(
-      build_less_than(step, zero),
-      build_if(build_less_than(stop, start), down, zero),
+  const type2tc &t = stop->type;
+  const expr2tc zero = gen_zero(t);
+  const auto count_up =
+    [&t](const expr2tc &from, const expr2tc &to, const expr2tc &by) {
+      const expr2tc distance = sub2tc(t, to, from);
+      return div2tc(t, sub2tc(t, add2tc(t, distance, by), gen_one(t)), by);
+    };
+  const expr2tc up = count_up(start, stop, step);
+  const expr2tc down = count_up(stop, start, sub2tc(t, zero, step));
+  return if2tc(
+    t,
+    lessthan2tc(zero, step),
+    if2tc(t, lessthan2tc(start, stop), up, zero),
+    if2tc(
+      t,
+      lessthan2tc(step, zero),
+      if2tc(t, lessthan2tc(stop, start), down, zero),
       zero));
 }
 
 static void raise_on_zero_step(
   python_converter &converter,
-  const exprt &step,
+  const expr2tc &step,
   const nlohmann::json &element)
 {
   exprt raise = converter.get_exception_handler().gen_exception_raise(
@@ -494,8 +450,8 @@ static void raise_on_zero_step(
   codet throw_code("expression");
   throw_code.operands().push_back(raise);
   code_ifthenelset guard;
-  guard.cond() = build_equal(step, gen_zero(step.type()));
-  guard.then_case() = throw_code;
+  guard.cond() = migrate_expr_back(equality2tc(step, gen_zero(step->type)));
+  guard.then_case() = std::move(throw_code);
   guard.location() = converter.get_location_from_decl(element);
   converter.add_instruction(guard);
 }
@@ -526,40 +482,42 @@ exprt python_list::handle_symbolic_range(
   const type2tc elem_type2 = scalar_probe_type(elem_type);
   if (!is_signedbv_type(elem_type2) && !is_unsignedbv_type(elem_type2))
     return builder.get();
-  exprt start = has_start
-                  ? build_typecast(converter.get_expr(range_args[0]), elem_type)
-                  : gen_zero(elem_type);
+  const expr2tc start =
+    has_start ? build_typecast2(converter.get_expr(range_args[0]), elem_type2)
+              : gen_zero(elem_type2);
 
-  const exprt step =
-    range_args.size() == 3
-      ? build_typecast(converter.get_expr(range_args[2]), elem_type)
-      : gen_one(elem_type);
-  if (range_args.size() == 3)
+  const bool has_step = range_args.size() == 3;
+  const expr2tc step =
+    has_step ? build_typecast2(converter.get_expr(range_args[2]), elem_type2)
+             : gen_one(elem_type2);
+  if (has_step)
     raise_on_zero_step(converter, step, element);
 
   // Python gives an empty list when the range runs backwards, so the count is
   // clamped rather than letting a negative size reach the fill loop.
-  const exprt count = range_args.size() == 3
-                        ? range_count(start, stop, step, elem_type)
-                        : build_if(
-                            build_less_than(start, stop),
-                            build_sub(stop, start, elem_type),
-                            gen_zero(elem_type));
+  expr2tc stop2;
+  migrate_expr(stop, stop2);
+  const expr2tc count = has_step ? range_count(start, stop2, step)
+                                 : if2tc(
+                                     elem_type2,
+                                     lessthan2tc(start, stop2),
+                                     sub2tc(elem_type2, stop2, start),
+                                     gen_zero(elem_type2));
+
+  const exprt length = migrate_expr_back(typecast2tc(size_type2(), count));
 
   if (materialise_elements)
     return builder.build_symbolic_fill_list(
-      build_typecast(count, size_type()),
-      gen_zero(elem_type),
-      elem_type,
-      &start,
-      &step);
+      length, gen_zero(elem_type), elem_type, start, step);
 
   // A bare `range(...)` records its length but not its elements:
   // materialising them would cost `len(range(n))` a loop that a fixed
   // --unwind cannot afford, so its elements read as unconstrained values.
-  exprt list_expr = builder.get();
-  set_list_symbolic_size(converter, list_expr, count, element);
-  return list_expr;
+  const exprt list = builder.get();
+  code_assignt set_size(build_deref_member(list, "size", size_type()), length);
+  set_size.location() = converter.get_location_from_decl(element);
+  converter.add_instruction(set_size);
+  return list;
 }
 
 exprt python_list::build_concrete_range(
@@ -571,7 +529,9 @@ exprt python_list::build_concrete_range(
   const std::optional<long long> &arg2)
 {
   // Determine start, stop, step based on argument count
-  long long start, stop, step;
+  long long start;
+  long long stop;
+  long long step;
 
   switch (range_args.size())
   {

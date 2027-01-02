@@ -2,7 +2,7 @@
 // table that `Node` then shares.
 struct Entry {
     next: *const Entry,
-    text: Option<&'static dyn std::fmt::Debug>,
+    text: Option<&'static dyn std::fmt::Pointer>,
 }
 #[allow(dead_code)]
 static mut LOG: Entry = Entry { next: std::ptr::null(), text: None };

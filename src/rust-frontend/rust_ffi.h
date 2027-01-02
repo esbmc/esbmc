@@ -243,6 +243,9 @@ enum class rust_opt : uint32_t
   // not UTF-8 continuation bytes (0x80..=0xBF). operands[0] is the usize loop
   // index.
   count_chars = 104,
+  // lhs, a thin pointer: asserted to point to the value of an Rc or Arc,
+  // `variant` bytes into an allocation of operands[0] bytes and alignment rhs,
+  // or, if it has no bytes, into a static of the other operands.
   rc_raw = 105,
   // lhs, a pointer: asserted to point to the start of a heap object of
   // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
@@ -284,7 +287,19 @@ enum class rust_opt : uint32_t
   loop_invariant = 118,
   // lhs, a reference to a slice of MaybeUninit<T>, where T is not zero-sized:
   // every element must hold an initialised T. Asserted.
-  initialised_slice = 119
+  initialised_slice = 119,
+  // lhs, a pointer to a `dyn`, has the vtable tag rhs. Asserted.
+  has_tag = 120,
+  // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
+  // strong count, which must not be zero. Asserted.
+  rc_strong = 121,
+  // Whether the raw pointers lhs and rhs point into one object.
+  same_object = 122,
+  // A call, like `call`, of a function without effects that tells whether a
+  // clause of the contract of this function holds. It takes the parameters of
+  // this function and, for `ensures`, its result; dst as for loop_invariant.
+  requires_ = 123,
+  ensures = 124
 };
 
 template <typename T>
@@ -331,7 +346,8 @@ struct rust_validityt
 // in pointee. An enum has its discriminant type as field 0 and the payload
 // struct of variant v as field v + 1, with one discriminant per variant as two
 // words: bits 0 to 63, then bits 64 to 127.
-// The discriminant type of an enum without variants is the unit type.
+// The discriminant type of an enum without variants is the unit type, and so is
+// that of an enum without a tag, as only its variant `untagged` has values.
 // offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
 // struct or enum, which is then length bytes long. The payloads of such an enum
 // all start at one offset and span the rest of it, if they have a sized field.

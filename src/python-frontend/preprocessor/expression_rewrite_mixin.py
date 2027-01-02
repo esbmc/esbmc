@@ -741,6 +741,7 @@ for {i} in range(0, len({seq})):
 
             self.preprocessor.wrap_range_arg_in_list(node)
             node = self.preprocessor._pack_min_max_key_args(node)
+            node = self.preprocessor._spread_min_max_tuples(node)
             # Ordered: each constant fold gets first refusal, then the scan
             # that handles what it could not fold.
             for lower in (
@@ -1111,6 +1112,9 @@ for {i} in range(0, len({seq})):
         return node
 
     def visit_Compare(self, node):
+        for i, (op, right) in enumerate(zip(node.ops, node.comparators)):
+            if isinstance(op, (ast.In, ast.NotIn)) and self._is_dict_items_call(right):
+                node.comparators[i] = self._dict_item_pairs(right)
         node = self.generic_visit(node)
         return self._distribute_over_conditional(node)
 

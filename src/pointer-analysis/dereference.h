@@ -91,17 +91,18 @@ public:
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
+  /** Called when a write may reach an object outside the value set of its
+   *  pointer. The write is dropped where \p guard holds. */
+  virtual void unresolved_write(const guard2tc &guard [[maybe_unused]])
+  {
+  }
+
   /** Fetch the set of values that the given pointer variable can point at.
    *  @param expr Pointer symbol to get the value set of.
    *  @param value_set A value set to store the output of this call into.
    */
   virtual void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) = 0;
-
-  /** The objects \p expr can point at, with no side effect on the program
-   *  (get_value_set may assume them during an inductive step). */
-  virtual void
-  points_to(const expr2tc &expr, value_setst::valuest &value_set) = 0;
 
   /** Rename \p expr into the callback's current execution context. The
    *  symbolic-execution override substitutes the SSA names and recorded
@@ -258,6 +259,8 @@ public:
   static const constexpr modet FREE = {modet::FREE, false, false};
   static const constexpr modet INTERNAL = {modet::INTERNAL, false, false};
   static const constexpr modet HAVOC = {modet::WRITE, false, true};
+  /// The caller havocs the objects it gets the internal value-set data of.
+  static const constexpr modet INTERNAL_HAVOC = {modet::INTERNAL, false, true};
 
   /** Resolve, in place, every dereference contained anywhere in \p expr. Does
    *  nothing if there is none.
@@ -780,8 +783,7 @@ public:
    *  defined. */
   static bool is_const_static(const symbolt &sym)
   {
-    return sym.static_lifetime && !sym.is_extern &&
-           sym.get_type().cmt_constant();
+    return sym.static_lifetime && !sym.is_extern && sym.is_const_qualified();
   }
 
   /** Whether @p object lies in a string literal (C11 6.4.5p7), a const static
@@ -792,7 +794,7 @@ public:
   /** Fail a write to @p object under @p guard when it is read-only. */
   void read_only_write_check(const expr2tc &object, const guard2tc &guard);
 
-  void set_block_assertions(void)
+  void set_block_assertions()
   {
     block_assertions = true;
   }

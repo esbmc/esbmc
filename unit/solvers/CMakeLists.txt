@@ -53,6 +53,10 @@ if(ENABLE_BITWUZLA)
   target_include_directories(bitwuzla_sort_cache_test
     PRIVATE ${CMAKE_SOURCE_DIR}/src/solvers/bitwuzla)
 
+  # Any backend would do: the table is in smt_solver_baset.
+  new_unit_test(member_positions_test "member_positions.test.cpp"
+                "solvers;util_esbmc;filesystem;bigint")
+
   new_unit_test(solver_assumptions_test "solver_assumptions.test.cpp"
                 "solvers;util_esbmc;filesystem;bigint")
 
@@ -108,4 +112,7 @@ new_unit_test(byte_extract_array_source_test "byte_extract_array_source.test.cpp
 # them read and write out of bounds needs an expression whose struct type
 # disagrees with its AST's sort, which no C input produces.
 new_unit_test(tuple_field_bounds_test "tuple_field_bounds.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")
+
+new_unit_test(pointer_member_offset_test "pointer_member_offset.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")

@@ -245,7 +245,6 @@ public:
     }
   };
 
-public:
   struct valuet
   {
     unsigned count;
