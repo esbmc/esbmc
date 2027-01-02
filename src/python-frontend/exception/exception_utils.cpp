@@ -19,16 +19,10 @@ exprt make_exception_raise(
 
   typet type = type_handler.get_typet(exc);
 
-  exprt size = constant_exprt(
-    integer2binary(message.size(), bv_width(size_type())),
-    integer2string(message.size()),
-    size_type());
-  typet t = array_typet(char_type(), size);
-  string_constantt string_name(message, t, string_constantt::k_default);
-
   exprt sym("struct", type);
   // V.3: build the address-of in IREP2 (operand is a string constant).
-  sym.copy_to_operands(python_expr::build_address_of(string_name));
+  sym.copy_to_operands(
+    python_expr::build_address_of(string_constantt(message)));
 
   exprt raise = side_effect_exprt("cpp-throw", type);
   raise.move_to_operands(sym);

@@ -1,6 +1,8 @@
 #include <cassert>
+#include <fmt/format.h>
 #include <goto-programs/destructor.h>
 #include <goto-symex/engine/goto_symex.h>
+#include <solvers/solve.h>
 #include <string>
 #include <util/arith/arith_tools.h>
 #include <util/lang/c_types.h>
@@ -167,6 +169,15 @@ expr2tc goto_symext::create_dynamic_memory_symbol(
   return object;
 }
 
+/** Whether an array lambda that later reads do not reduce can be encoded: it
+ *  takes a quantifier, and the array flattener cannot merge it. */
+static bool encodes_array_lambdas(const optionst &options)
+{
+  const std::string solver = effective_solver_name(options);
+  return !options.get_bool_option("array-flattener") &&
+         (solver == "bitwuzla" || solver == "z3" || solver == "cvc5");
+}
+
 void goto_symext::copy_memory_content(
   const expr2tc &old_base_array,
   const expr2tc &new_array,
@@ -213,6 +224,26 @@ void goto_symext::copy_memory_content(
         old_is_array,
         guard);
     }
+  }
+  else if (
+    old_is_array && is_bv_type(elem_type) && encodes_array_lambdas(options) &&
+    !(is_constant_int2t(old_elem_count) &&
+      to_constant_int2t(old_elem_count).value <= BigInt(max_symbolic_copy)))
+  {
+    // One term however many elements there are. The guard goes inside it, as in
+    // memset_dynamic, so that later reads reduce.
+    static unsigned lambdas = 0;
+    const expr2tc k = symbol2tc(
+      size_type2(), fmt::format("__ESBMC_realloc_index${}", lambdas++));
+    const expr2tc element = if2tc(
+      new_elem_type,
+      and2tc(guard.as_expr(), lessthan2tc(k, copy_count)),
+      typecast2tc(new_elem_type, index2tc(elem_type, old_base_array, k)),
+      index2tc(new_elem_type, new_array, k));
+    symex_assign(
+      code_assign2tc(new_array, array_lambda2tc(new_array->type, k, element)),
+      false,
+      guard2tc());
   }
   else
   {

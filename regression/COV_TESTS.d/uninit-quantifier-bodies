@@ -1,0 +1,12 @@
+regression/esbmc/uninit_quantifier_guard
+regression/esbmc/uninit_quantifier_element
+regression/esbmc/uninit_quantifier_element_fail
+regression/esbmc/uninit_quantifier_exists_element
+regression/esbmc/uninit_quantifier_exists_element_fail
+regression/esbmc/uninit_quantifier_nested
+regression/esbmc/uninit_quantifier_nested_fail
+regression/esbmc/uninit_quantifier_bound_variable_fail
+regression/esbmc/uninit_quantifier_assume_fail
+regression/esbmc/uninit_quantifier_address_fail
+regression/esbmc/uninit_quantifier_rebound
+regression/esbmc/uninit_quantifier_dereference
