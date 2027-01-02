@@ -2302,8 +2302,10 @@ protected:
 
   void unresolved_write(const guard2tc &guard) override;
 
-  void
-  get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
+  void get_value_set(
+    const expr2tc &expr,
+    value_setst::valuest &value_set,
+    bool may_fold) override;
 
   void rename(expr2tc &expr) override;
 
