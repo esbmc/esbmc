@@ -5673,3 +5673,7 @@ ESBMC checks. **What is not.** Any length, and other types. No challenge is solv
 as for Challenge 30. Still laid out differently from Rust: enums with a pointer in one of several payloads (esbmc#13622), and types that hold one.
 
 Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
+
+### Challenges 26 and 27: `from_raw` and the count functions of `Rc<[T]>`, `Arc<[T]>` and their `str` forms (PR vrs/rc-arc-slice-from-raw)
+
+Status: in progress (this PR). 8 of the 12 unsafe functions that each challenge lists take a raw pointer to a `T: ?Sized`; for a slice or a `str` the frontend rejects all of them.
