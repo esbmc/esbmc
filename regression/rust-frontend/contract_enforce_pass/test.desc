@@ -1,0 +1,4 @@
+CORE
+main.rs
+--enforce-contract rust::add_one
+^VERIFICATION SUCCESSFUL$
