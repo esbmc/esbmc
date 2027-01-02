@@ -2354,6 +2354,68 @@ static exprt keyword_argument_value(
   return call_as_value(bound ? args[i] : converter.get_expr(kw["value"]));
 }
 
+std::optional<exprt> python_converter::raise_extra_arguments(
+  const nlohmann::json &call,
+  const std::string &type,
+  size_t most)
+{
+  const nlohmann::json &args = call["args"];
+  if (
+    args.size() <= most ||
+    std::ranges::any_of(args, [](const nlohmann::json &arg) {
+      return arg["_type"] == "Starred";
+    }))
+    return std::nullopt;
+  if (can_emit_operand_statement())
+    for (const auto &arg : args)
+      hoist_side_effecting_operand(
+        to_value_expr(get_expr(arg), ns), call, "$argument$");
+  // As CPython words it.
+  const std::string method = call["func"]["attr"];
+  const std::string given = std::to_string(args.size());
+  return get_exception_handler().gen_exception_raise(
+    "TypeError",
+    most == 0
+      ? type + "." + method + "() takes no arguments (" + given + " given)"
+      : method + " expected at most " + std::to_string(most) +
+          " arguments, got " + given);
+}
+
+exprt python_converter::build_dict_view(
+  exprt dict,
+  const nlohmann::json &element)
+{
+  const std::string method_name = element["func"]["attr"];
+  if (std::optional<exprt> error = raise_extra_arguments(element, "dict", 0))
+    return *error;
+  // A view of a call's result reads a member of that result, not of the
+  // call statement.
+  dict =
+    store_call_result(dict, get_location_from_decl(element), "dict_view_of");
+  const type2tc list_type = type_handler_.get_list_type2();
+  // V.3: IREP2 member access (exact round-trip of member_exprt);
+  // `dict` is dict-typed (is_dict_type ⇒ struct), so the member2t
+  // source precondition holds.
+  expr2tc dict2;
+  migrate_expr(dict, dict2);
+  if (method_name == "items")
+  {
+    // For-loop uses of items() are rewritten by the preprocessor into
+    // separate keys()/values() accesses and never reach here.
+    // For standalone/discarded calls (e.g. bare `d.items()` statement),
+    // return the keys member as a placeholder — same size as the dict,
+    // so size/emptiness comparisons (e.g. list(d.items()) == []) work.
+    // Full (key, value) tuple semantics are not modelled.
+    exprt items_view = migrate_expr_back(member2tc(list_type, dict2, "keys"));
+    items_view.set(PYTHON_ITEMS_VIEW_ATTR, true);
+    return items_view;
+  }
+  exprt view = migrate_expr_back(member2tc(list_type, dict2, method_name));
+  if (method_name == "keys")
+    view.set(PYTHON_KEYS_VIEW_ATTR, true);
+  return view;
+}
+
 exprt python_converter::get_function_call(const nlohmann::json &element)
 {
   if (!element.contains("func") || element["_type"] != "Call")
@@ -2560,36 +2622,7 @@ exprt python_converter::get_function_call(const nlohmann::json &element)
 
       // Check if this is a dict type
       if (dict_handler_->is_dict_type(obj_expr.type()))
-      {
-        // A view of a call's result reads a member of that result, not of the
-        // call statement.
-        obj_expr = store_call_result(
-          obj_expr, get_location_from_decl(element), "dict_view_of");
-        const type2tc list_type = type_handler_.get_list_type2();
-        // V.3: IREP2 member access (exact round-trip of member_exprt);
-        // `obj_expr` is dict-typed (is_dict_type ⇒ struct), so the member2t
-        // source precondition holds.
-        expr2tc dict2;
-        migrate_expr(obj_expr, dict2);
-        if (method_name == "items")
-        {
-          // For-loop uses of items() are rewritten by the preprocessor into
-          // separate keys()/values() accesses and never reach here.
-          // For standalone/discarded calls (e.g. bare `d.items()` statement),
-          // return the keys member as a placeholder — same size as the dict,
-          // so size/emptiness comparisons (e.g. list(d.items()) == []) work.
-          // Full (key, value) tuple semantics are not modelled.
-          exprt items_view =
-            migrate_expr_back(member2tc(list_type, dict2, "keys"));
-          items_view.set(PYTHON_ITEMS_VIEW_ATTR, true);
-          return items_view;
-        }
-        exprt view =
-          migrate_expr_back(member2tc(list_type, dict2, method_name));
-        if (method_name == "keys")
-          view.set(PYTHON_KEYS_VIEW_ATTR, true);
-        return view;
-      }
+        return build_dict_view(std::move(obj_expr), element);
     }
   }
 
