@@ -18,7 +18,10 @@ fn main() {
     assert!(boxed.next() == Some('x'));
     assert!(boxed.next() == None);
     assert!('\0'.to_uppercase().eq(['\0']));
-    for (a, b) in c.to_uppercase().zip(c.to_uppercase()) {
+    let mut count = 0;
+    for (a, b) in c.to_uppercase().zip(['\u{399}', '\u{308}', '\u{301}']) {
         assert!(a == b);
+        count += 1;
     }
+    assert!(count == 3);
 }

@@ -2602,11 +2602,11 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         let class = match lookup {
             "alphabetic::lookup_slow" => "alphabetic",
             "n::lookup_slow" => "numeric",
+            "conversions::to_lower" => "to_lower",
+            "conversions::to_upper" => "to_upper",
             // These have MIR, but its bit sets are slow with Z3 for a symbolic `char`.
             "lowercase::lookup" => "lowercase",
             "uppercase::lookup" => "uppercase",
-            "conversions::to_lower" => "to_lower",
-            "conversions::to_upper" => "to_upper",
             _ => return None,
         };
         return runtime_item(tcx, &["unicode", class]);
