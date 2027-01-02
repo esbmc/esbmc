@@ -9020,6 +9020,20 @@ programs over common constructs 24 were rejected; this one was chosen for how of
 - Limitations: those in the matrix row. Two texts of different lengths behind one `dyn` need `--incremental-bmc`, as for a `String` in one `Result` on master.
 - Next run: fields of type `bool`, `char`, enum, reference and `MaybeUninit` in a `union`, with the check of validity on reads; 6 of the probes stop at a `union`.
 
+## Oracle of function contracts (esbmc#14656)
+
+`oracle/run_oracle.py` could not compile a fixture that calls `esbmc::requires` or `esbmc::ensures`. It now checks each clause natively where ESBMC does
+(`oracle/contracts.py`), and gives it to Kani as `#[kani::requires]`, `#[kani::ensures]`, `#[kani::proof_for_contract]` and `#[kani::stub_verified]`. Test
+infrastructure only.
+
+- Native oracle on the 32 `contract_*` fixtures: 24 of 24 agree, with 10000 random inputs where the inputs are not exhausted. The other 8 follow from a contract that
+  the body does not match or that is weaker than it, marked `esbmc-oracle: abstracted`, so only Kani can check them.
+- Kani 0.69.0 (`-Zfunction-contracts`), 31 of them, without `contract_slice_replace_pass`: 23 agree, 6 of the 8 abstracted ones among them. 6 have no verdict, as Kani needs `Arbitrary` for a
+  slice parameter or a struct result, and the copy does not name methods or closures: `contract_{closure_enforce_fail,generic_method_fail,generic_method_pass}` and
+  `contract_{slice_replace_fail,struct_replace_fail,struct_replace_pass}`. 2 fail for a reason of the copy: `contract_mut_pass` needs `#[kani::modifies]`, and in
+  `contract_guarded_pass` the proof of one function runs the other without its precondition.
+- Not checked by either: `contract_slice_replace_fail` and `contract_struct_replace_fail`.
+- Next run: contracts with `old` and `assigns`.
 ## `Rc<[T]>` and `Arc<[T]>` from raw pointers increment
 
 Named by the verify-rust-std ledger: 8 of the 12 unsafe functions of Challenges 26 and 27. The FFI statement `rc_raw` takes the size of the allocation as its first operand, constant for a
