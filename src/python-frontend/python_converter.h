@@ -2635,6 +2635,11 @@ private:
   get_module_member(const std::string &var_name, const nlohmann::json &element);
   void reject_method_value(const std::string &class_name, const std::string &m)
     const;
+  /// "list.append" when @p element reads a method that the builtin type of a
+  /// name has, such as append of a list, else empty.
+  std::string builtin_method_read(const nlohmann::json &element) const;
+  void reject_builtin_method_value(const nlohmann::json &element) const;
+  bool has_no_effect(const nlohmann::json &value) const;
   nlohmann::json builtin_exception_args(const nlohmann::json &node) const;
   exprt read_undefined_attribute(
     const nlohmann::json &element,

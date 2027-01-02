@@ -12861,11 +12861,11 @@ exprt python_converter::get_block(
       if (element.contains("value") && element["value"].contains("_type"))
       {
         const auto &inner_type = element["value"]["_type"];
-        if (inner_type == "Yield")
-          break;
         if (inner_type == "YieldFrom")
           throw std::runtime_error(
             "'yield from' is not supported in ESBMC's Python frontend");
+        if (has_no_effect(element["value"]))
+          break;
       }
 
       // Function calls are handled here

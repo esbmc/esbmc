@@ -2670,6 +2670,37 @@ void python_converter::reject_method_value(
       "' as a value is not supported");
 }
 
+std::string
+python_converter::builtin_method_read(const nlohmann::json &element) const
+{
+  if (
+    element.value("_type", "") != "Attribute" ||
+    element["value"].value("_type", "") != "Name")
+    return "";
+  const std::string type = type_handler_.get_stable_var_type(
+    element["value"]["id"].get<std::string>());
+  const std::string attr = element["attr"].get<std::string>();
+  return type_utils::has_public_method(type, attr) ? type + "." + attr : "";
+}
+
+/// Whether the expression statement @p value has no effect: a yield, which the
+/// preprocessor inlines into assignments, or a method read it drops, as in
+/// `a.append`.
+bool python_converter::has_no_effect(const nlohmann::json &value) const
+{
+  return value["_type"] == "Yield" || !builtin_method_read(value).empty();
+}
+
+/// A bound method of a builtin type has no value here.
+void python_converter::reject_builtin_method_value(
+  const nlohmann::json &element) const
+{
+  const std::string method = builtin_method_read(element);
+  if (!method.empty())
+    throw std::runtime_error(
+      "using method '" + method + "' as a value is not supported");
+}
+
 // Whether `node` contains a `self.<attr>` access.
 static bool
 mentions_self_attribute(const nlohmann::json &node, const std::string &attr)
@@ -4069,6 +4100,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         is_array_type(value_type2) &&
         type_utils::is_char_storage(to_array_type(value_type2).subtype))
       {
+        reject_builtin_method_value(element);
         // For union types, we need to infer which concrete type to use.
         // Strategy: Look for isinstance checks in the current scope to
         // determine the expected type, or search for classes that have this
@@ -4152,6 +4184,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
       }
       if (!class_symbol)
       {
+        reject_builtin_method_value(element);
         // Surface a Python-level AttributeError naming the attribute and the
         // location of the access. The previous "Class '' not found" message
         // leaked an internal lookup vocabulary and was emitted whenever an
@@ -4305,6 +4338,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             // Instance of a known class but the attribute genuinely does not
             // exist: raise a catchable AttributeError (issue #5904) instead of
             // aborting conversion.
+            reject_builtin_method_value(element);
             reject_method_value(
               extract_class_name_from_tag(obj_type_name), attr_name);
             expr = read_undefined_attribute(
