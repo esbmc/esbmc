@@ -1,1 +1,2 @@
 regression/python/str_copy_then_rebind_source
+regression/python/str_copy_then_rebind_source_fail
