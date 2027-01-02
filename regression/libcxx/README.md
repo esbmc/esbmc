@@ -24,6 +24,9 @@ Other lit features, platform requirements, custom flags and `XFAIL` are ignored.
 The 339 `*.verify.cpp` files are omitted because they check specific diagnostics
 such as `expected-error` and `expected-warning` rather than a single exit status.
 
+Linux PRs run C++11 and C++23.
+To select modes locally, pass e.g. `'-DLIBCXX_TEST_STANDARDS=11;23'` to CMake.
+
 ESBMC's `--parse-only` uses its own model headers and libc++'s test helpers.
 A positive case must parse successfully. A negative case must return frontend
 error code 6. Any compilation error counts, including unrelated missing

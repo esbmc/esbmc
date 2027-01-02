@@ -61,6 +61,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--exclude', type=Path)
+    parser.add_argument('--standards', type=int, nargs='+', choices=STANDARDS, default=STANDARDS)
     args = parser.parse_args()
     tests = dict(discover(args.root))
     skipped = set()
@@ -69,7 +70,7 @@ def main():
             skipped = exclusions(yaml.safe_load(stream) or [], tests)
     for name, modes in tests.items():
         for mode in modes:
-            if (name, mode) not in skipped:
+            if mode in args.standards and (name, mode) not in skipped:
                 print(f'{mode:02}/{name}')
 
 

@@ -14,6 +14,8 @@ fetchcontent_declare(libcxx_tests
     SOURCE_SUBDIR do-not-configure-libcxx)
 fetchcontent_makeavailable(libcxx_tests)
 
+set(LIBCXX_TEST_STANDARDS "11;14;17;20;23;26" CACHE STRING
+    "C++ language modes for libc++ tests")
 set(test_root "${libcxx_tests_SOURCE_DIR}/test")
 set(discovery "${CMAKE_CURRENT_SOURCE_DIR}/discover.py")
 option(LIBCXX_RUN_EXCLUDED "Also register excluded libc++ test cases" OFF)
@@ -25,7 +27,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${discovery}" ${exclusions})
 execute_process(
     COMMAND "${Python_EXECUTABLE}" "${discovery}" "${test_root}/std"
-        ${exclusion_args}
+        --standards ${LIBCXX_TEST_STANDARDS} ${exclusion_args}
     OUTPUT_VARIABLE cases OUTPUT_STRIP_TRAILING_WHITESPACE
     COMMAND_ERROR_IS_FATAL ANY)
 if(NOT cases)
