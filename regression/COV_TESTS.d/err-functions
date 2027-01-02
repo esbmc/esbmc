@@ -1,0 +1,4 @@
+regression/esbmc/err_functions
+regression/esbmc/err_functions_fail
+regression/esbmc/err_functions_atexit_fail
+regression/esbmc/err_functions_own_fail
