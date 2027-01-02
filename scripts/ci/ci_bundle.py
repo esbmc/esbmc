@@ -56,6 +56,8 @@ def tool_files(plan, build_dir):
     files = set()
     for name in shard_tests:
         for arg in plan["tests"][name]["command"]:
+            if name.startswith("regression/libcxx/") and arg.endswith(".cpp"):
+                continue
             for token in _tokens(arg):
                 path = os.path.abspath(token)
                 if path.startswith(build_dir + os.sep) and os.path.isfile(path):
@@ -94,6 +96,12 @@ def bundle_files(workspace, build_dir, plan):
         for executor in plan.get("shard_files", {})
     }
     files = ctest_files(build_dir) | tools | shard_files | library_files(tools, build_dir)
+    # libc++ cases include neighboring files as well as shared support headers.
+    if any(name.startswith("regression/libcxx/") for name in plan["tests"]):
+        root = ci_selection.cached_value(build_dir, "LIBCXX_TEST_ROOT")
+        if not root:
+            raise BundleError("Missing LIBCXX_TEST_ROOT in CMake cache; reconfigure the build")
+        files.update(os.path.join(root, subdir) for subdir in ("std", "support"))
     relative = sorted(os.path.relpath(f, workspace) for f in files)
     outside = [f for f in relative if f.startswith("..")]
     if outside:

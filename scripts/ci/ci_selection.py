@@ -97,7 +97,10 @@ def shard_executors(scope="all"):
 
 def in_python_scope(test):
     """Whether a native test is sampled or may read Python; unknown commands count."""
-    if PYTHON_SCOPE_SAMPLE.intersection(properties(test).get("LABELS", [])):
+    labels = properties(test).get("LABELS", [])
+    if "libcxx" in labels:
+        return False
+    if PYTHON_SCOPE_SAMPLE.intersection(labels):
         return True
     options = dict(arg.split("=", 1) for arg in test.get("command", []) if "=" in arg)
     if "--regression" not in options or "--file" not in options:
@@ -268,12 +271,12 @@ def check_partition(baseline, executors, parts):
                              f"{', '.join(executors)}")
 
 
-def cached_regress_timeout(build_dir):
-    """ESBMC_REGRESS_TIMEOUT in the build tree's CMake cache, or None."""
+def cached_value(build_dir, name):
+    """Return a CMake cache entry's value, or None if absent."""
     with open(os.path.join(build_dir, "CMakeCache.txt"), encoding="utf-8") as fp:
         for line in fp:
             key, _, value = line.rstrip("\n").partition("=")
-            if key.partition(":")[0] == "ESBMC_REGRESS_TIMEOUT":
+            if key.partition(":")[0] == name:
                 return value
     return None
 
@@ -307,7 +310,7 @@ def _native_plan(build_dir, native_names, shard_count, bootstrap):
 
 def make_plan(build_dir, bootstrap=False, scope="all"):
     """The expected tests of every executor, proven to partition the PR baseline."""
-    budget = cached_regress_timeout(build_dir)
+    budget = cached_value(build_dir, "ESBMC_REGRESS_TIMEOUT")
     if budget != REGRESS_TIMEOUT:
         raise SelectionError(f"the build has ESBMC_REGRESS_TIMEOUT={budget}, "
                              f"not the PR's {REGRESS_TIMEOUT}")

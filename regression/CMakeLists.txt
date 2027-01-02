@@ -927,3 +927,7 @@ foreach(_t IN LISTS _very_slow_regression_tests)
         esbmc_set_regression_environment(${_t} ${ESBMC_REGRESS_TIMEOUT_VERY_SLOW})
     endif()
 endforeach()
+
+if(ENABLE_LIBCXX_TESTS)
+    add_subdirectory(libcxx)
+endif()

@@ -630,6 +630,7 @@ void esbmc_parseoptionst::default_kani_strategy()
     "k-path-coverage",
     "k-path-coverage-claims",
     "dead-code-check",
+    "parse-only",
     "parse-tree-only",
     "symbol-table-only",
     "goto-functions-only",
@@ -809,6 +810,11 @@ static bool redirect_output(const cmdlinet &cmdline)
 
 static bool rejected_flags(cmdlinet &cmdline, bool ts_strategy)
 {
+  if (cmdline.isset("parse-only") && cmdline.isset("binary"))
+  {
+    log_error("--parse-only requires source input, not --binary");
+    return true;
+  }
   return select_loop_synthesiser(cmdline, ts_strategy) ||
          incompatible_flags(cmdline);
 }

@@ -218,6 +218,8 @@ jobs:
         cmake --version | head -1
         ctest --version | head -1
         cmake -DESBMC_REGRESS_TIMEOUT=120 -DESBMC_REGRESS_MEMORY_LIMIT=8192 \
+          -DENABLE_LIBCXX_TESTS=${{ inputs.test-scope == 'python' && 'OFF' || 'ON' }} \
+          '-DLIBCXX_TEST_STANDARDS=11;23' \
           -DESBMC_REGRESS_MEMORY_LIMIT_python=6144 \
           -DESBMC_REGRESS_MEMORY_LIMIT_numpy=4096 \
           -DESBMC_REGRESS_MEMORY_LIMIT_quixbugs=4096 \

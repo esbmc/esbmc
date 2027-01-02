@@ -58,6 +58,29 @@ def head(root):
                           text=True).stdout.strip()
 
 
+class LibcxxBundleTest(unittest.TestCase):
+
+    def test_missing_libcxx_root_rejects_bundle(self):
+        tests = pr_suite()
+        tests.append(ci_fixture.regression("regression/libcxx/cxx17/example.pass.cpp", "libcxx"))
+        tmp, build = ci_fixture.project(tests)
+        with tmp, self.assertRaisesRegex(BundleError, "LIBCXX_TEST_ROOT"):
+            ci_bundle.bundle_files(tmp.name, build, ci_selection.make_plan(build))
+
+    def test_bundle_uses_configured_libcxx_root(self):
+        tests = pr_suite()
+        tests.append(ci_fixture.regression("regression/libcxx/cxx17/example.pass.cpp", "libcxx"))
+        extra = [
+            'set(LIBCXX_TEST_ROOT "${CMAKE_SOURCE_DIR}/local libcxx/test" CACHE INTERNAL "")',
+            'file(MAKE_DIRECTORY "${LIBCXX_TEST_ROOT}/std" "${LIBCXX_TEST_ROOT}/support")',
+        ]
+        tmp, build = ci_fixture.project(tests, extra)
+        with tmp:
+            files = ci_bundle.bundle_files(tmp.name, build, ci_selection.make_plan(build))
+            self.assertIn("local libcxx/test/std", files)
+            self.assertIn("local libcxx/test/support", files)
+
+
 class BundleTest(unittest.TestCase):
 
     def setUp(self):
