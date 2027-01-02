@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion getenv\("A"\)
+^VERIFICATION FAILED$

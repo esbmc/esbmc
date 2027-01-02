@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  assertion secure_getenv\("A"\)
+^VERIFICATION FAILED$

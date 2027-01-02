@@ -1,0 +1,3 @@
+regression/esbmc-unix/clearenv
+regression/esbmc-unix/clearenv_fail
+regression/esbmc-unix/secure_getenv_fail
