@@ -5585,8 +5585,9 @@ The 6 crates of Ch4 and Ch31 that have a verdict with only one of the two ESBMCs
 So no Bitwuzla verdict of these crates rested on the false proof; master was not run under Z3. CBMC was not run on the crates again; "expected" is
 the verdict the generators give. Kani has the same gap (model-checking/kani#5129), so it is no reference here; Miri is.
 
-**Cost.** The address of a byte buffer has free low bits now. The worst fixture, `slice_join_str_pass`, took 104 s instead of 13 s under Bitwuzla, and was
-split in two (9 s each).
+**Time.** With free low bits in the address of a byte buffer, core's check that the ranges of `copy_nonoverlapping` are disjoint, a distance of two addresses,
+became slow to solve: 4 fixtures ran out of time in CI under Z3. Ranges in two objects are now disjoint without it, as a pointer that is dangling or leaves
+its object is reported by the accesses of the copy. `string_write_user_error_pass` takes 1 s under Z3, against 14 s on master and 46 s without this. The table was measured before this change.
 
 **Bounded evidence, and what is not proved.** The crates are bounded as their entries say; no challenge is solved. In a crate without `unsafe` code an
 allocation is still over-aligned if the element of some `Vec` is lowered with more alignment than rustc gives it (`Option<bool>`: 8), and so is a `Box` of such

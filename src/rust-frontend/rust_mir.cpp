@@ -2742,6 +2742,10 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       this->kind(destination)};
   case rust_opt::same_address:
     return {same_address(value), boolean};
+  case rust_opt::same_object:
+    return {
+      same_object2tc(operand(value.lhs).first, operand(value.rhs).first),
+      boolean};
   case rust_opt::int_to_ptr:
     return {typecast2tc(types[destination], lhs), this->kind(destination)};
   case rust_opt::ctlz:

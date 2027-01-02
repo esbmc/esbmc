@@ -204,6 +204,7 @@ enum Op {
     InitialisedSlice = 119,
     HasTag = 120,
     RcStrong = 121,
+    SameObject = 122,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -2368,6 +2369,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::strings::",
         "::locks::",
         "::once::",
+        "::ranges::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -2416,6 +2418,10 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
         }
         "std::string::String::try_reserve" => {
             return runtime_item(tcx, &["strings", "try_reserve"]);
+        }
+        // core subtracts the addresses, which is slow to solve for two objects.
+        "core::ub_checks::maybe_is_nonoverlapping::runtime" => {
+            return runtime_item(tcx, &["ranges", "disjoint"]);
         }
         "std::process::exit" => {
             return runtime_item(tcx, &["process", "exit"]);
@@ -11318,6 +11324,19 @@ fn lower<'tcx>(
                         t.op = Op::LoopInvariant;
                         t.dst = ctx.slot(holds, vec![]);
                         t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
+                        t.target = target.as_usize();
+                    }
+                    ("esbmc", "esbmc::same_object", [a, b], Some(target)) => {
+                        ctx.flush(&mut stmts, line);
+                        stmts.push(Statement {
+                            op: Op::SameObject,
+                            line,
+                            dst: ctx.local(*destination)?,
+                            lhs: ctx.operand(&a.node)?,
+                            rhs: ctx.operand(&b.node)?,
+                            ..Default::default()
+                        });
+                        t.op = Op::Goto;
                         t.target = target.as_usize();
                     }
                     ("esbmc", "esbmc::assume", [arg], Some(target)) => {

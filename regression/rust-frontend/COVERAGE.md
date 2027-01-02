@@ -8919,20 +8919,22 @@ shared code.
 
 `GlobalAlloc::alloc` returns a pointer aligned as its layout asks; the heap object was taken to be aligned to 16. `malloc` and `realloc` now take the alignment
 as their last argument, which goto conversion keeps in `sideeffect2t::arguments` for a Rust program only. Symex gives it to the object as `#exact_alignment`,
-or assumes it if it is symbolic or above 2^29. No irep2 extension and no FFI change. Shared code: goto conversion, migration, `symex_mem` and
+or assumes it if it is symbolic or above 2^29. core's `maybe_is_nonoverlapping` has a model in
+`runtime.rs` that compares addresses only within one object, with the new FFI operation `same_object`. No irep2 extension. Shared code: goto conversion, migration, `symex_mem` and
 `symex_realloc`, and a check in `dereference.cpp` that reported a whole packed struct read from or written to bytes of no alignment.
 
-- Fixtures (new, 13): `github_14659_{pass,fail,zeroed_fail,realloc_fail,vec_fail,vec_read_fail,box_fail,nondet_pass,nondet_fail,larger_element_pass,larger_element_fail,huge_fail}`
-  and `slice_join_str_long_pass`, half of `slice_join_str_pass`. In C: `esbmc/packed_struct_in_packed_buffer{,_fail}`, `esbmc/plain_struct_in_packed_buffer_fail`.
+- Fixtures (new, 14): `github_14659_{pass,fail,zeroed_fail,realloc_fail,vec_fail,vec_read_fail,box_fail,nondet_pass,nondet_fail,larger_element_pass,larger_element_fail,huge_fail}`
+  and `copy_from_slice_ranges_{pass,fail}`. In C: `esbmc/packed_struct_in_packed_buffer{,_fail}`, `esbmc/plain_struct_in_packed_buffer_fail`.
 - GOTO (`github_14659_realloc_fail`): `ASSIGN _0=MALLOC(signed char, _3, _5._inner_repr_trick.discriminant)`, `ASSIGN _0=REALLOC(ptr.pointer, new_size,
   _9._inner_repr_trick.discriminant)`.
 - Rust fixtures, `testing_tool.py --timeout 120`, before master `9dd4a8810` was merged: Bitwuzla 0.9.0 4379/4379, Z3 4.8.12 4353/4354, where `slice_join_str_pass`
-  ran out of time (split since); 25 are pinned to Bitwuzla. After the merge: 404 fixtures on allocation, alignment, packing and what the merge added pass under both.
+  ran out of time, before the model of `maybe_is_nonoverlapping`; 25 are pinned to Bitwuzla. After the merge: 404 fixtures on allocation, alignment, packing and what the merge added pass under both.
   Unit tests pass. Built with LLVM 18.1.3.
 - Oracles: the native run agrees with the 7 fixtures that it can decide; the other 7 are misaligned accesses, or an address, that glibc happens to align. Miri
   (`-Zmiri-symbolic-alignment-check`) reports those accesses as undefined behaviour, panics in `vec_fail` for one of its first 5 seeds and agrees with the rest. Kani not run: it has the same gap (model-checking/kani#5129).
 - Mutation (Bitwuzla): without the alignment of `malloc` 8 fixtures fail, without that of `realloc` 3, without the assumption `nondet_pass`, without the limit of
   2^29 `huge_fail`, without the lowered element's alignment `larger_element_pass`, without the change in `dereference.cpp` `packed_vec_pass` and the two C tests of packed structs.
+  A `maybe_is_nonoverlapping` that is always true fails `copy_from_slice_ranges_fail`, one that requires two objects `copy_from_slice_ranges_pass`.
 - Coverage: unmeasured.
 - Limitations: those in the matrix row.
 - Next run: `Vec` of an enum with one variant in a crate with `unsafe` code (esbmc#14665).
