@@ -1537,6 +1537,68 @@ goto_loop_invariantt::written_targets(const loopst &loop)
   return targets;
 }
 
+/// Whether an integer in \p type is wide enough for an address.
+static bool holds_address_as_integer(const type2tc &type)
+{
+  if (is_bv_type(type))
+    return type->get_width() >= config.ansi_c.pointer_width();
+  if (is_array_type(type) || is_vector_type(type))
+    return holds_address_as_integer(array_or_vector_subtype(type));
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const std::vector<type2tc> members = struct_union_members(type);
+  return std::ranges::any_of(members, holds_address_as_integer);
+}
+
+/// Whether \p e may turn an integer into a pointer: by a cast, or through
+/// memory, by a cast of the integer's address or in a union.
+static bool makes_pointer_from_integer(const expr2tc &e, const namespacet &ns)
+{
+  const type2tc type = ns.follow(e->type);
+  if (is_union_type(type))
+    return holds_pointer(type) && holds_address_as_integer(type);
+  if (!is_typecast2t(e) || !is_pointer_type(type))
+    return false;
+  const expr2tc &from = to_typecast2t(e).from;
+  if (!is_pointer_type(from))
+    return is_bv_type(from) && !is_constant_int2t(from);
+  return holds_address_as_integer(
+           ns.follow(to_pointer_type(from->type).subtype)) &&
+         !is_bv_type(to_pointer_type(type).subtype);
+}
+
+/// Whether the program makes a pointer from an integer it computes.
+static bool makes_pointers_from_integers(
+  const goto_functionst &functions,
+  const namespacet &ns)
+{
+  bool found = false;
+  const auto check = [&](const expr2tc &e) {
+    found = found || makes_pointer_from_integer(e, ns);
+  };
+  for (const auto &[name, function] : functions.function_map)
+    for (const auto &instr : function.body.instructions)
+    {
+      for_each_subexpr(instr.code, check);
+      for_each_subexpr(instr.guard, check);
+      if (found)
+        return true;
+    }
+  return false;
+}
+
+bool goto_loop_invariantt::holds_target(const type2tc &type) const
+{
+  if (holds_pointer(type))
+    return true;
+  if (!holds_address_as_integer(type))
+    return false;
+  if (!integers_become_pointers)
+    integers_become_pointers =
+      makes_pointers_from_integers(goto_functions, namespacet(context));
+  return *integers_become_pointers;
+}
+
 bool goto_loop_invariantt::loses_writes(
   const loopst &loop,
   const std::optional<std::vector<expr2tc>> &targets) const
@@ -1557,12 +1619,12 @@ bool goto_loop_invariantt::loses_writes(
            vars.begin(),
            vars.end(),
            [&](const expr2tc &var) {
-             return holds_pointer(ns.follow(var->type)) &&
+             return holds_target(ns.follow(var->type)) &&
                     !(is_symbol2t(var) &&
                       declared.contains(to_symbol2t(var).thename));
            }) ||
          std::any_of(targets->begin(), targets->end(), [&](const expr2tc &ptr) {
-           return holds_pointer(havoc_pointee_type(ptr, ns));
+           return holds_target(havoc_pointee_type(ptr, ns));
          });
 }
 

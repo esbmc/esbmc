@@ -1,0 +1,9 @@
+regression/loop-invariants/github_14721_integer
+regression/loop-invariants/github_14721_integer_fail
+regression/loop-invariants/github_14721_member
+regression/loop-invariants/github_14721_member_fail
+regression/loop-invariants/github_14721_member_weak
+regression/loop-invariants/github_14721_memcpy_fail
+regression/loop-invariants/github_14721_pun_fail
+regression/loop-invariants/github_14721_struct_fail
+regression/loop-invariants/github_14721_union_fail

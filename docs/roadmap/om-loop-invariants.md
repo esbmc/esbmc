@@ -434,8 +434,11 @@ that outlives the iteration, or an object that holds one (`unchecked_*`).
 - *Also fixed.* Since step 0h, a loop that writes what it allocates, `p = malloc(4);
   *p = i`, aborted under `--loop-invariant`, as the havoc took the allocation for an
   address.
-- *Still open.* An address kept in an integer, and a struct written through a pointer
-  to another member (#14721).
+- *Addresses in integers* (#14721). If the program may make a pointer from a
+  computed integer, by a cast, a cast of the integer's address or a union, a loop that
+  changes an integer wide enough for an address is declined too, also a mere counter.
+- *A struct written through a pointer to another member* (#14721). The havoc covers the
+  whole struct, so symex keeps the targets its pointers had before the loop.
 
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume

@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --unwind 6 --no-pointer-check
+which needs pointer checks
+^VERIFICATION FAILED$

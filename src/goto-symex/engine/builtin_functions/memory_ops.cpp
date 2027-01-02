@@ -2564,7 +2564,13 @@ void goto_symext::intrinsic_havoc_object(
     cur_state->rename(target_guard);
     guard2tc guard = cur_state->guard;
     guard.add(target_guard);
+    // What is havocked for may write only another member, so a pointer in the
+    // object keeps its targets: symex drops a write through a pointer without
+    // one, and without pointer checks no claim reports that (#14721).
+    const value_sett before = cur_state->value_set;
     symex_assign(
       code_assign2tc(item.object, gen_nondet(item.object->type)), false, guard);
+    if (options.get_bool_option("no-pointer-check"))
+      cur_state->value_set.make_union(before, true);
   }
 }
