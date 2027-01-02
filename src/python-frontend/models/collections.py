@@ -145,6 +145,10 @@ class Counter:
         """Return True iff at least one key has been recorded."""
         return self.count != 0
 
+    def __len__(self) -> int:
+        """Return the number of recorded keys."""
+        return self.count
+
     def most_common(self, n: int = 1) -> list[tuple[int, int]]:
         """Counter.most_common is not modelled — reject with a clear assertion.
 

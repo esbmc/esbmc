@@ -1,0 +1,7 @@
+regression/python/counter_len
+regression/python/counter_len_fail
+regression/python/counter_name_argument
+regression/python/counter_name_argument_fail
+regression/python/counter_dict_argument_unsupported
+regression/python/counter_in_comprehension
+regression/python/counter_in_comprehension_fail
