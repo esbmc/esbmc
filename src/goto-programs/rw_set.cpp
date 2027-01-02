@@ -1,6 +1,7 @@
 #include <goto-programs/rw_set.h>
 #include <pointer-analysis/goto_program_dereference.h>
 #include <util/arith/arith_tools.h>
+#include <util/base/filesystem.h>
 #include <util/expr/expr_util.h>
 #include <util/expr/type_byte_size.h>
 #include <util/symtab/namespace.h>
@@ -18,14 +19,23 @@ static bool is_untracked_global(const irep_idt &name)
     "stdout",
     "stderr",
     "sys_nerr",
-    "operator=::ref",
-    "this",
     "__ESBMC_atexit_count",
     "__ESBMC_atexit_registered",
     "__ESBMC_stdlib_atexit_key",
     "indexOfThread",
     "indexOfBlock"};
   return names.contains(name.as_string());
+}
+
+// The members of a library class are not checked: every access to one would add
+// a context switch, and a program that uses the class has many.
+bool rw_sett::is_untracked(const irep_idt &name) const
+{
+  if (name != "this" && name != "operator=::ref")
+    return is_untracked_global(name);
+  const symbolt *function = ns.lookup(target->function);
+  return function && file_operations::is_model_source(
+                       function->location.get_file().as_string());
 }
 
 // Follow pointer arithmetic and typecasts down to the pointer or array an
@@ -495,7 +505,7 @@ void rw_sett::read_write_rec(
       return; // ignore for now
     }
 
-    if (is_untracked_global(symbol->name))
+    if (is_untracked(symbol->name))
       return; // ignore for now
 
     // The accessed object is original_expr when this symbol only names its

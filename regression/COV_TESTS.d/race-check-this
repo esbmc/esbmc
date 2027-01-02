@@ -1,0 +1,4 @@
+regression/esbmc-cpp11/cpp/race_lambda_capture_fail
+regression/esbmc-cpp11/cpp/race_member_function
+regression/esbmc-cpp11/cpp/race_member_function_fail
+regression/esbmc-unix/race_before_threads
