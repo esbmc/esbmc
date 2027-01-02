@@ -874,6 +874,7 @@ private:
   void valid_range(const rust_statementt &object);
   void initialised_slice(const rust_statementt &object);
   void has_tag(const rust_statementt &object);
+  bool is_single_variant(const rust_type_infot &info) const;
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
   void check_payload(const rust_operandt &value, const locationt &loc);
@@ -915,8 +916,11 @@ private:
   void initialise(const expr2tc &where, const locationt &loc);
   expr2tc union_data(size_t type, const expr2tc &offset) const;
   std::pair<expr2tc, BigInt> tag_data(size_t type, const expr2tc &offset) const;
-  expr2tc
-  enum_data(size_t type, const expr2tc &offset, const expr2tc &value) const;
+  expr2tc enum_data(
+    size_t type,
+    const expr2tc &offset,
+    data_uset use,
+    const expr2tc &value) const;
   expr2tc holds_data(
     size_t type,
     const expr2tc &offset,
@@ -1244,7 +1248,7 @@ type2tc convertert::struct_type(
   validate_slice(info.absent);
   validate_slice(info.uninhabited);
   validate_slice(info.niche_path);
-  if (info.niche_path.size)
+  if (info.fields.size > 1)
     index(info.untagged + 1, fields.size());
   std::vector<uint64_t> offsets = natural_offsets(fields);
   if (info.offsets.size)
@@ -1391,10 +1395,11 @@ void convertert::declare_types()
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
     if (
-      enumeration && (info.fields.size < 1 ||
-                      info.discriminants.size != 2 * (info.fields.size - 1) ||
-                      (info.discriminants.size &&
-                       !is_integer(kind(index(info.fields.data[0], i))))))
+      enumeration &&
+      (info.fields.size < 1 ||
+       info.discriminants.size != 2 * (info.fields.size - 1) ||
+       (kind(index(info.fields.data[0], i)) != rust_typet::unit &&
+        !is_integer(kind(info.fields.data[0])))))
       invalid("malformed enum");
     std::vector<type2tc> members;
     std::vector<irep_idt> names;
@@ -1420,6 +1425,14 @@ size_t convertert::type_index(size_t value) const
 rust_typet convertert::kind(size_t type) const
 {
   return mir.types.data[type].kind;
+}
+
+// Whether only the variant `untagged` of the enum has values, so that it has
+// no tag.
+bool convertert::is_single_variant(const rust_type_infot &info) const
+{
+  return info.discriminants.size &&
+         kind(info.fields.data[0]) == rust_typet::unit;
 }
 
 // The driver reads and writes a fieldless enum's discriminant (an
@@ -1773,6 +1786,8 @@ expr2tc convertert::discriminant(
   const auto &info = mir.types.data[type];
   if (!info.discriminants.size)
     return gen_zero(result);
+  if (is_single_variant(info))
+    invalid("discriminant of an enum without a tag");
   if (!info.niche_path.size)
     return cast(result, field(value, type, 0));
   const auto [niche, at] = niche_tag(value, type);
@@ -5306,11 +5321,14 @@ expr2tc in_range(const expr2tc &bits, const rust_validityt &valid)
   return wraps ? expr2tc(or2tc(above, below)) : expr2tc(and2tc(above, below));
 }
 
-// Whether the enum `value` is of variant `variant`.
+// Whether the enum `value` is of the inhabited variant `variant`, or nil if it
+// always is.
 expr2tc
 convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
 {
   const auto &info = mir.types.data[type];
+  if (is_single_variant(info))
+    return expr2tc();
   const size_t tag = info.fields.data[0];
   return equality2tc(
     discriminant(value, type, types[tag]),
@@ -5397,7 +5415,8 @@ expr2tc convertert::valid_enum(
     const expr2tc payload =
       valid_value(field(value, type, v + 1), info.fields.data[v + 1], walk);
     if (
-      info.niche_path.size && !info.uninhabited.size && v == info.untagged &&
+      (info.niche_path.size ? !info.uninhabited.size && v == info.untagged
+                            : is_single_variant(info)) &&
       is_nil_expr(payload))
       return expr2tc();
     variants.push_back(conjoin(has_variant(value, type, v), payload));
@@ -5858,16 +5877,19 @@ convertert::tag_data(size_t type, const expr2tc &offset) const
   return {within_member(offset, tag, size), size};
 }
 
-// Whether the byte `offset` of the enum `value` is in its tag or holds data of
-// its active variant, or nil if each does. Of any variant if `value` is nil.
+// holds_data() of an enum: whether the byte `offset` is in its tag or holds
+// data of its active variant. Of any variant if `value` is nil.
 expr2tc convertert::enum_data(
   size_t type,
   const expr2tc &offset,
+  data_uset use,
   const expr2tc &value) const
 {
   const auto &info = mir.types.data[type];
+  if (use == data_uset::read)
+    return tag_data(type, offset).first;
   // The driver gives no offsets if this object is not laid out as rustc's.
-  if (!info.offsets.size || info.is_bucket)
+  if (use == data_uset::write || !info.offsets.size || info.is_bucket)
     return expr2tc();
   const auto [tag, tag_size] = tag_data(type, offset);
   std::vector<expr2tc> members{tag};
@@ -5938,15 +5960,17 @@ expr2tc convertert::holds_data(
   case rust_typet::union_:
     return use == data_uset::read ? gen_false_expr() : union_data(type, offset);
   case rust_typet::enum_:
-    switch (use)
+    if (is_single_variant(info))
     {
-    case data_uset::read:
-      return tag_data(type, offset).first;
-    case data_uset::write:
-      return expr2tc();
-    default:
-      return enum_data(type, offset, value);
+      const size_t number = info.untagged + 1;
+      const expr2tc start = field(symbol2tc(types[type], "enum"), type, number);
+      return holds_data(
+        info.fields.data[number],
+        member_distance(offset, start),
+        use,
+        field(value, type, number));
     }
+    return enum_data(type, offset, use, value);
   case rust_typet::tuple:
   case rust_typet::struct_:
   {
