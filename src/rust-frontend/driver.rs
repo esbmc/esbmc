@@ -3410,7 +3410,8 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 .starts_with("std::slice::<impl [T]>::to_vec"))
 }
 // alloc's stable sorts of a slice and their closures: `sort`, `sort_by`,
-// `sort_by_key` and the `stable_sort` they share, which calls core's driftsort.
+// `sort_by_key` and the `stable_sort` they share, which calls core's driftsort,
+// and `sort_by_cached_key`, which sorts a `Vec` of the keys and indices.
 fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let def = tcx.typeck_root_def_id(def);
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -3420,6 +3421,7 @@ fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 "std::slice::<impl [T]>::sort"
                     | "std::slice::<impl [T]>::sort_by"
                     | "std::slice::<impl [T]>::sort_by_key"
+                    | "std::slice::<impl [T]>::sort_by_cached_key"
             ))
 }
 // `concat` and `join` of a slice, alloc's impls for slices of strings and of
