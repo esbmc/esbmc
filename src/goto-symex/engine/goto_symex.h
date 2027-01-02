@@ -1268,12 +1268,22 @@ protected:
    *  @param elem_type Type of elements in the dynamic array.
    *  @param size_expr The array type's size; realloc passes a byte count.
    *  @param name_prefix Prefix for generating the symbol name.
+   *  @param align The alignment requested, see requested_alignment().
    *  @return Symbol expression representing the new dynamic memory.
    */
   expr2tc create_dynamic_memory_symbol(
     const type2tc &elem_type,
     const expr2tc &size_expr,
-    const std::string &name_prefix);
+    const std::string &name_prefix,
+    const expr2tc &align);
+
+  /** The renamed alignment @p code asks of its object, as Rust's allocator
+   *  takes it; nil if the object is aligned for any type (C17 7.22.3p1). */
+  expr2tc requested_alignment(const sideeffect2t &code);
+
+  /** Assume that @p object is aligned to @p align, unless its type promises it
+   *  already, as for a constant of ordinary size. */
+  void assume_alignment(const expr2tc &object, const expr2tc &align);
 
   /**
    * Call terminate function handler when needed.

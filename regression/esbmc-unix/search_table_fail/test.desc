@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 6 --force-malloc-success
+^  file .*main\.c line 12 column \d+ function main$
+^VERIFICATION FAILED$

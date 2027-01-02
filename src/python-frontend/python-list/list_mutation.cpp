@@ -156,7 +156,9 @@ list_elem_info python_list::get_list_element_info(
   elem = cast_to(elem, type_handler::int_storage_type(elem.type()));
   locationt location = converter_.get_location_from_decl(op);
 
-  const std::string elem_type_name = type_handler_.type_to_string(elem.type());
+  const std::string elem_type_name =
+    type_handler_.element_type_name(elem.type());
+  converter_.note_stored_tuple(elem.type());
 
   // Create type name as null-terminated char array
   const typet type_name_type =
@@ -808,6 +810,46 @@ store_kind kind_of(const typet &type, python_converter &converter)
   return store_kind::other;
 }
 
+/// Whether a value of @p new_kind can be written into the cell of an element of
+/// @p old_kind.
+bool fits_cell(store_kind old_kind, store_kind new_kind)
+{
+  // A cell holds the length of its str, and it must not follow the variable the
+  // str came from.
+  if (old_kind == store_kind::string && new_kind == store_kind::string)
+    return false;
+  // retype_element_store() replaces a tuple over an int or another tuple, and
+  // an int over a tuple (#8133).
+  const auto int_or_tuple = [](store_kind kind) {
+    return kind == store_kind::integer || kind == store_kind::tuple;
+  };
+  // An int stored into a float slot keeps its value as a float.
+  return old_kind == store_kind::other || new_kind == store_kind::other ||
+         old_kind == new_kind ||
+         (int_or_tuple(old_kind) && int_or_tuple(new_kind)) ||
+         (old_kind == store_kind::floating && new_kind == store_kind::integer);
+}
+
+/// Whether a store of a @p new_type into an element of @p old_type puts a str
+/// in the place of another.
+bool swaps_strs(
+  const typet &old_type,
+  const typet &new_type,
+  python_converter &converter)
+{
+  return kind_of(old_type, converter) == store_kind::string &&
+         kind_of(new_type, converter) == store_kind::string;
+}
+
+exprt list_model_function(const std::string &name, python_converter &converter)
+{
+  const symbolt *function =
+    converter.symbol_table().find_symbol("c:@F@" + name);
+  if (!function)
+    throw std::runtime_error(name + " not found in the list model");
+  return build_symbol(*function);
+}
+
 /// The target of an Assign or AugAssign @p op.
 const nlohmann::json &assignment_target(const nlohmann::json &op)
 {
@@ -856,17 +898,7 @@ bool python_list::store_replaces_element(
     (old_is_reference && new_kind != store_kind::other) ||
     (new_is_reference && old_kind != store_kind::other))
     return true;
-  // retype_element_store() replaces a tuple over an int or another tuple, and
-  // an int over a tuple (#8133).
-  const auto int_or_tuple = [](store_kind kind) {
-    return kind == store_kind::integer || kind == store_kind::tuple;
-  };
-  // An int stored into a float slot keeps its value as a float.
-  return !(
-    old_kind == store_kind::other || new_kind == store_kind::other ||
-    old_kind == new_kind ||
-    (int_or_tuple(old_kind) && int_or_tuple(new_kind)) ||
-    (old_kind == store_kind::floating && new_kind == store_kind::integer));
+  return !fits_cell(old_kind, new_kind);
 }
 
 // The element of a mixed list may not have the type recorded for it.
@@ -901,11 +933,6 @@ std::optional<exprt> python_list::build_element_replacement(
     !store_replaces_element(lhs.type(), rhs.type()))
     return std::nullopt;
 
-  const symbolt *set_at_sym =
-    converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_set_at");
-  if (!set_at_sym)
-    throw std::runtime_error("__ESBMC_list_set_at not found in the list model");
-
   const list_elem_info info = get_list_element_info(op, rhs);
   const typet &value_type = info.elem_symbol->get_type();
   const exprt value_arg =
@@ -918,15 +945,22 @@ std::optional<exprt> python_list::build_element_replacement(
       : from_integer(BigInt(0), size_type());
 
   code_function_callt set_at;
-  set_at.function() = build_symbol(*set_at_sym);
   set_at.arguments() = {
     list_at->arguments()[0],
     list_at->arguments()[1],
     value_arg,
     build_symbol(*info.elem_type_sym),
-    info.elem_size,
-    float_type_id,
-    converter_.get_type_handler().ptr_free_arg(value_arg, value_type)};
+    info.elem_size};
+  // The storage of an array is that of a variable, which may be bound again.
+  if (rhs.type().is_pointer() && swaps_strs(lhs.type(), rhs.type(), converter_))
+    set_at.function() = list_model_function("__ESBMC_list_set_str", converter_);
+  else
+  {
+    set_at.function() = list_model_function("__ESBMC_list_set_at", converter_);
+    set_at.arguments().push_back(float_type_id);
+    set_at.arguments().push_back(
+      converter_.get_type_handler().ptr_free_arg(value_arg, value_type));
+  }
   set_at.type() = bool_type();
   set_at.location() = info.location;
 
@@ -1629,8 +1663,10 @@ exprt python_list::list_repetition(
 
 BigInt python_list::uniform_elem_size(const std::string &list_id) const
 {
+  // The entries of a mixed list are a guess: a pop() on a path not taken has
+  // dropped one.
   const element_type_registry::entries *entries = elem_types().find(list_id);
-  if (!entries)
+  if (!entries || elem_types().is_mixed(list_id))
     return 0;
 
   BigInt width = 0;

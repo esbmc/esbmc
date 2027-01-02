@@ -1,0 +1,3 @@
+regression/python/tuple_in_mixed_list
+regression/python/tuple_in_mixed_list_fail
+regression/python/list_slice_untaken_pop

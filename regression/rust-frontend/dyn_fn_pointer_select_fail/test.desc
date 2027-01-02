@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: boxed\(x\) == x.wrapping_mul\(2\)
+^VERIFICATION FAILED$

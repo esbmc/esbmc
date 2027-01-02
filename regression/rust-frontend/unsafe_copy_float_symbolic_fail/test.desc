@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: b\[3\] == 0.0
+^VERIFICATION FAILED$

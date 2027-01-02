@@ -189,32 +189,26 @@ static std::optional<exprt> build_symbolic_membership_from_array(
     return std::nullopt;
 
   const long long max_start = (haystack_content_len - needle_len).to_int64();
-  exprt disjunction = migrate_expr_back(gen_false_expr()); // V.3
+  const expr2tc haystack = migrate_expr(haystack_array_expr);
+  const type2tc character = char_type2();
 
+  std::vector<expr2tc> matches = {gen_false_expr()};
   for (long long start = 0; start <= max_start; ++start)
   {
-    // Prefix guard first; only build the full window match if prefix matches.
-    exprt prefix_index("index", char_type());
-    prefix_index.copy_to_operands(haystack_array_expr);
-    prefix_index.copy_to_operands(from_integer(start, int_type()));
-    exprt prefix_expected = from_integer(needle_values.front(), char_type());
-    exprt conjunction = build_equal(prefix_index, prefix_expected);
-
-    for (std::size_t i = 1; i < needle_values.size(); ++i)
-    {
-      exprt index_expr("index", char_type());
-      index_expr.copy_to_operands(haystack_array_expr);
-      index_expr.copy_to_operands(
-        from_integer(static_cast<long long>(start + i), int_type()));
-
-      exprt expected = from_integer(needle_values[i], char_type());
-      exprt equal_expr = build_equal(index_expr, expected);
-      conjunction = build_and(conjunction, equal_expr);
-    }
-    disjunction = build_or(disjunction, conjunction);
+    std::vector<expr2tc> window;
+    window.reserve(needle_values.size());
+    for (std::size_t i = 0; i < needle_values.size(); ++i)
+      window.push_back(equality2tc(
+        index2tc(
+          character,
+          haystack,
+          migrate_expr(
+            from_integer(static_cast<long long>(start + i), int_type()))),
+        migrate_expr(from_integer(needle_values[i], char_type()))));
+    matches.push_back(conjunction(window));
   }
 
-  return disjunction;
+  return migrate_expr_back(disjunction(matches));
 }
 
 int count_name_assignments_in_node(
@@ -414,6 +408,28 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
 {
   return node.contains("_type") &&
          (node["_type"] == "List" || node["_type"] == "Tuple");
+}
+
+/// Read bytes([i0, i1, ...]) whose elements are constant ints in range(0, 256).
+bool extract_bytes_literal(const nlohmann::json &n, std::vector<unsigned> &out)
+{
+  if (!(json_utils::is_named_call(n) && is_name(n["func"], "bytes") &&
+        n["args"].size() == 1 &&
+        n["args"][0].value("_type", std::string()) == "List" &&
+        n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
+    return false;
+  out.clear();
+  for (const auto &e : n["args"][0]["elts"])
+  {
+    if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
+          e.contains("value") && e["value"].is_number_unsigned()))
+      return false;
+    const unsigned long long v = e["value"].get<unsigned long long>();
+    if (v > 255)
+      return false; // out of range(0, 256): CPython raises ValueError
+    out.push_back(static_cast<unsigned>(v));
+  }
+  return true;
 }
 
 // A char-typed value is a 1-char str, and a value of unknown type may still
@@ -2720,7 +2736,7 @@ static bool resolve_join_iterable(
 static bool is_runtime_list_iterable(const nlohmann::json &arg)
 {
   const std::string type = arg.value("_type", "");
-  if (type == "Name" || type == "BinOp")
+  if (type == "Name" || type == "BinOp" || type == "Attribute")
     return true;
   if (type != "Call" || !arg.contains("func"))
     return false;
@@ -3858,32 +3874,6 @@ exprt string_handler::handle_string_attribute_call(
     (method_name == "startswith" || method_name == "endswith") &&
     args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false; // out of range(0, 256): CPython raises ValueError
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     std::vector<unsigned> arg_bytes;
     if (
@@ -3919,32 +3909,6 @@ exprt string_handler::handle_string_attribute_call(
   // other form fall through to the existing dispatch, sound and unchanged.
   if ((method_name == "find" || method_name == "rfind") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {
@@ -4015,31 +3979,6 @@ exprt string_handler::handle_string_attribute_call(
   // existing dispatch.
   if ((method_name == "index" || method_name == "rindex") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {

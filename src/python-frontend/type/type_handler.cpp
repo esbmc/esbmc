@@ -83,8 +83,10 @@ typet type_handler::python_int_typet()
 
 typet type_handler::int_storage_type(const typet &t)
 {
-  return type_utils::scalar_kind(t) == python_int_type2() ? long_long_int_type()
-                                                          : t;
+  return type_utils::scalar_kind(t) == python_int_type2() ||
+             type_utils::is_c_helper_int(t)
+           ? long_long_int_type()
+           : t;
 }
 
 type_handler::type_handler(const python_converter &converter)
@@ -281,6 +283,12 @@ std::string type_handler::type_to_string(const typet &t) const
     return "list";
 
   return "";
+}
+
+std::string type_handler::element_type_name(const typet &t) const
+{
+  return tuple_handler::is_tuple_type(t) ? to_struct_type(t).tag().as_string()
+                                         : type_to_string(t);
 }
 
 std::string type_handler::get_python_type_name(const typet &t) const
@@ -1373,7 +1381,7 @@ exprt type_handler::tagged_scalar_type_id(const typet &type) const
 {
   constant_exprt type_id(size_type());
   type_id.set_value(integer2binary(
-    std::hash<std::string>{}(type_to_string(type)),
+    std::hash<std::string>{}(element_type_name(type)),
     config.ansi_c.address_width));
   return type_id;
 }
