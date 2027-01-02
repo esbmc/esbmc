@@ -338,6 +338,18 @@ void execution_statet::symex_end_function(
   }
 }
 
+/// Whether \p instruction is k-induction's copy of a call that ends the run
+/// where its claim fails, and the step no longer checks every claim.
+static bool assumes_dropped_claim(
+  const goto_programt::instructiont &instruction,
+  const optionst &options)
+{
+  return instruction.inductive_step_instruction && instruction.restates &&
+         instruction.is_function_call() &&
+         (options.get_bool_option("kind-violation-found") ||
+          options.get_bool_option("diagnose-unknown-properties"));
+}
+
 void execution_statet::symex_step(reachability_treet &art)
 {
   statet &state = get_active_state();
@@ -354,6 +366,12 @@ void execution_statet::symex_step(reachability_treet &art)
     interleaving_unviable = false;
   else
     interleaving_unviable = true;
+
+  if (assumes_dropped_claim(instruction, options))
+  {
+    cur_state->source.pc++;
+    return;
+  }
 
   // The base case and forward condition skip inductive-step instructions.
   if (

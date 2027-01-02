@@ -11,7 +11,10 @@ void show_claims(
 {
   for (const auto &instruction : goto_program.instructions)
   {
-    if (instruction.is_assert())
+    // --claim does not number the copies that k-induction makes.
+    if (
+      instruction.is_assert() &&
+      !(instruction.inductive_step_instruction && instruction.restates))
     {
       count++;
 

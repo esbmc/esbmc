@@ -15,9 +15,14 @@ void set_claims(
   const std::set<unsigned> &claims,
   unsigned &count)
 {
+  const auto is_copy = [](const goto_programt::instructiont &i) {
+    return i.inductive_step_instruction && i.restates;
+  };
+  // What the selected claims restate.
+  std::set<const goto_programt::instructiont *> selected;
   for (auto &instruction : goto_program.instructions)
   {
-    if (instruction.is_assert())
+    if (instruction.is_assert() && !is_copy(instruction))
     {
       count++;
 
@@ -33,8 +38,19 @@ void set_claims(
             property_location(instruction, description)});
         instruction.make_skip();
       }
+      else
+        selected.insert(instruction.restates);
     }
   }
+
+  // The inductive step assumes what its copies of the claims state, so they go
+  // with the claims. A copied call may end the run where its claim fails, and
+  // that claim may be one that is not selected.
+  for (auto &instruction : goto_program.instructions)
+    if (
+      is_copy(instruction) &&
+      (!instruction.is_assert() || !selected.contains(instruction.restates)))
+      instruction.make_skip();
 }
 
 void set_claims(

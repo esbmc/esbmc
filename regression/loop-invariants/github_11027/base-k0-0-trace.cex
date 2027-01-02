@@ -1,0 +1,11 @@
+
+State 1 file main.c line 9 column 3 function main thread 0
+----------------------------------------------------
+  idx = 0 (00000000 00000000 00000000 00000000)
+
+State 2 file main.c line 11 column 5 function main thread 0
+----------------------------------------------------
+Violated property:
+  file main.c line 11 column 5 function main
+  top: x==1
+  x == 1

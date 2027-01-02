@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property
+^Bug found \(k = 8\)$
+^ +FAILED +\[main\.assertion\.1\]
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property --max-k-step 5
+^ +UNKNOWN +\[main\.assertion\.1\]
+^VERIFICATION UNKNOWN$

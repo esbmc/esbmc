@@ -1,0 +1,51 @@
+
+State 1 file main.c line 9 column 3 function main thread 0
+----------------------------------------------------
+  x = 0 (00000000 00000000 00000000 00000000)
+
+State 2 file main.c line 10 column 3 function main thread 0
+----------------------------------------------------
+  y = 0 (00000000 00000000 00000000 00000000)
+
+State 3 file main.c line 11 column 3 function main thread 0
+----------------------------------------------------
+  idx = 0 (00000000 00000000 00000000 00000000)
+
+State 4 file main.c line 15 column 9 function main thread 0
+----------------------------------------------------
+  idx = 0 (00000000 00000000 00000000 00000000)
+
+State 5 file main.c line 15 column 3 function main thread 0
+----------------------------------------------------
+  idx = 0 (00000000 00000000 00000000 00000000)
+
+State 6 file main.c line 15 column 3 function main thread 0
+----------------------------------------------------
+  y = -1 (11111111 11111111 11111111 11111111)
+
+State 7 file main.c line 15 column 3 function main thread 0
+----------------------------------------------------
+  x = -1 (11111111 11111111 11111111 11111111)
+
+State 11 file main.c line 3 column 3 function fun thread 0
+----------------------------------------------------
+  f_a = 0 (00000000 00000000 00000000 00000000)
+
+State 12 file main.c line 17 column 5 function main thread 0
+----------------------------------------------------
+  x = 1 (00000000 00000000 00000000 00000001)
+
+State 13 file main.c line 18 column 5 function main thread 0
+----------------------------------------------------
+  y = 0 (00000000 00000000 00000000 00000000)
+
+State 14 file main.c line 15 column 28 function main thread 0
+----------------------------------------------------
+  idx = 1 (00000000 00000000 00000000 00000001)
+
+State 15 file main.c line 15 column 3 function main thread 0
+----------------------------------------------------
+Violated property:
+  file main.c line 15 column 3 function main
+  loop invariant inductive step
+  x == y && 0 <= idx && idx <= 10

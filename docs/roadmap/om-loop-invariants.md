@@ -16,19 +16,20 @@ times are indicative only.
 | 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
 | 0j | without pointer checks the invariant havoc loses later writes (soundness) | merged, #14737 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0k | writes the inductive step drops without pointer checks (soundness) | in review, branch `omi/kind-lost-write` |
+| 0k | writes the inductive step drops without pointer checks (soundness) | merged, #14761 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 | 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
 | 0g | an assumption on where a dereferenced pointer points (soundness) | merged, #14675 |
-| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | in review, branch `omi/kind-entry-assume-checks` |
-| 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
+| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | merged, #14796 |
+| 0m | the step's copies of claims that are not selected or no longer checked (soundness) | in review, branch `omi/kind-claim-copies` |
+| 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 and 0m |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 0i | the inductive step of a loop bounded to one iteration (soundness) | merged, #14697 |
 | 4 | nested loops | not started; needs 2 |
-| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | in review, branch `omi/kind-parallel-unknown-base` |
+| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | merged, #14764 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 
 ## Findings
@@ -560,6 +561,22 @@ k = 2 (`kind_lost_write*`). Two heap pointers swapped in a loop are enough.
   there the step proves too much with pointer checks on as well.
 - *For step 3.* A lockstep equality over pointers does not say which object they are
   in, so the pin has to cover heap pointers before it can gain anything here.
+
+**Step 0m. Copies of claims.** k-induction copies the claims after a loop to its head,
+for the inductive step only, as the hypothesis that they held so far. Two cases took
+a copy for more than that:
+
+- `--claim N` numbered the copies. When `N` was a copy, the base case had nothing to
+  check and a false claim was proved (`kind_claim_copy_fail`). Copies now have no
+  number, and the copy of a claim stays only if the claim is selected.
+- A copied call such as `check(c)` also copies the `abort()` behind its claim. It
+  dropped states although that claim was not selected, had been violated at a smaller
+  `k`, or was left out by the diagnosis after the last `k`. The second needs only
+  `--multi-property`. The step now skips copied calls in these cases
+  (`kind_claim_copied_call_*`).
+
+For step 2: the check of a candidate has to leave out every copy, calls included, as
+it drops the program's claims.
 
 **Step 4. Nested loops.** Acceptance: `strspn` from §2. First find out why its
 true invariant fails in the combined mode.
