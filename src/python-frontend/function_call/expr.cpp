@@ -3498,16 +3498,62 @@ code_function_callt function_call_expr::tuple_sort_call(
   return sort_call;
 }
 
+exprt function_call_expr::end_of_sorted_list(const exprt &sorted) const
+{
+  // What sorted(x)[0] and sorted(x)[-1] read.
+  const auto node = [this](const char *type) {
+    nlohmann::json n = {{"_type", type}};
+    for (const char *key :
+         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      if (call_.contains(key))
+        n[key] = call_[key];
+    return n;
+  };
+  const bool is_max = function_id_.get_function() == "max";
+  nlohmann::json position = node("Constant");
+  position["value"] = is_max ? 1 : 0;
+  if (is_max)
+  {
+    nlohmann::json negated = node("UnaryOp");
+    negated["op"] = {{"_type", "USub"}};
+    negated["operand"] = position;
+    position = negated;
+  }
+  nlohmann::json read = node("Subscript");
+  read["value"] = call_;
+  read["slice"] = position;
+  read["ctx"] = {{"_type", "Load"}};
+  return python_list(converter_, read).index(sorted, position);
+}
+
+void function_call_expr::raise_on_empty_list(const exprt &list) const
+{
+  codet raise("expression");
+  raise.operands().push_back(
+    converter_.get_exception_handler().gen_exception_raise(
+      "ValueError",
+      function_id_.get_function() + "() arg is an empty sequence"));
+  code_ifthenelset guard;
+  guard.cond() = build_equal(
+    build_deref_member(list, "size", size_type()), gen_zero(size_type()));
+  guard.then_case() = std::move(raise);
+  guard.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(guard);
+}
+
 std::optional<exprt> function_call_expr::reorder_by_copy(
   const exprt &list_arg,
   const typet &elem_type,
   bool ordering_refused) const
 {
-  // The reversed() and sorted() models read an int, float or str element; a
-  // list of other elements, such as tuples, is copied as it is and reordered.
+  // The models read an int, float or str element; a list of other elements,
+  // such as tuples, is copied as it is and reordered.
   const std::string &func_name = function_id_.get_function();
+  const bool extremum = func_name == "min" || func_name == "max";
   if (
-    (func_name != "reversed" && func_name != "sorted") || elem_type.is_nil() ||
+    (extremum && !call_.value("keywords", nlohmann::json::array()).empty()) ||
+    (!extremum && func_name != "reversed" && func_name != "sorted") ||
+    elem_type.is_nil() ||
     type_utils::is_number_type(scalar_probe_type(elem_type)) ||
     type_utils::is_string_type(elem_type))
     return std::nullopt;
@@ -3539,12 +3585,22 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  if (extremum)
+    raise_on_empty_list(copy);
   if (lists)
     converter_.add_instruction(
       list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
   else
     converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
-  return copy;
+  if (!extremum)
+    return copy;
+
+  // Nothing is recorded for the elements of a list that a call returns.
+  element_type_registry &types = converter_.get_element_type_registry();
+  const std::string copy_id = copy.identifier().as_string();
+  if (!lists && !types.find(copy_id))
+    types.assign(copy_id, tuple_type);
+  return end_of_sorted_list(copy);
 }
 
 exprt function_call_expr::handle_list_sort() const
