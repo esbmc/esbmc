@@ -16,16 +16,15 @@ times are indicative only.
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
-| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-entry-flags` |
+| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
 | 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0f and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
-| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-vacuous-step` |
-| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | tried, not opened; see §7 |
+| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
-| 0c | a call whose target a havoc drops disables the inductive step (soundness) | #14515, open |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 
 ## Findings
 
@@ -491,7 +490,7 @@ assumption that no state satisfies therefore gives a wrong verdict.
   `regression/termination/github_6031` depends on it, so it needs a maintainer's
   decision.
 - *Step 0f* is the entry condition of a user loop that is never entered. This
-  program terminates and is reported as non-terminating:
+  program terminates and was reported as non-terminating:
 
   ```c
   char a[1000];
@@ -505,13 +504,7 @@ assumption that no state satisfies therefore gives a wrong verdict.
   }
   ```
 
-  Giving user loops an entry flag, as library loops have, removes every such
-  verdict seen. It was not opened, because the exit marker in
-  `__ESBMC_atexit_handler` is unconditional: a path that skips the loop and ends
-  then refutes the step, and `while (x > 0) x = 1;` for an arbitrary `x` is no
-  longer shown by it. `nonterm_cycle_on_loop_good` in
-  `regression/witnesses_validate/termination-violationwitness` fails for that
-  reason. The marker should fail only on a path that entered a loop.
+  The fix is described under step 0f above.
 
 **Step 1a. Entry tests in program order.** `guardst` is a hash map keyed on
 instruction addresses, so the flag and the `ASSUME` can read `p[i]` ahead of

@@ -61,6 +61,24 @@ pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
     assert!(invariant());
 }
 
+/// Whether two pointers point into one object. The driver lowers the calls.
+#[doc(hidden)]
+#[inline(never)]
+pub fn same_object(_a: *const (), _b: *const ()) -> bool {
+    unimplemented!()
+}
+
+/// core's check that the ranges of `copy_nonoverlapping` and of a swap do not overlap.
+pub mod ranges {
+    // Two objects do not overlap. A pointer that is dangling or leaves its object is
+    // reported by the accesses that follow.
+    #[inline]
+    pub fn disjoint(a: *const (), b: *const (), size: usize, count: usize) -> bool {
+        let size = size.checked_mul(count).expect("the size overflows a usize");
+        !crate::same_object(a, b) || a.addr().abs_diff(b.addr()) >= size
+    }
+}
+
 /// The classes of a `char` after the last ASCII one, in place of core's lookups in its
 /// Unicode tables.
 pub mod unicode {

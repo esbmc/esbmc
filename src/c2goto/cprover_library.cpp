@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <fstream>
 #include <goto-programs/goto_binary_reader.h>
+#include <util/expr/expr_util.h>
+#include <util/irep/std_expr.h>
 #include <util/symtab/context.h>
 #include <util/message/message.h>
 #include <util/base/time_stopping.h>
@@ -713,6 +715,56 @@ void assert_no_pruned_calls(const goto_functionst &functions)
     }
 }
 
+/// Gives @p symbol a nondeterministic initial value.
+static void set_nondet_value(symbolt &symbol, const namespacet &ns)
+{
+  exprt value("sideeffect", get_complete_type(symbol.get_type(), ns));
+  value.statement("nondet");
+  symbol.set_value(value);
+  // No harness feeds this value, so it is not a test input (#10132).
+  symbol.location.set("#decl_nondet", true);
+}
+
+/// Points each standard stream that the program declares and does not define
+/// to an object of its own (C17 7.21.1p3). --partial-order refuses a shared
+/// pointer to an object of the model, and keeps the streams unknown.
+static void define_standard_streams(contextt &context)
+{
+  if (config.options.get_bool_option("partial-order"))
+    return;
+  const namespacet ns(context);
+  // macOS names the streams __stdinp, __stdoutp and __stderrp.
+  for (const std::string name :
+       {"stdin", "stdout", "stderr", "__stdinp", "__stdoutp", "__stderrp"})
+  {
+    symbolt *const stream = context.find_symbol("c:@" + name);
+    if (!stream || !stream->is_extern || !stream->get_type().is_pointer())
+      continue;
+    const typet &file = stream->get_type().subtype();
+    const typet &followed = ns.follow(file);
+    // A program that leaves FILE incomplete cannot look inside the object.
+    const bool opaque = followed.incomplete() || followed.is_empty() ||
+                        followed.id() == "incomplete_struct";
+
+    symbolt object;
+    object.name = "__ESBMC_" + name;
+    object.id = "c:@__ESBMC_" + name;
+    object.set_type(opaque ? char_type() : file);
+    object.location = stream->location;
+    object.static_lifetime = true;
+    object.lvalue = true;
+    set_nondet_value(object, ns);
+    symbolt *added = nullptr;
+    context.move(object, added);
+
+    exprt address = gen_address_of(symbol_expr(*added));
+    if (opaque)
+      address = typecast_exprt(address, stream->get_type());
+    stream->set_value(address);
+    stream->is_extern = false;
+  }
+}
+
 void add_cprover_library(contextt &context, const languaget *language)
 {
   if (config.ansi_c.lib == configt::ansi_ct::libt::LIB_NONE)
@@ -917,6 +969,8 @@ void add_cprover_library(contextt &context, const languaget *language)
      select_stop - deps_stop - deps_extra,
      link_stop - select_stop});
 
+  define_standard_streams(context);
+
   // We basically need a place where we know that ESBMC produces the "main"
   // executable that will be run. This is the best place that I've found and
   // mimics how a real compiler would work: First compile all source files to
@@ -934,12 +988,7 @@ void add_cprover_library(contextt &context, const languaget *language)
         "nondet! "
         "This code would not compile with an actual compiler.",
         s.id);
-      exprt value = exprt(
-        "sideeffect", get_complete_type(s.get_type(), namespacet{context}));
-      value.statement("nondet");
-      s.set_value(value);
-      // No harness feeds this value, so it is not a test input (#10132).
-      s.location.set("#decl_nondet", true);
+      set_nondet_value(s, namespacet{context});
     }
   });
 }
