@@ -636,6 +636,8 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// A temporary that holds the operand @p operand of min()/max().
+  exprt bind_min_max_operand(const exprt &operand) const;
   /// Binds the operands @p exprs of min()/max() once each when one has a
   /// side effect, since the selection reads each of them twice.
   void bind_min_max_operands(std::vector<exprt> &exprs) const;
@@ -645,6 +647,16 @@ private:
   exprt select_min_max(
     const std::vector<exprt> &exprs,
     const typet &result_type,
+    irep_idt comparison_op) const;
+  /// The operands @p exprs as str pointers of one type, or none when one is no
+  /// str. A str folded to a constant is a char array: its first element's
+  /// address is taken.
+  std::vector<exprt> str_pointers(const std::vector<exprt> &exprs) const;
+  /// min()/max() over the strs, or the tuples of one type, @p exprs by what
+  /// `<` or `>` says of them; nullopt for other operands. Each operand is
+  /// evaluated once, and the first of equal ones wins, as in CPython.
+  std::optional<exprt> select_by_order(
+    const std::vector<exprt> &exprs,
     irep_idt comparison_op) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(

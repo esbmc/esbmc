@@ -276,8 +276,9 @@ static bool partial_order_conflicts(const cmdlinet &cmdline)
 }
 
 /// A spin loop that never exits halts its thread under --partial-order, which
-/// the race and deadlock checks would miss: the race claims of the iterations
-/// it drops, and the wait itself.
+/// the deadlock check would miss: the wait itself. The race check may use it: a
+/// race in a later idle iteration is one in the first, which is kept up to its
+/// end, when the scheduler runs it that much later.
 static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
 {
   if (!cmdline.isset("spin-loop-reduction"))
@@ -287,14 +288,11 @@ static bool spin_loop_reduction_conflicts(const cmdlinet &cmdline)
     log_error("--spin-loop-reduction needs --partial-order");
     return true;
   }
-  for (const char *incompatible :
-       {"data-races-check", "data-races-check-only", "deadlock-check"})
-    if (cmdline.isset(incompatible))
-    {
-      log_error(
-        "--spin-loop-reduction cannot be combined with --{}", incompatible);
-      return true;
-    }
+  if (cmdline.isset("deadlock-check"))
+  {
+    log_error("--spin-loop-reduction cannot be combined with --deadlock-check");
+    return true;
+  }
   return false;
 }
 

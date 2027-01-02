@@ -1,0 +1,4 @@
+CORE
+main.c
+--termination --max-inductive-step 1 --max-k-step 6
+^VERIFICATION SUCCESSFUL$

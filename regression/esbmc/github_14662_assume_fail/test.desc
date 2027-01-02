@@ -1,0 +1,5 @@
+CORE
+main.c
+--uninitialised-vars-check --conv-assert-to-assume --no-bounds-check
+^VERIFICATION FAILED$
+^  i is not 7$
