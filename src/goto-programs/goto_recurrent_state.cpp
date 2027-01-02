@@ -160,17 +160,26 @@ std::optional<targett> loop_entry(
 std::vector<std::optional<targett>>
 check_points(const goto_programt &body, const std::list<loopst> &loops)
 {
-  // ponytail: loops sharing a head (nested do-whiles) are skipped; giving
-  // each its own reset needs the inner one's entries told from its back edge.
+  // Of the loops that share a head (two back edges, or nested do-whiles) the
+  // largest gets the check: it holds the others, so each jump back to the head
+  // goes through it.
   // A loop entered past its head is skipped where another loop has its head
   // or entry, as one reset would sit between the other's entries and check.
-  std::unordered_map<const goto_programt::instructiont *, unsigned> heads;
-  std::vector<std::optional<targett>> entries;
+  std::unordered_map<const goto_programt::instructiont *, const loopst *> heads;
   for (const loopst &loop : loops)
   {
-    ++heads[&*loop.get_original_loop_head()];
-    entries.push_back(loop_entry(body, loop, instructions_of(loop)));
+    const loopst *&largest = heads[&*loop.get_original_loop_head()];
+    if (
+      !largest ||
+      instructions_of(*largest).size() < instructions_of(loop).size())
+      largest = &loop;
   }
+  std::vector<std::optional<targett>> entries;
+  for (const loopst &loop : loops)
+    entries.push_back(
+      heads[&*loop.get_original_loop_head()] == &loop
+        ? loop_entry(body, loop, instructions_of(loop))
+        : std::nullopt);
   std::vector<std::optional<targett>> points;
   auto entry = entries.begin();
   for (const loopst &loop : loops)
@@ -178,10 +187,9 @@ check_points(const goto_programt &body, const std::list<loopst> &loops)
     const targett head = loop.get_original_loop_head();
     std::optional<targett> point = *entry++;
     if (
-      heads[&*head] != 1 ||
-      (point && *point != head &&
-       (heads.contains(&**point) ||
-        std::count(entries.begin(), entries.end(), point) != 1)))
+      point && *point != head &&
+      (heads.contains(&**point) ||
+       std::count(entries.begin(), entries.end(), point) != 1))
       point.reset();
     points.push_back(point);
   }
