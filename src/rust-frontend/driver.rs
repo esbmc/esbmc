@@ -2217,13 +2217,16 @@ struct Lower<'a, 'tcx> {
 // core function, the crate's call that entered core.
 type Instances<'tcx> = Vec<(ty::Instance<'tcx>, usize, Option<rustc_span::Span>)>;
 // A trait whose `dyn` values the frontend lowers: a crate-local trait, or a
-// trait of core outside `core::fmt`, whose methods format. A `dyn FnOnce` is
+// trait of core, in `core::fmt` only those of `FORMATS`. A `dyn FnOnce` is
 // called by value: the call passes the fat pointer of the unsized operand
 // `move *p`.
 fn dyn_trait(tcx: TyCtxt<'_>, id: DefId) -> bool {
     id.is_local()
         || (tcx.crate_name(id.krate).as_str() == "core"
-            && tcx.item_name(tcx.parent(id)).as_str() != "fmt")
+            && (tcx.item_name(tcx.parent(id)).as_str() != "fmt"
+                || FORMATS
+                    .iter()
+                    .any(|format| format.1 == tcx.item_name(id).as_str())))
 }
 // A `dyn` type the frontend lowers. One of auto traits only (`dyn Send`) has
 // no methods: its tag selects the drop glue.
@@ -2294,6 +2297,7 @@ fn lowerable(tcx: TyCtxt<'_>, def: ty::InstanceKind<'_>) -> bool {
         || string_drain_method(tcx, def, &["drop", "size_hint", "as_str"])
         || string_retain_guard_drop(tcx, def)
         || box_error_from_text(tcx, def)
+        || forwarded_error(tcx, def).is_some()
         || str_searcher_new(tcx, def)
         || body_model(tcx, def).is_some()
         || utf16_error(tcx, def)
@@ -2580,8 +2584,8 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // The body in `runtime.rs` of `def`: a lookup in a Unicode table of core, or a function
 // of alloc or std for which rustc exports no MIR: a method of `String` that decodes
 // UTF-16, `+=` of a `Cow<str>`, its conversion to a `String`, `clone` or `default` of a
-// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`, or
-// `process::exit` or `abort`.
+// `Box<str>`, `try_reserve`, the layout of the allocation of an `Rc` or `Arc`,
+// `process::exit` or `abort`, or the `Display` impl of an error.
 fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
     // The crate may name its own modules as std does.
     if def.is_local() {
@@ -2633,6 +2637,24 @@ fn body_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
             return runtime_item(tcx, &["process", "abort"]);
         }
         _ => {}
+    }
+    if let Some(error) = path
+        .strip_prefix('<')
+        .and_then(|path| path.strip_suffix(" as std::fmt::Display>::fmt"))
+    {
+        let model = match error {
+            "std::cell::BorrowError" => "borrow",
+            "std::cell::BorrowMutError" => "borrow_mut",
+            "std::char::CharTryFromError" => "char_try_from",
+            "std::fmt::Error" => "format",
+            "std::num::ParseIntError" => "parse_int",
+            "std::num::TryFromIntError" => "try_from_int",
+            "std::str::ParseBoolError" => "parse_bool",
+            "std::str::Utf8Error" => "utf8",
+            "std::string::FromUtf16Error" => "from_utf16",
+            _ => return None,
+        };
+        return runtime_item(tcx, &["errors", model]);
     }
     let name = path.strip_prefix("std::string::String::")?;
     if name == "from_utf16_lossy" || !name.starts_with("from_utf16") {
@@ -3049,6 +3071,9 @@ fn instance_body<'tcx>(
             forwarding_body(tcx, id, "iter")
         }
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
+        ty::InstanceKind::Item(id) if let Some(field) = forwarded_error(tcx, id) => {
+            forwarded_error_body(tcx, id, field)
+        }
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
         ty::InstanceKind::Item(id) if utf16_error(tcx, id) => utf16_error_body(tcx, id),
@@ -3469,6 +3494,34 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
         CoercionSource::Implicit,
     );
     body.assign_to(result, Rvalue::Cast(unsize, Operand::Move(boxed), error));
+    body.finish()
+}
+// The field that an impl of `Display` or `Debug` for an error of alloc formats with the same
+// trait, if rustc exports no MIR for the impl. `StringError` is the error in those boxes.
+fn forwarded_error(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static str> {
+    if tcx.crate_name(def.krate).as_str() != "alloc" || !format_method(tcx, def) {
+        return None;
+    }
+    let error = tcx.type_of(tcx.impl_of_assoc(def)?).instantiate_identity();
+    let error = error.skip_normalization().ty_adt_def()?.did();
+    match tcx.item_name(error).as_str() {
+        "StringError" => Some("0"),
+        "FromUtf8Error" if !tcx.is_mir_available(def) => Some("error"),
+        _ => None,
+    }
+}
+fn forwarded_error_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, field: &str) -> Body<'tcx> {
+    let mut body = BodyBuilder::new(tcx, def);
+    let [this, formatter] = [1, 2].map(|i| Place::from(rustc_middle::mir::Local::from_usize(i)));
+    let (projection, t) = field_named(tcx, body.sig.inputs()[0].peel_refs(), field);
+    let value = tcx.mk_place_deref(this).project_deeper(&[projection], tcx);
+    let value = body.borrow(t, Mutability::Not, value);
+    body.call(
+        tcx.trait_item_of(def).unwrap(),
+        [t.into()],
+        vec![value, formatter],
+        RETURN_PLACE.into(),
+    );
     body.finish()
 }
 // `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
@@ -5413,12 +5466,21 @@ fn derives_debug<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         .and_then(|callee| tcx.impl_of_assoc(callee.def_id()))
         .is_some_and(|i| tcx.is_builtin_derived(i))
 }
-// The `&dyn Debug` that `Result::unwrap` and `expect` pass to core's
-// `unwrap_failed`, which only formats it into the panic message.
+// A `&dyn Debug`.
 fn debug_object(tcx: TyCtxt<'_>, t: Ty<'_>) -> bool {
     matches!(t.kind(), ty::Ref(_, inner, _) if matches!(inner.kind(),
         ty::Dynamic(predicates, ..) if predicates.principal_def_id()
             .is_some_and(|id| tcx.is_diagnostic_item(rustc_span::sym::Debug, id))))
+}
+// Whether `body` passes a `&dyn Debug` to core's `unwrap_failed`, as `Result::unwrap` and
+// `expect` do, which only formats it into the panic message.
+fn fails_unwrap<'tcx>(tcx: TyCtxt<'tcx>, body: &Body<'tcx>) -> bool {
+    body.basic_blocks.iter().any(|block| {
+        matches!(&block.terminator().kind, TerminatorKind::Call { func, .. }
+            if matches!(*func.ty(&body.local_decls, tcx).kind(), ty::FnDef(id, _)
+                if tcx.crate_name(id.krate).as_str() == "core"
+                    && tcx.def_path(id).to_string_no_crate_verbose() == "::result::unwrap_failed"))
+    })
 }
 // A part of a format template: literal text, or a placeholder for the argument
 // of that index, whose options are None if the runtime does not format with them.
@@ -5719,7 +5781,8 @@ fn estimated_capacity(pieces: &[Piece]) -> usize {
         length * 2
     }
 }
-// Whether the `format` trait for `t` has an impl in the crate, in a library with MIR or in the runtime.
+// Whether the `format` trait for `t` has an impl in the crate, in a library with MIR or in the
+// runtime, or is called through a `dyn`.
 fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let core = tcx.lang_items().sized_trait().unwrap().krate;
@@ -5733,7 +5796,9 @@ fn formats_itself<'tcx>(tcx: TyCtxt<'tcx>, format: &str, t: Ty<'tcx>) -> bool {
         let callee = callee.ok().flatten();
         callee
             .and_then(|callee| model_instance(tcx, method, args, callee))
-            .is_some_and(|callee| lowerable(tcx, callee.def))
+            .is_some_and(|callee| {
+                matches!(callee.def, ty::InstanceKind::Virtual(..)) || lowerable(tcx, callee.def)
+            })
     })
 }
 // The call of an inherent method of `fmt::Arguments` that makes the one in `p`. A function of
@@ -6256,16 +6321,15 @@ fn split_debug_array<'tcx>(
     }
 }
 // Replaces the calls of core's `Formatter` and builder methods that take fields as `&dyn
-// Debug`, if the types behind them are known, with calls of the generic
-// `field`, `entry`, `key` or `value` of the builders of the runtime. A derived impl makes
+// Debug` with calls of the generic `field`, `entry`, `key` or `value` of the builders of the
+// runtime, for the type behind them if it is known or else `dyn Debug`. A derived impl makes
 //     debug_struct_field2_finish(f, "S", "x", &self.x, "y", &self.y)
 // which becomes
 //     let mut builder = debug_struct(f, "S");
 //     builder.field("x", &self.x);
 //     builder.field("y", &self.y);
 //     builder.finish()
-// or, with more than 5 fields, passes arrays of the names and values. Any other use of a
-// `&dyn Debug` is left, and rejected later.
+// or, with more than 5 fields, passes arrays of the names and values.
 fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     let mut uses = None;
     for id in body.basic_blocks.indices() {
@@ -6307,13 +6371,21 @@ fn expand_debug<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
             Some((vec![], values.cloned().collect()))
         };
         let found = found.and_then(|(chain, values)| {
-            let values = values.iter().map(|op| debug_value(tcx, body, uses, op));
-            Some((chain, values.collect::<Option<Vec<_>>>()?))
+            let casts = values.iter().map(|op| debug_value(tcx, body, uses, op));
+            let casts: Vec<_> = casts.collect();
+            let objects = values.iter().map(|op| {
+                let place = op.place().filter(|p| p.projection.is_empty())?;
+                Some((place, op.ty(&body.local_decls, tcx).peel_refs()))
+            });
+            let values = casts.iter().zip(objects).map(|(cast, o)| cast.or(o));
+            let values = values.collect::<Option<Vec<_>>>()?;
+            Some((chain, casts, values))
         });
-        let Some((chain, mut values)) = found else {
+        let Some((chain, casts, mut values)) = found else {
             continue;
         };
-        undo_debug_casts(tcx, body, &values);
+        let casts: Vec<_> = casts.into_iter().flatten().collect();
+        undo_debug_casts(tcx, body, &casts);
         let method = |owner: &str, name: &str, fields: &[Ty<'tcx>]| {
             let mut fields = fields.iter();
             let owner = runtime_item(tcx, &["format", owner]).unwrap();
@@ -6544,7 +6616,7 @@ fn debug_argument<'tcx>(
 }
 // Undoes the casts to `&dyn Debug` of the arguments of `format_args!`, which `dbg!` makes:
 // `Argument::new_debug::<&dyn Debug>` of a cast `&T` becomes `new_debug::<&T>`. The impl for
-// `dyn Debug` only calls that of `T`. Any other `&dyn Debug` is left, and rejected later.
+// `dyn Debug` only calls that of `T`. Any other `&dyn Debug` is left, and calls it by its tag.
 fn expand_debug_arguments<'tcx>(tcx: TyCtxt<'tcx>, body: &mut Body<'tcx>) {
     let mut uses = None;
     for id in body.basic_blocks.indices() {
@@ -10401,6 +10473,7 @@ fn lower<'tcx>(
         }
     }
     let crate_unsafe = crate_unsafe(tcx);
+    let unwraps = entry.is_some() && fails_unwrap(tcx, body);
     let mut locals = Vec::new();
     let mut declarations = Vec::new();
     let mut names = vec![None; body.local_decls.len()];
@@ -10413,7 +10486,7 @@ fn lower<'tcx>(
     }
     for (i, decl) in body.local_decls.iter().enumerate() {
         // Checked before the type table: `AssertKind` is a representable enum.
-        if panic_metadata(tcx, decl.ty) || (entry.is_some() && debug_object(tcx, decl.ty)) {
+        if panic_metadata(tcx, decl.ty) || (unwraps && debug_object(tcx, decl.ty)) {
             locals.push((METADATA, None));
             continue;
         }

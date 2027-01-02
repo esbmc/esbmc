@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: text == "P\(10, 10\)"
+^VERIFICATION FAILED$
