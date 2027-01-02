@@ -175,6 +175,18 @@ void tuple_handler::keep_overwritten_elements(
     kept.operands().end());
 }
 
+exprt tuple_handler::length_as_int(
+  const nlohmann::json &node,
+  const exprt &value) const
+{
+  if (!json_utils::is_named_call(node) || node["func"]["id"] != "len")
+    return value;
+  const exprt length = to_value_expr(value, converter_.name_space());
+  return length.type() == size_type()
+           ? exprt(typecast_exprt(length, type_handler_.get_typet("int", 0)))
+           : length;
+}
+
 exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
 {
   assert(element.contains("_type") && element["_type"] == "Tuple");
@@ -234,7 +246,7 @@ exprt tuple_handler::get_tuple_expr(const nlohmann::json &element)
       type_utils::is_char_type(elem_expr.type()))
       elem_expr = pad_string_element(elem_expr);
 
-    elem_expr = materialize_tuple_elem(elem_expr);
+    elem_expr = materialize_tuple_elem(length_as_int(elts[i], elem_expr));
     keep_overwritten_elements(element, element_exprs, before);
     element_types.push_back(elem_expr.type());
     element_exprs.push_back(elem_expr);
@@ -747,8 +759,7 @@ exprt tuple_handler::handle_tuple_subscript(
 
     raise_index_error(
       element,
-      migrate_expr_back(or2tc(
-        lessthan2tc(idxnorm2, zero2), greaterthanequal2tc(idxnorm2, n2))));
+      migrate_expr_back(python_expr::build_out_of_range2(idxnorm2, n2)));
 
     // Build chain: i==n-1 ? element_(n-1) : (... ? ... : element_0)
     // A lone element is no chain, and keeps its exact type.

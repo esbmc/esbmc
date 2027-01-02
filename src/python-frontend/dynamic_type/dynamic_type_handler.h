@@ -326,7 +326,7 @@ private:
   // Whether `tagged` holds an int, a bool or a float, as a C int argument.
   exprt is_number_arg(const exprt &tagged) const;
   // Whether `tagged`, which holds a number, is zero, read as a float or int.
-  exprt tagged_is_zero(const exprt &tagged) const;
+  expr2tc tagged_is_zero(const exprt &tagged) const;
 
   exprt build_eq_literal(const exprt &tagged, const exprt &literal);
   exprt build_ordered_literal(
@@ -343,7 +343,7 @@ private:
     const exprt &tagged,
     const exprt &literal,
     bool tagged_is_left);
-  exprt unmodelled_str_operand(
+  expr2tc unmodelled_str_operand(
     const std::string &op,
     const exprt &lhs,
     const exprt &rhs) const;
@@ -388,7 +388,7 @@ private:
    * @brief Whether `op` on `lhs` and `rhs` raises no TypeError, as the
    * matching helper in scalar.c decides it
    */
-  exprt operands_type_ok(
+  expr2tc operands_type_ok(
     const std::string &op,
     const exprt &lhs,
     const exprt &rhs) const;
@@ -398,8 +398,8 @@ private:
    * fires when `type_ok` and `is_zero` hold
    */
   void guard_zero_division(
-    const exprt &is_zero,
-    const exprt &type_ok,
+    const expr2tc &is_zero,
+    const expr2tc &type_ok,
     const locationt &location);
 
   python_converter &converter_;
