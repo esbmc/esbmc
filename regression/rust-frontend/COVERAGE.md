@@ -8990,3 +8990,31 @@ Named next by five increments above. alloc's function is admitted beside the oth
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
 - Next run: `transmute` between structs with the same padding (2 harnesses), or function contracts (esbmc#14656).
+
+## Formatting of trait objects increment (esbmc#13627)
+
+`e.to_string()` of a `Box<dyn Error>`, the usual way to report an error in Rust, was rejected, as was every other use of a formatting trait through a `dyn`. Of 56 probe
+programs over common constructs 24 were rejected; this one was chosen for how often programs use it, and it unblocks one of Kani's 19 rejected harnesses. No irep2 extension, no FFI change, no C++ change and no shared code.
+
+- Fixtures: 48 with a verdict and 3 rejected. 10 that pinned a rejection (`unsupported_{to_string_dyn,dyn_debug_local,box_error_to_string,debug_builder_dyn,debug_map_dyn,debug_list_dyn,print_dyn,print_debug_object_twice,dbg_dyn,dbg_async}`)
+  have a verdict now. `unsupported_dyn_core_trait`, `unsupported_recursive_member` and `recursive_static_unlowered_pass` need a type without a lowering, and use `dyn fmt::Pointer` for it.
+- GOTO (`format_dyn_display_pass`), in `<dyn Display as Display>::fmt`: `IF _1.vtable == 0 THEN GOTO 1`, `IF _1.vtable == 1 THEN GOTO 2`, `GOTO 4`,
+  `1: FUNCTION_CALL: _0=format::forward::<u8, 100>(_3, _2)`, `2: ASSIGN _4=(Celsius *)_1.data`, `FUNCTION_CALL: _0=<Celsius as Display>::fmt(_4, _2)`,
+  `4: ASSERT 0 // unreachable MIR block reached`.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4583/4583, Z3 4.8.12 4554/4555; 28 are pinned to Bitwuzla. The one without a verdict is
+  `vec_sort_by_cached_key_string_fail` (esbmc#14740, pinned on master since). Three fixtures came later and pass under both. After a merge of master the 53 fixtures touched here pass under both. Unit tests: 1044/1044. Built with LLVM 18.1.3.
+- The driver writes the same MIR as master `cabfd2024`, or the same rejection, for 4532 of the 4533 other fixtures; the last is `recursive_static_unlowered_pass` before its change.
+- Native oracle: 48 of 48 agree, the passing ones on every input, the `_fail` ones with the counterexamples of Bitwuzla.
+- Kani 0.69.0: 31 of 48 agree, 24 of them with `#[kani::unwind(50)]` or 20; 2 of the 31 (`box_error_unwrap_fail`, `format_dyn_result_fail`) fail at the same panic, for which Kani has no message. 14 have no
+  verdict in 150 s, or 56 s with the bound of 20 (`box_error_from_text_to_string_*`, `box_error_to_string_*`, `format_builder_map_dyn_*`, `format_dyn_{debug,display,effect,options}_*`).
+  `error_source_pass` and `error_display_fixed_*` differ: Kani runs the library of a beta of 2026-12-22, where a `TryFromIntError` reads "number too large to fit in target type". The pinned
+  one prints "out of range integral type conversion attempted", as ESBMC has it. That text in `errors` must change with the pinned toolchain.
+- Mutation (Bitwuzla): master's driver rejects the 45 fixtures with a verdict that existed then. Of these, with every `&dyn Debug` in core as panic metadata 18 fail, with `formats_itself` blind to a `dyn` 16, without `StringError` 7,
+  with its `Debug` as `Display` 4, without the `&dyn Debug` fallback of `expand_debug` 6. A dispatcher that always takes the first type fails all 7 tried. `local_alloc_error_*` fail without the check that
+  `StringError` is alloc's: a review found that false proof before the merge.
+- Kani suite (`oracle/adapt_kani.py`, Kani checkout `b08ec60`, 809 harnesses, 319 dropped): 358 (44.3%) lower against 357 (44.1%) on master, the frontend rejects 18 (2.2%) against 19 (2.3%) and rustc 433
+  (53.5%). Conversion only, but for the new one: `DynTrait/boxed_debug_cast` matches under both solvers. The 18 stop at: `transmute` in the crate 3, fn pointer comparisons 2, arguments of an extern function 2,
+  constants 2, unsafe calls 2, local types 1, and a call, coercion or expression of the library 6 (paths and `OsStr` 3, `catch_unwind`, a closure's coercion, `str::parse`).
+- Coverage: no C++ line is added; the driver's is unmeasured.
+- Limitations: those in the matrix row. Two texts of different lengths behind one `dyn` need `--incremental-bmc`, as for a `String` in one `Result` on master.
+- Next run: fields of type `bool`, `char`, enum, reference and `MaybeUninit` in a `union`, with the check of validity on reads; 6 of the probes stop at a `union`.
