@@ -942,6 +942,8 @@ void goto_symext::symex_asprintf(
   expr2tc len,
   const std::vector<expr2tc> &chars)
 {
+  if (is_nil_expr(strp) || !is_pointer_type(strp->type))
+    return;
   const bool known_output = !is_nil_expr(len);
   if (!known_output)
     len = retval;
@@ -1383,7 +1385,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
 
   assume_printf_length(retval, output_len, may_fail);
 
-  if (is_allocating && !is_nil_expr(strp) && is_pointer_type(strp->type))
+  if (is_allocating)
     symex_asprintf(strp, retval, output_len, asprintf_chars);
 
   target->output(
