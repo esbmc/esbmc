@@ -448,18 +448,14 @@ smt_convt &bmct::record_satisfiable_claim(
   // the annotation being too weak rather than a reachable state (#7480).
   if (inductive_step)
   {
-    // Interim under a k-step strategy: the loop goes on to k+1, where the step
-    // may well prove the claim, and Unknown outranks Passed in the store, so
-    // recording it here would bury that proof. The diagnostic pass runs once
-    // the search has given up, so its answer is the final one.
-    if (
-      !strategy_owns_property_table(options) ||
-      options.get_bool_option("diagnose-unknown-properties"))
-      goto_functionst::property_verdicts.record(
-        claim.claim_key,
-        property_verdictt::Unknown,
-        loc,
-        "inductive step could not prove this claim");
+    // No step of a running k-step search comes here: it solves one formula over
+    // all claims. The diagnostic pass runs once the search has given up, so its
+    // answer is the final one.
+    goto_functionst::property_verdicts.record(
+      claim.claim_key,
+      property_verdictt::Unknown,
+      loc,
+      "inductive step could not prove this claim");
     return smt_conv;
   }
 
@@ -1120,53 +1116,6 @@ void bmct::clear_verified_claims_in_goto(
 
 namespace
 {
-/// The instances of each assertion one multi-property run solves. A function
-/// called from two places raises its assertion twice, and an inductive step
-/// that proves one instance says nothing of the other, so the assertion may
-/// leave the program only once every instance is proved (#13211).
-class proof_tallyt
-{
-public:
-  /// An instance about to be solved.
-  void open(const claim_slicer &claim)
-  {
-    std::scoped_lock lock(mutex);
-    ++unproved[key(claim)];
-  }
-
-  /// An instance the solver, or the proof cache, proved.
-  void close(const claim_slicer &claim)
-  {
-    std::scoped_lock lock(mutex);
-    --unproved[key(claim)];
-    proved.push_back(claim);
-  }
-
-  /// Each proved claim no unproved instance of its assertion is left for.
-  template <class F>
-  void for_each_proved(F f) const
-  {
-    for (const claim_slicer &claim : proved)
-      if (unproved.at(key(claim)) == 0)
-        f(claim);
-  }
-
-private:
-  using keyt = std::pair<const goto_programt::instructiont *, std::string>;
-
-  // The assertion bmct::clear_verified_claims_in_goto matches.
-  static keyt key(const claim_slicer &claim)
-  {
-    if (claim.is_goto_cov)
-      return {nullptr, claim.claim_loc + '\t' + claim.claim_msg};
-    return {claim.claim_instruction, claim.claim_comment};
-  }
-
-  std::mutex mutex;
-  std::map<keyt, size_t> unproved;
-  std::vector<claim_slicer> proved;
-};
-
 /// Run one claim's job, mapping a thrown diagnostic to ERROR. An exception
 /// escaping a thread's entry function is std::terminate, with none of the
 /// handling bmct::run_thread gives the sequential path, so the parallel
@@ -2872,14 +2821,14 @@ static void prepare_property_verdicts(const optionst &options)
 }
 
 /// Whether the phase gives each claim its own query (multi_property_check)
-/// instead of one query for all of them.
+/// instead of one query for all of them. An inductive step assumes the claims
+/// it checks, so proving some of them proves nothing: a k-step search gives it
+/// one query, and the diagnostic pass repeats without the unproved (#14638).
 static bool solves_claims_separately(const optionst &options)
 {
   return options.get_bool_option("multi-property") &&
          (options.get_bool_option("base-case") ||
-          options.get_bool_option("diagnose-unknown-properties") ||
-          (options.get_bool_option("inductive-step") &&
-           options.get_bool_option("loop-invariant")));
+          options.get_bool_option("diagnose-unknown-properties"));
 }
 
 smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
@@ -3814,7 +3763,6 @@ smt_resultt bmct::multi_property_check(
   // multi-property doesn't burn the budget on spurious library-side dereference
   // / overflow checks ahead of the user's real bugs.
   std::vector<size_t> jobs;
-  proof_tallyt proof_tally;
 
   // For coverage info
   auto &reached_claims = symex->goto_functions.reached_claims;
@@ -3900,8 +3848,6 @@ smt_resultt bmct::multi_property_check(
   bool fc = options.get_bool_option("forward-condition");
   bool is = options.get_bool_option("inductive-step");
   const bool withhold_proofs = withholds_proofs(options);
-  const bool clears_proved_claims =
-    !is_keep_verified && !bs && !withhold_proofs;
 
   // For multi-fail-fast
   const std::string fail_fast = options.get_option("multi-fail-fast");
@@ -3972,8 +3918,6 @@ smt_resultt bmct::multi_property_check(
                        &fc,
                        &is,
                        &withhold_proofs,
-                       &clears_proved_claims,
-                       &proof_tally,
                        &runtime_solver](const size_t &i) {
     //"multi-fail-fast n": stop after first n SATs found. A coverage run has
     // to identify the claim first: only instrumented probes count towards the
@@ -4004,7 +3948,6 @@ smt_resultt bmct::multi_property_check(
     const bool is_goto_cov = is_cov_run || is_dead_code;
     claim_slicer claim(i, false, is_goto_cov, ns);
     claim.run(slice.steps);
-    proof_tally.open(claim);
 
     const property_locationt &claim_ploc = claim.claim_ploc;
     const std::string claim_class =
@@ -4076,16 +4019,6 @@ smt_resultt bmct::multi_property_check(
                                cached_proof))
     {
       record_discharge(withhold_proofs, claim.claim_key, claim_ploc);
-
-      // A reused proof has to leave the run in the state a fresh one would,
-      // or a warm k-induction / --incremental-bmc run keeps re-symexing the
-      // claims a cold one had already dropped -- the opposite of the point
-      // (esbmc/esbmc#7143). Same guard as the P_UNSATISFIABLE arm below.
-      if (clears_proved_claims)
-      {
-        clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-        proof_tally.close(claim);
-      }
       return;
     }
 
@@ -4515,15 +4448,6 @@ smt_resultt bmct::multi_property_check(
         clear_verified_claims_in_goto(claim, is_goto_cov);
       }
     }
-    else if ((solver_result == P_UNSATISFIABLE) && (clears_proved_claims))
-    // for kind && incr: remove verified claims
-    // when we find a property proven correct in
-    // either forward condition or inductive step; a claim whose proof is
-    // withheld stays for the next base case to solve.
-    {
-      clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
-      proof_tally.close(claim);
-    }
   };
 
   // report_coverage runs after this loop, so an exception escaping a job
@@ -4558,11 +4482,6 @@ smt_resultt bmct::multi_property_check(
         std::for_each(std::begin(jobs), std::end(jobs), job_function);
     },
     emit_partial);
-
-  // Only now is every instance of an assertion decided.
-  proof_tally.for_each_proved([this](const claim_slicer &claim) {
-    clear_verified_claims_in_goto(claim, claim.is_goto_cov);
-  });
 
   // A warm run solves nothing, so without this the report shows no solver
   // activity at all and gives no sign of where the verdicts came from.

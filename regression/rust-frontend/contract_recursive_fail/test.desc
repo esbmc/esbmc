@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::sum
+FAILED .*contract ensures
+^VERIFICATION FAILED$

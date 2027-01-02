@@ -386,6 +386,7 @@ public:
   /// model, which holds a value and its run-time type.
   static bool is_tagged_scalar_type(const typet &t);
 
+  /// The type_id of a list, set or dict element of type @p type.
   exprt tagged_scalar_type_id(const typet &type) const;
 
   exprt tagged_scalar_type_matches(

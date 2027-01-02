@@ -179,17 +179,17 @@ exprt decode_bytes_runtime(
 
   const typet &elem_type = recv.type().subtype();
   std::vector<exprt> chars;
-  exprt all_ascii = true_exprt();
+  std::vector<exprt> in_range = {true_exprt()};
   for (long long i = 0; i < length.to_int64(); ++i)
   {
     const exprt byte =
       build_index(recv, from_integer(i, size_type()), elem_type);
     chars.push_back(build_typecast(byte, char_type()));
-    all_ascii = build_and(
-      all_ascii, build_less_than(byte, from_integer(0x80, elem_type)));
+    in_range.push_back(build_less_than(byte, from_integer(0x80, elem_type)));
   }
   if (guard)
   {
+    const exprt all_ascii = build_and(in_range);
     code_assertt check(all_ascii);
     check.location() = converter.get_location_from_decl(call_json);
     check.location().user_provided(true);
@@ -1735,7 +1735,7 @@ exprt string_handler::build_affix_tuple_match(
     return true;
   };
 
-  exprt result = gen_boolean(false);
+  std::vector<exprt> matches = {gen_boolean(false)};
   for (const exprt &elem : affix_tuple.operands())
   {
     // Tuple string members are NUL-padded to a fixed width (#5571), while
@@ -1750,14 +1750,11 @@ exprt string_handler::build_affix_tuple_match(
     else if (affix.type().is_array())
       affix = get_array_base_address(affix);
 
-    exprt one = is_suffix
-                  ? handle_string_endswith(string_obj, affix, location)
-                  : handle_string_startswith(string_obj, affix, location);
-    // result and one are synthetic bools (constant / startswith-endswith
-    // results), so build the disjunction in IREP2 (V.3).
-    result = build_or(result, one);
+    matches.push_back(
+      is_suffix ? handle_string_endswith(string_obj, affix, location)
+                : handle_string_startswith(string_obj, affix, location));
   }
-  return result;
+  return build_or(matches);
 }
 
 exprt string_handler::handle_string_startswith(
