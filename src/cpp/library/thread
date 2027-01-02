@@ -5,6 +5,9 @@
 #include <pthread.h>
 #include <type_traits>
 #include <utility>
+#if __cplusplus >= 202002L
+#  include <stop_token>
+#endif
 #include "OM_compiler_defs.h"
 
 // Model of <thread> (github #6319) over ESBMC's pthread model: a std::thread is
@@ -196,6 +199,127 @@ public:
     return 1;
   }
 };
+
+#if __cplusplus >= 202002L
+// [thread.jthread.class]: a thread that is asked to stop and joined when the
+// object goes away. The callable gets a stop_token if it takes one.
+class jthread
+{
+  stop_source __source;
+  thread __impl;
+
+  template <class F, class... Args>
+  static thread __start(const stop_source &source, F &&f, Args &&...args)
+  {
+    if constexpr (is_invocable_v<decay_t<F>, stop_token, decay_t<Args>...>)
+      return thread(
+        std::forward<F>(f), source.get_token(), std::forward<Args>(args)...);
+    else
+      return thread(std::forward<F>(f), std::forward<Args>(args)...);
+  }
+
+  void __stop_and_join()
+  {
+    if (!joinable())
+      return;
+    request_stop();
+    join();
+  }
+
+public:
+  typedef thread::id id;
+  typedef thread::native_handle_type native_handle_type;
+
+  jthread() noexcept : __source(nostopstate)
+  {
+  }
+
+  template <
+    class F,
+    class... Args,
+    class = enable_if_t<!is_same_v<decay_t<F>, jthread>>>
+  explicit jthread(F &&f, Args &&...args)
+    : __impl(
+        __start(__source, std::forward<F>(f), std::forward<Args>(args)...))
+  {
+  }
+
+  jthread(const jthread &) = delete;
+  jthread &operator=(const jthread &) = delete;
+  jthread(jthread &&) noexcept = default;
+
+  jthread &operator=(jthread &&other) noexcept
+  {
+    if (this == &other)
+      return *this;
+    __stop_and_join();
+    __source = std::move(other.__source);
+    __impl = std::move(other.__impl);
+    return *this;
+  }
+
+  ~jthread()
+  {
+    __stop_and_join();
+  }
+
+  bool joinable() const noexcept
+  {
+    return __impl.joinable();
+  }
+
+  void join()
+  {
+    __impl.join();
+  }
+
+  void detach()
+  {
+    __impl.detach();
+  }
+
+  id get_id() const noexcept
+  {
+    return __impl.get_id();
+  }
+
+  native_handle_type native_handle()
+  {
+    return __impl.native_handle();
+  }
+
+  stop_source get_stop_source() noexcept
+  {
+    return __source;
+  }
+
+  stop_token get_stop_token() const noexcept
+  {
+    return __source.get_token();
+  }
+
+  bool request_stop() noexcept
+  {
+    return __source.request_stop();
+  }
+
+  void swap(jthread &other) noexcept
+  {
+    __source.swap(other.__source);
+    __impl.swap(other.__impl);
+  }
+
+  friend void swap(jthread &a, jthread &b) noexcept
+  {
+    a.swap(b);
+  }
+
+  static unsigned hardware_concurrency() noexcept
+  {
+    return thread::hardware_concurrency();
+  }
+};
+#endif
 
 // [thread.thread.id] p6: the specialization is required, and irep2.h relies on
 // it through std::hash<std::thread::id>.
