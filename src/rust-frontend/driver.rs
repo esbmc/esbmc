@@ -1398,9 +1398,10 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` and arrays, tuples, structs and unions of integers
-// are accepted, and only when rustc's layout has that size. A float inside one
-// of these is not: the solver has one NaN, so its bits would not be kept.
+// scalars, `()` and arrays, tuples, structs and unions of integers, `bool`s and
+// `char`s are accepted, and only when rustc's layout has that size. A float
+// inside one of these is not: the solver has one NaN, so its bits would not be
+// kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1422,7 +1423,7 @@ fn union_fields<'tcx>(
         let accepted = match ty.kind() {
             ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => true,
             ty::Tuple(ts) if ts.is_empty() => true,
-            _ => integer_data(tcx, ty, 0),
+            _ => discrete_data(tcx, ty, 0),
         };
         if !accepted {
             return None;
@@ -1432,20 +1433,21 @@ fn union_fields<'tcx>(
     }
     (!fields.is_empty() && size_of(t)? == size).then_some(fields)
 }
-// Whether `t` is an integer or an array, tuple, struct or union of integers
-// that the frontend lays out as rustc does, with or without padding.
-fn integer_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+// Whether `t` is an integer, a `bool`, a `char` or an array, tuple, struct or
+// union of these that the frontend lays out as rustc does, with or without
+// padding.
+fn discrete_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
         return false;
     };
-    let inner = |t| depth < 32 && integer_data(tcx, t, depth + 1);
+    let inner = |t| depth < 32 && discrete_data(tcx, t, depth + 1);
     let sized = || {
         tcx.layout_of(env.as_query_input(t))
             .is_ok_and(|layout| !layout.is_zst())
     };
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) => true,
+        ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Char => true,
         ty::Array(element, _) => inner(*element),
         ty::Tuple(ts) => sized() && ts.iter().all(inner),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
@@ -6868,11 +6870,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && base.ty(self.body, self.tcx).ty.is_union()
         })
     }
+    // Whether `p` is in a field of a union that the crate can write as another.
+    fn in_union(&self, p: Place<'tcx>) -> bool {
+        p.iter_projections().any(|(base, _)| {
+            let t = base.ty(self.body, self.tcx).ty;
+            t.is_union() && !maybe_uninit(self.tcx, t) && !lazy_data(self.tcx, t)
+        })
+    }
     // Reading a value that is invalid for its type is undefined behaviour, and
     // `unsafe` code can write one through a pointer to the value or, whatever
-    // the layout of the value's type, to a field of it.
+    // the layout of the value's type, to a field of it. A write of another field
+    // of a union, which is safe, can do so as well.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] || self.in_union(p) {
             let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
