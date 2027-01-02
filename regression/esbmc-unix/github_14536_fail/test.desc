@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --unlimited-k-steps --partial-order --spin-loop-reduction
+^  FAILED .* line +37  assertion x == 1$
+^VERIFICATION FAILED$

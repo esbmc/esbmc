@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <unordered_map>
+#include <goto-programs/loop_numbers.h>
 #include <goto-symex/engine/dynamic_allocation.h>
 #include <goto-symex/scheduler/execution_state.h>
 #include <goto-symex/engine/goto_symex.h>
@@ -255,14 +256,13 @@ goto_symext::goto_symext(
   // Also populate unwind_set from #pragma unroll annotations
   for (const auto &func_pair : _goto_functions.function_map)
   {
-    unsigned loop_index = 0;
+    unsigned position = 0;
     for (const auto &instruction : func_pair.second.body.instructions)
     {
       if (instruction.is_backwards_goto())
       {
-        loop_id_to_func_index[instruction.loop_number] = std::make_pair(
-          usr_to_user_name(func_pair.first.as_string()), loop_index);
-        loop_index++;
+        loop_id_to_func_index[instruction.loop_number] =
+          loop_name(instruction, func_pair.first, position++);
 
         // Handle #pragma unroll annotations
         // pragma_unroll_count: 0 = not specified, UINT_MAX = unlimited, else =

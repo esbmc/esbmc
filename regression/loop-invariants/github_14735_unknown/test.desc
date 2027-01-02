@@ -1,0 +1,7 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5
+^\[Counterexample\]$
+^\s+UNKNOWN\s+\[main\.assertion\.3\]\s+line\s+25\s+s is 3 \(loop invariant too weak
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*Vacuous discharge)[\s\S]*\Z
