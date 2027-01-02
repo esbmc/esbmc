@@ -283,7 +283,7 @@ functions, `mem::zeroed`, unchecked integer arithmetic).
 methods of the crate; generic functions, lowered once per instantiation;
 derived `PartialEq`, `PartialOrd` and `Ord`; closures through `Fn`, `FnMut`
 and `FnOnce`; function pointers; `&dyn Trait` and `Box<dyn Trait>` of
-crate-local traits and of core traits outside `core::fmt`; `dyn Any`
+crate-local traits and of core traits other than `fmt::Pointer` and `fmt::Write`; `dyn Any`
 downcasts; `async fn` and `async` blocks with `.await`, polled by the program. A
 loop that polls until a future is ready may need `--incremental-bmc`.
 
