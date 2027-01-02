@@ -1,2 +1,3 @@
 regression/python/str_split_append_past_tokens
 regression/python/str_split_append_past_tokens_fail
+regression/python/str_split_concat_loop
