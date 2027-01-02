@@ -4,6 +4,7 @@ struct Padded {
 }
 
 fn main() {
-    let p: Padded = unsafe { core::mem::transmute::<[u8; 8], Padded>([0; 8]) };
-    assert!(p.a == 0);
+    let p = Padded { a: 1, b: 2 };
+    let x = unsafe { core::mem::transmute::<Padded, [u8; 8]>(p) };
+    assert!(x[0] != 9);
 }
