@@ -1,8 +1,10 @@
 # libc++ model checks
 
-ESBMC registers these tests with `ENABLE_REGRESSION=ON`. The Python interpreter
+Set `ENABLE_REGRESSION=ON` and `ENABLE_LIBCXX_TESTS=ON` to register the suite.
+The libc++ option defaults to off. The Python interpreter
 used for regression tests needs PyYAML (see `scripts/python-requirements.txt`).
-CMake fetches the pinned libc++ 21.1.3 source archive. For a local copy set
+With `DOWNLOAD_DEPENDENCIES=ON`, CMake fetches the pinned libc++ 21.1.3 archive.
+For offline builds set
 `FETCHCONTENT_SOURCE_DIR_LIBCXX_TESTS` to an absolute path containing
 `test/std` and `test/support`.
 

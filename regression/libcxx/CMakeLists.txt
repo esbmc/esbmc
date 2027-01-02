@@ -1,3 +1,9 @@
+if(NOT DOWNLOAD_DEPENDENCIES AND NOT FETCHCONTENT_SOURCE_DIR_LIBCXX_TESTS)
+    message(FATAL_ERROR
+        "Set FETCHCONTENT_SOURCE_DIR_LIBCXX_TESTS to a local libcxx source directory "
+        "or enable DOWNLOAD_DEPENDENCIES")
+endif()
+
 include(FetchContent)
 
 # Only the test sources and support headers are needed.

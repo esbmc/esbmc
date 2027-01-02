@@ -928,4 +928,6 @@ foreach(_t IN LISTS _very_slow_regression_tests)
     endif()
 endforeach()
 
-add_subdirectory(libcxx)
+if(ENABLE_LIBCXX_TESTS)
+    add_subdirectory(libcxx)
+endif()
