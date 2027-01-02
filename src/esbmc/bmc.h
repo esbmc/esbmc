@@ -162,6 +162,10 @@ protected:
   // because multi_property_check writes from parallel job threads.
   std::atomic<bool> weak_invariant_detected{false};
 
+  // Set when this phase found a violation of the program itself that no
+  // earlier k step had settled.
+  std::atomic<bool> program_refuted{false};
+
   virtual void show_program(const symex_target_equationt &eq);
   virtual void report_success();
   virtual void report_failure();
@@ -287,17 +291,27 @@ private:
   /// reported check always, any other under --report-unreached-claims.
   void seed_unreached_claims(const symex_target_equationt &eq) const;
 
+  /// Whether a satisfiable answer settles a claim. One that refutes only the
+  /// loop-invariant abstraction leaves it open, for the first time or again.
+  enum class sat_answert
+  {
+    settles,
+    leaves_open,
+    still_open
+  };
+
   /// Record the verdict a satisfiable answer earns for one claim: Failed, or
   /// Unknown when the model witnesses only the invariant abstraction rather
-  /// than a reachable state (issue #7480). Returns the solver whose model to
-  /// report: \p smt_conv, or one from the loop's entry state, then owned by
-  /// \p entry_solver, when only that one refutes the program (#11027).
-  smt_convt &record_satisfiable_claim(
+  /// than a reachable state (issue #7480). When only a model from the loop's
+  /// entry state refutes the program, \p smt_conv is set to its solver, then
+  /// owned by \p entry_solver (#11027). A claim \p already_violated keeps that
+  /// verdict.
+  sat_answert record_satisfiable_claim(
     const claim_slicer &claim,
     const property_locationt &loc,
-    bool inductive_step,
+    bool already_violated,
     symex_target_equationt &local_eq,
-    smt_convt &smt_conv,
+    smt_convt *&smt_conv,
     std::unique_ptr<smt_convt> &entry_solver);
 
   /// Record a verdict for every assertion in \p eq that \p smt_conv's model
