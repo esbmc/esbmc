@@ -292,6 +292,11 @@ protected:
    * that lowers a field's type must agree, or members and components differ. */
   void size_flexible_array_member(const clang::ValueDecl &vd, typet &t);
 
+  /* If the initializer of `vd` lists elements for its flexible array member, a
+   * GNU extension, `object` is the variable with a type that has room for them.
+   * Otherwise `object` is left nil. */
+  bool get_flexible_object(const clang::VarDecl &vd, exprt &object);
+
   virtual bool get_expr(const clang::Stmt &stmt, exprt &new_expr);
 
   /** Convert the body of a selection or loop statement. A body that is not a
