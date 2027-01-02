@@ -2166,11 +2166,13 @@ class StaticReachabilityCheckTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("--witness-output witness --static-reachability-check", calls[0])
         self.assertIn("--memlimit " + wrapper.STATIC_CHECK_MEMLIMIT, calls[0])
+        self.assertIn("--interval-analysis-bitwise ", calls[0])
 
     def test_an_unknown_answer_goes_on_to_bmc(self):
         result, calls = self.verify(wrapper.Property.reach, self.UNKNOWN, self.BMC)
         self.assertEqual(result, wrapper.Result.fail_reach)
         self.assertNotIn("--static-reachability-check", calls[1])
+        self.assertNotIn("--interval-analysis-bitwise", calls[1])
 
     def test_a_threaded_task_does_not_run_the_check(self):
         _, calls = self.verify(wrapper.Property.reach, self.BMC,
