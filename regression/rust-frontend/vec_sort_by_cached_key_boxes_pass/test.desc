@@ -1,0 +1,4 @@
+CORE
+main.rs
+--incremental-bmc --memory-leak-check
+^VERIFICATION SUCCESSFUL$
