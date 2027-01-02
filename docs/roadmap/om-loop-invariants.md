@@ -13,7 +13,8 @@ times are indicative only.
 | step | content | state |
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
-| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, #14694 |
+| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
+| 0j | without pointer checks the invariant havoc loses later writes (soundness) | in review, branch `omi/lost-writes-no-pointer-check` |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
@@ -411,6 +412,26 @@ and a loop that calls its own function, which is now declined.
   FAILED, a false alarm that `--loop-invariant` alone already gave.
 - *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
   locals of a C++ function with a class parameter are not havocked (#9701).
+
+**Step 0j. Lost writes without pointer checks.** The havoc takes the target
+from every pointer it covers, and symex drops a write through a pointer without one.
+A pointer check reports that. Under `--no-pointer-check` or `--no-standard-checks` nothing did, so both
+schemas accepted `a[3] == 0` over `*p = 1; p++`, and lost writes after a loop that
+only moves a pointer. There, a loop is now declined when the havoc covers a pointer
+that outlives the iteration, or an object that holds one (`unchecked_*`).
+
+- *Cost.* A declined loop is unwound or left to k-induction. With `--no-pointer-check`
+  added to the annotated tests, five with long loops (`github_11995*`,
+  `github_13310_other_global`) go over 15 s, two of which found a bug before.
+- *Tried first.* Giving such a pointer its targets back keeps more invariants, but
+  misses a pointer that the loop moves and later code writes through, and the
+  snapshot of a `malloc` result aborts the encoding. Step 3 needs a complete version
+  of this, since SV-COMP runs reachability without pointer checks.
+- *Also fixed.* Since step 0h, a loop that writes what it allocates, `p = malloc(4);
+  *p = i`, aborted under `--loop-invariant`, as the havoc took the allocation for an
+  address.
+- *Still open.* An address kept in an integer, and a struct written through a pointer
+  to another member (#14721).
 
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume
