@@ -1479,11 +1479,14 @@ reports a TRUE, which caught 6 of the 8 deep wrong TRUEs Iekkë had.
 
 Done: `--spin-loop-reduction` drops a loop iteration that writes no
 shared global and leaves the loop's locals unchanged, by an assumption at
-its end; an iteration that leaves the loop is kept. A loop with a call, an
-inner loop or a write through a pointer is left alone. ESBMC already
+its end; an iteration that leaves the loop is kept. A loop may call functions
+without loops that write only their own locals, such as `__atomic_load_n`, and
+read `_Atomic` objects; one with another call, an inner loop or a write
+through a pointer is left alone. ESBMC already
 replaces a loop with an empty body by an assumption in every mode, so this
-covers wait loops whose bodies write locals or check claims. The race and
-deadlock checks reject it (`partial_order_spin_loop*`).
+covers wait loops whose bodies write locals or check claims. The deadlock
+check rejects it (`partial_order_spin_loop*`). The race check takes it: a race
+in a dropped iteration is also one in the kept iteration, scheduled later.
 
 Dropped: the sanitizer run before a TRUE has no wrong TRUE to catch. Five
 master runs of all 41176 tasks (300 s, `svcomp27-freeze`, 2026-12-08 and

@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^Generated \d+ VCC\(s\), 0 remaining after simplification \(1 assignments\)$
+^VERIFICATION SUCCESSFUL$

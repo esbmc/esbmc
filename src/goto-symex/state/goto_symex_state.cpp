@@ -224,21 +224,21 @@ static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
   if (is_with2t(value) && is_struct_type(value->type))
   {
     std::vector<irep_idt> written;
-    expr2tc base = value;
-    for (; is_with2t(base); base = to_with2t(base).source_value)
+    const expr2tc *base = &value;
+    for (; is_with2t(*base); base = &to_with2t(*base).source_value)
     {
-      const with2t &w = to_with2t(base);
+      const with2t &w = to_with2t(*base);
       if (exposes_foreign_pointer(w.update_value, lhs))
         return true;
       written.push_back(to_constant_string2t(w.update_field).value);
     }
 
-    if (is_constant_expr(base))
+    if (is_constant_expr(*base))
       return false;
-    if (exposes_foreign_pointer(base, lhs))
+    if (exposes_foreign_pointer(*base, lhs))
       return true;
 
-    const expr2tc root = whole_object(base);
+    const expr2tc root = whole_object(*base);
     if (is_symbol2t(root) && same_l1_object(to_symbol2t(root), lhs))
       return false;
 
@@ -581,20 +581,20 @@ static bool array_with_chain_may_propagate(
   const bool infinite = to_array_type(expr->type).size_is_infinite;
   unsigned symbolic_updates = 0;
   unsigned writes = 0;
-  expr2tc current = expr;
+  const expr2tc *current = &expr;
 
-  while (is_with2t(current))
+  while (is_with2t(*current))
   {
-    const with2t &w = to_with2t(current);
+    const with2t &w = to_with2t(*current);
     if (
       !update_may_propagate(state, w.update_value, symbolic_updates) ||
       (infinite && (!is_constant_int2t(w.update_field) ||
                     ++writes > inf_array_write_bound)))
       return false;
-    current = w.source_value;
+    current = &w.source_value;
   }
 
-  return !infinite || is_symbol2t(current);
+  return !infinite || is_symbol2t(*current);
 }
 
 /// Whether --incremental-bmc or --k-induction keeps a `with` of @p type from
@@ -702,7 +702,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
       // capacity.
       bool all_constant_updates = true;
       unsigned symbolic_updates = 0;
-      expr2tc current = expr;
+      const expr2tc *current = &expr;
 
       // Inlining an aggregate value is only sound when the whole enclosing
       // struct is fixed-size. A fixed-size aggregate written into a struct that
@@ -713,9 +713,9 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
       // behaviour.
       const bool struct_is_fixed_size = type_has_constant_size(expr->type);
 
-      while (is_with2t(current))
+      while (is_with2t(*current))
       {
-        const with2t &w = to_with2t(current);
+        const with2t &w = to_with2t(*current);
         const expr2tc &uv = w.update_value;
         const bool scalar_update = is_number_type(uv->type) ||
                                    is_bool_type(uv->type) ||
@@ -731,7 +731,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
           all_constant_updates = false;
           break;
         }
-        current = w.source_value;
+        current = &w.source_value;
       }
 
       // The chain's base may itself be a member of an unpropagated symbol —
@@ -1440,16 +1440,43 @@ static expr2tc propagated_value(
   return rhs;
 }
 
+/// The node of @p previous to compare operand @p i of @p value with, or nil.
+static const expr2tc &
+counterpart(const expr2tc &value, const expr2tc &previous, std::size_t i)
+{
+  static const expr2tc none;
+  if (is_nil_expr(previous) || previous->expr_id != value->expr_id)
+    return none;
+  if (is_with2t(value))
+  {
+    const with2t &w = to_with2t(value);
+    // One more store on top of `previous`.
+    if (
+      w.source_value.get() == previous.get() ||
+      w.update_field != to_with2t(previous).update_field)
+      return i == 0 ? previous : none;
+  }
+  else if (!is_constant_struct2t(value) && !is_constant_array2t(value))
+    return none;
+  const expr2tc *operand = previous->get_sub_expr(i);
+  return operand ? *operand : none;
+}
+
 /// Mark the objects other than @p lhs that @p value, just stored for @p lhs,
 /// reads. A read of @p lhs itself only ever happens at its current generation.
-/// Carried values share operands, so each node is @p visited once.
+/// Carried values share operands, so each node is @p visited once. What @p
+/// value shares with @p previous, the value @p lhs held before, was walked when
+/// that was stored: a store into one element must not walk the others again.
 static void carry_foreign_reads(
   value_sett &value_set,
   const expr2tc &value,
+  const expr2tc &previous,
   const symbol2t &lhs,
   std::unordered_set<const expr2t *> &visited)
 {
-  if (is_nil_expr(value) || !visited.insert(value.get()).second)
+  if (
+    is_nil_expr(value) || value.get() == previous.get() ||
+    !visited.insert(value.get()).second)
     return;
 
   std::string suffix;
@@ -1468,8 +1495,10 @@ static void carry_foreign_reads(
 
   if (!is_symbol2t(*root))
   {
+    std::size_t i = 0;
     value->foreach_operand([&](const expr2tc &e) {
-      carry_foreign_reads(value_set, e, lhs, visited);
+      carry_foreign_reads(
+        value_set, e, counterpart(value, previous, i++), lhs, visited);
     });
     return;
   }
@@ -1503,6 +1532,11 @@ void goto_symex_statet::assignment(
     top().level1.get_ident_name(lhs);
 
   expr2tc l1_lhs = lhs;
+  const expr2tc previous =
+    level2
+      .current_value(
+        renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))))
+      .constant;
 
   std::vector<const with2t *> updates;
   expr2tc const_value =
@@ -1537,6 +1571,7 @@ void goto_symex_statet::assignment(
   carry_foreign_reads(
     value_set,
     level2.current_value(renaming::level2t::name_record(l1_sym)).constant,
+    previous,
     l1_sym,
     visited);
 

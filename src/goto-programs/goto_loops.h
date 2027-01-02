@@ -177,6 +177,20 @@ protected:
     function_summaryt &local,
     std::vector<expr2tc> &written_ptrs);
 
+  /// Record a write through \p ptr by a call that symex runs.
+  static void note_intrinsic_write(
+    const expr2tc &ptr,
+    function_summaryt &local,
+    std::vector<expr2tc> &written_ptrs);
+
+  /// Record the output of a sprintf call, unless it goes to one of the
+  /// callee's own variables, \p locals.
+  static void note_printed_write(
+    const goto_programt::instructiont &instr,
+    const std::unordered_set<irep_idt, irep_id_hash> &locals,
+    function_summaryt &local,
+    std::vector<expr2tc> &written_ptrs);
+
   /// Fold a call inside a callee into that callee's summary. Returns false
   /// when the summary is incomplete, as compute_function_summary does.
   bool summarise_call(
