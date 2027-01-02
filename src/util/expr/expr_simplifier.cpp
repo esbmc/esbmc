@@ -4088,7 +4088,8 @@ static bool is_null_pointer(const expr2tc &expr);
  * pointer is *(p + i), a dereference in all but name. expr2t::simplify
  * deliberately leaves address_of's operand alone, so all of these reach the
  * callers intact; walk the member/index chain and answer only for a root that
- * is a declared object. */
+ * is a declared object or a literal, such as the constant array that the
+ * Python frontend makes of a str. */
 static bool address_of_is_provably_non_null(const expr2tc &e)
 {
   if (!is_address_of2t(e))
@@ -4096,7 +4097,8 @@ static bool address_of_is_provably_non_null(const expr2tc &e)
 
   const expr2tc obj = whole_object(to_address_of2t(e).ptr_obj);
 
-  return is_symbol2t(obj) || is_constant_string2t(obj);
+  return is_symbol2t(obj) || is_constant_string2t(obj) ||
+         is_constant_array2t(obj);
 }
 
 /* NULL reaches the simplifier both as the symbol and as a constant zero cast

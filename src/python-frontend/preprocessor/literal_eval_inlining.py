@@ -30,7 +30,7 @@ import ast
 import copy
 from collections import Counter, defaultdict
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, read_counts
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _NESTED_SCOPES = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
@@ -95,12 +95,6 @@ def _module_statements(body):
             yield from _module_statements(getattr(stmt, field, []))
 
 
-def _reads(node):
-    """How many times `node` reads each name."""
-    return Counter(n.id for n in ast.walk(node)
-                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
-
-
 def _exec_args(module, sites):
     """The argument of each statement `exec(arg)` in `module`."""
     return [
@@ -132,7 +126,7 @@ def _code_names(sources):
         except (SyntaxError, ValueError):
             continue
         binds.update(binding_sites(tree))
-        seen.update(_reads(tree))
+        seen.update(read_counts(tree))
     seen.update(binds)
     return binds, seen
 
@@ -225,7 +219,7 @@ def _compiles_as_string(module, name, held, sites, seen):
     strings they compile: they compile, `name` is bound nowhere else, and only
     statements `exec(name)` read it."""
     assigns = held[name]
-    reads = _reads(module)
+    reads = read_counts(module)
     return (len(_statements(assigns)) == sites[name] and not seen[name]
             and not any(reads[h] or sites[h] for h in ("globals", "vars", "locals"))
             and reads[name] == _executed_names(module, sites)[name]

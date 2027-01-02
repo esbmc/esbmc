@@ -155,6 +155,38 @@ __ESBMC_HIDE:;
   return len;
 }
 
+static void __restrict_ranges_check(
+  const char *dst,
+  size_t written,
+  const char *src,
+  size_t read)
+{
+__ESBMC_HIDE:;
+  size_t d = __ESBMC_POINTER_OFFSET(dst);
+  size_t s = __ESBMC_POINTER_OFFSET(src);
+  __ESBMC_assert(
+    !__ESBMC_same_object(dst, src) ||
+      (d >= s ? d - s >= read : s - d >= written),
+    "restrict pointer aliasing");
+}
+
+/* --restrict-check calls __strncpy_restrict_check and __strncat_restrict_check
+ * at the entry of strncpy and strncat (C11 7.24.2.4p2, 7.24.3.2p2). */
+void __strncpy_restrict_check(const char *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = strnlen(src, n);
+  __restrict_ranges_check(dst, n, src, len < n ? len + 1 : n);
+}
+
+void __strncat_restrict_check(const char *dst, const char *src, size_t n)
+{
+__ESBMC_HIDE:;
+  size_t len = strnlen(src, n);
+  __restrict_ranges_check(
+    dst + strlen(dst), len + 1, src, len < n ? len + 1 : n);
+}
+
 int strcmp(const char *p1, const char *p2)
 {
 __ESBMC_HIDE:;
