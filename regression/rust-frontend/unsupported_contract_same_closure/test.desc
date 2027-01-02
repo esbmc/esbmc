@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract "*"
+second contract clause of one closure type
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
