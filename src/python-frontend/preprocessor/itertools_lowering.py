@@ -11,6 +11,9 @@ call. Any other use is left as written, which the converter refuses.
 import ast
 import functools
 from collections import Counter
+
+from preprocessor.binding_sites import read_counts
+
 # pylint: disable=too-many-return-statements,too-many-boolean-expressions
 
 _FUNCTIONS = ("chain", "repeat")
@@ -165,8 +168,7 @@ def lower_itertools(module):
     names = _itertools_names(module, counts)
     if not names[0] and not names[1]:
         return
-    loads = Counter(n.id for n in ast.walk(module)
-                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+    loads = read_counts(module)
     rebindable = {
         name
         for n in ast.walk(module) if isinstance(n, (ast.Global, ast.Nonlocal)) for name in n.names
