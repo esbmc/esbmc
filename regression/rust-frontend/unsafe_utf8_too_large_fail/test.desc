@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+from_utf8_unchecked requires valid UTF-8$
+^VERIFICATION FAILED$
