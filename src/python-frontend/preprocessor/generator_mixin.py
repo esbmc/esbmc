@@ -11,7 +11,7 @@ from collections import Counter
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements
 import sys
 
-from preprocessor.binding_sites import has_yield
+from preprocessor.binding_sites import has_yield, names_in
 from preprocessor.receiver_classes import _assign as store
 from preprocessor.rejection import attach_location
 from preprocessor.unread_loop_targets import keeps_target
@@ -79,7 +79,7 @@ _LOOPS = (ast.For, ast.AsyncFor, ast.While)
 class _GeneratorConsumerScan:
     """Per scope, the names used and stored, each `g = genfunc(...)` binding
     and each `next(g)` call, with the context it runs in: "linear", "loop",
-    "try" or "branch"."""
+    "try", "loop-try" (a try body in a loop) or "branch"."""
 
     def __init__(self, gen_defs, whole_value, new_scope, branching):
         self.gen_defs = gen_defs
@@ -133,6 +133,8 @@ class _GeneratorConsumerScan:
 
     def _child_ctx(self, n, field, ctx):
         if field == "body" and isinstance(n, _LOOPS + (ast.Try, )):
+            if isinstance(n, ast.Try) and ctx in ("loop", "loop-try"):
+                return "loop-try"
             if ctx != "linear":
                 return "branch"
             return "try" if isinstance(n, ast.Try) else "loop"
@@ -329,7 +331,7 @@ class GeneratorMixin:
         evaluated it after, so `[node for node in node.xs]` read `node.xs` off
         an element instead of the outer object.
         """
-        used = {n.id for n in ast.walk(gen_iter) if isinstance(n, ast.Name)}
+        used = names_in(gen_iter)
         if not (used & bound_names):
             return [], gen_iter
 
@@ -1038,7 +1040,8 @@ class GeneratorMixin:
             one inside a try body. A generator whose only yield sits in a loop
             gives the same value at every call, so after the first call any
             position works, and the first may be an assignment directly in a
-            straight-line loop, whose setup _hoist_generator_inits emits;
+            straight-line loop, whose setup _hoist_generator_inits emits, or in
+            a try body there, when that setup cannot raise;
           * no name the generator binds is used by the caller, nor (in a
             function) any name it reads bound by the caller.
 
@@ -1118,10 +1121,16 @@ class GeneratorMixin:
     def _consumers_in_order(self, var, scan, gen_defs):
         """Whether every next(var) can be inlined at its place in the source."""
         uses = scan.calls.get(var, [])
-        yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)[1]
+        setup, yields = self._collect_yields(gen_defs[scan.bindings[var][0][2]].body)
         only_loop = len(yields) == 1 and yields[0][3]
+        # A setup moved before the loop leaves the try that catches what it raises.
+        quiet = all(
+            isinstance(s, (ast.Assign, ast.AnnAssign)) and isinstance(s.value, ast.Constant)
+            for s in setup)
+        loops = ("loop", "loop-try") if quiet else ("loop", )
         return self._consumers_fit(var, scan) and all(
-            self._use_in_order(i == 0, i == len(uses) - 1, c, kind, only_loop)
+            self._use_in_order(i == 0, i == len(uses) -
+                               1, "loop" if c in loops else c, kind, only_loop)
             for i, (_, c, kind) in enumerate(uses))
 
     def _consumers_on_state(self, var, scan, gen_defs):
@@ -1458,6 +1467,20 @@ class GeneratorMixin:
         ast.copy_location(call, call_node)
         ast.fix_missing_locations(call)
         return call
+
+    @staticmethod
+    def _spread_min_max_tuples(call_node):
+        """``min``/``max([t, u, ...])`` of tuple displays as ``min``/``max(t, u, ...)``,
+        which CPython defines to be the same: the converter orders several tuples, and
+        the model of the one-iterable form takes numbers and strs."""
+        if not (isinstance(call_node.func, ast.Name) and call_node.func.id in ("min", "max")
+                and len(call_node.args) == 1 and not call_node.keywords
+                and isinstance(call_node.args[0], ast.List)):
+            return call_node
+        elts = call_node.args[0].elts
+        if len(elts) > 1 and all(isinstance(elt, ast.Tuple) for elt in elts):
+            call_node.args = elts
+        return call_node
 
     def _lower_min_max_with_key_call(self, call_node):  # pylint: disable=too-many-return-statements,too-many-locals,too-many-branches
         """Lower min/max(iterable, key=...) for literal-list iterables with a
@@ -2522,7 +2545,8 @@ class GeneratorMixin:
 
     def _hoist_generator_inits(self, body, template_node):
         """
-        Scan a loop body for direct `var = next(gen_var)` assignments.
+        Scan a loop body, and the try bodies in it, for direct
+        `var = next(gen_var)` assignments.
         For each normal generator whose outer_init hasn't been emitted yet,
         deep-copy the outer_init statements and return them (to be placed
         before the loop), and mark the generator as initialized so that
@@ -2531,6 +2555,8 @@ class GeneratorMixin:
 
         pre_stmts = []
         for stmt in body:
+            if isinstance(stmt, ast.Try):
+                pre_stmts += self._hoist_generator_inits(stmt.body, template_node)
             if not isinstance(stmt, ast.Assign):
                 continue
             info = self._find_generator_next_call(stmt.value)
@@ -2570,6 +2596,11 @@ class GeneratorMixin:
                 return None
         return base
 
+    @staticmethod
+    def _items_call_as_written(node):
+        """The call that _maybe_rewrite_dict_items_call() made @p node from, or @p node."""
+        return getattr(node, "_esbmc_items_of", node)
+
     def _get_items_dict_expr(self, node, wrappers):
         """Return (dict_expr, wrapper) if node is W(X) where W in `wrappers` and X is a dict_items source.
 
@@ -2579,11 +2610,12 @@ class GeneratorMixin:
         folds to ``sorted(...)`` (list() is identity on a view) so the
         cascade matches both idioms.
         """
+        node = self._items_call_as_written(node)
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id
                 in wrappers and len(node.args) == 1 and not getattr(node, "keywords", [])):
             return None, None
         wrapper = node.func.id
-        arg = node.args[0]
+        arg = self._items_call_as_written(node.args[0])
         if wrapper == "sorted":
             if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
                     and arg.func.id == "list" and len(arg.args) == 1

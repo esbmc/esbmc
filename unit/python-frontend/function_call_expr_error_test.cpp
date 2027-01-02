@@ -15,7 +15,7 @@
 #include <util/lang/python_types.h>
 #include <util/irep/std_expr.h>
 
-using json = nlohmann::json;
+using nlohmann::json;
 
 class python_converter_test_access
 {

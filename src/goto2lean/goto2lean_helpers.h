@@ -32,7 +32,8 @@ struct comparisont
 
 inline comparisont ordered(const expr2tc &e)
 {
-  const expr2tc &a = operand(e, 0), &b = operand(e, 1);
+  const expr2tc &a = operand(e, 0);
+  const expr2tc &b = operand(e, 1);
   bool swap = is_greaterthan2t(e) || is_greaterthanequal2t(e);
   return {swap ? b : a, swap ? a : b, is_lessthan2t(e) || is_greaterthan2t(e)};
 }
@@ -49,7 +50,8 @@ inline bool both_unsigned(const expr2tc &e)
 /// width where ESBMC uses that of `e`.
 inline bool mixes_widths(const expr2tc &e)
 {
-  unsigned first = 0, last = 2;
+  unsigned first = 0;
+  unsigned last = 2;
   switch (e->expr_id)
   {
   case expr2t::neg_id:

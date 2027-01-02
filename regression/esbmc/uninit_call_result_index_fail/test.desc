@@ -1,0 +1,5 @@
+CORE
+main.c
+--uninitialised-vars-check --multi-property
+^VERIFICATION FAILED$
+^  use of uninitialized variable: i$

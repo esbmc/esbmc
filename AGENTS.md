@@ -127,6 +127,18 @@ for type checking.)
 - **Lint and typecheck.** Run lint and typecheckers and fix any errors. For
   Python code, use `pylint`. For C++ code, ensure clang-format compliance (CI
   enforces this).
+- **clang-tidy.** From the repository root with `build/` configured, run
+  the pinned tool on changed translation units. For a header change, include
+  a source file that uses it. Replace the example path below:
+
+  ```sh
+  pipx install "clang-tidy==$(cat scripts/clang-tools-version)"
+  ninja -C build -j4 generated_sources
+  run-clang-tidy.py -p build -j4 -quiet 'src/esbmc/options\.cpp$'
+  ```
+
+  A suppression names the check and says why:
+  `// NOLINT(bugprone-foo): <reason>`. A bare `NOLINT` is not accepted.
 - **Cyclomatic complexity.** `python3 scripts/complexity/ccn_report.py --gate`
   reports what the branch adds against its merge base, the same check the
   PR workflow runs (needs `pip install lizard==1.23.0`). It is

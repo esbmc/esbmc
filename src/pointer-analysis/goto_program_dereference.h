@@ -57,17 +57,13 @@ protected:
   }
 
   void get_value_set(const expr2tc &expr, value_setst::valuest &dest) override;
-  void points_to(const expr2tc &expr, value_setst::valuest &dest) override;
 
   void dereference_instruction(
     goto_programt::targett target,
     bool checks_only = false);
 
-protected:
-  void dereference_expr(
-    expr2tc &expr,
-    const bool checks_only,
-    const dereferencet::modet mode);
+  void
+  dereference_expr(expr2tc &expr, bool checks_only, dereferencet::modet mode);
 
   locationt dereference_location;
   goto_programt::const_targett current_target;

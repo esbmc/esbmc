@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-witnesses
+UNSAT after 3 witnesses
+\.k=7, \.p=&x.*\.b \}
+\.k=7, \.p=.*&x.* \+ 10 \}
+^VERIFICATION FAILED$

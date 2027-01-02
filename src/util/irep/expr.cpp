@@ -178,11 +178,9 @@ bool exprt::is_zero() const
       if (ieee_floatt(to_constant_expr(*this)) == 0)
         return true;
     }
-    else if (type_id == "pointer")
-    {
-      if (value == "NULL")
-        return true;
-    }
+    else if ((type_id == "pointer") && (value == "NULL"))
+
+      return true;
   }
 
   return false;

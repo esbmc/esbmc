@@ -87,7 +87,6 @@ extern "C"
 
 #ifndef _WIN32
 #  include <sys/wait.h>
-#  include <fcntl.h>
 #  ifdef __GLIBC__
 #    include <execinfo.h>
 #  endif
@@ -120,7 +119,7 @@ struct sigbuf
     size_t t = 0;
     do
     {
-      tmp[t++] = static_cast<char>('0' + v % 10);
+      tmp[t++] = static_cast<char>('0' + (v % 10));
       v /= 10;
     } while (v && t < sizeof(tmp));
     while (t && n < sizeof(buf))
@@ -692,19 +691,18 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
   else
     options.set_option("floatbv", true);
 
-  if (cmdline.isset("context-bound"))
-    options.set_option("context-bound", cmdline.getval("context-bound"));
-  else
-    options.set_option("context-bound", -1);
+  options.set_option("context-bound", cmdline.getval("context-bound"));
 
-  if (cmdline.isset("incremental-context-bound"))
-    options.set_option("incremental-context-bound", true);
+  // The schedule that MPOR keeps can need more context switches than an
+  // equivalent one it prunes, so a bound could cut both (#14415). The
+  // strategies that raise the bound themselves keep MPOR: they claim no proof
+  // from a round that the bound cut.
+  if (
+    atoi(options.get_option("context-bound").c_str()) >= 0 &&
+    !cmdline.isset("incremental-context-bound"))
+    options.set_option("no-por", true);
 
-  if (cmdline.isset("max-context-bound"))
-    options.set_option(
-      "max-context-bound", cmdline.getval("max-context-bound"));
-  else
-    options.set_option("max-context-bound", 20);
+  options.set_option("max-context-bound", cmdline.getval("max-context-bound"));
 
   if (cmdline.isset("deadlock-check"))
   {
@@ -797,7 +795,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     options.set_option("forward-condition", true);
     options.set_option("no-unwinding-assertions", false);
     options.set_option("partial-loops", false);
-    options.set_option("no-assertions", true);
+    // A strategy also runs phases that must check the assertions (#14403).
+    if (!strategy_requested())
+      options.set_option("no-assertions", true);
   }
 
   if (cmdline.isset("inductive-step"))
@@ -865,12 +865,9 @@ void esbmc_parseoptionst::get_command_line_options(optionst &options)
     cmdline.isset("validate-correctness-witness"))
     options.set_option("k-induction", true);
 
-  // The IS pointer-invariant work (symex_assign / symex_dereference)
-  // only kicks in when --add-symex-value-sets is enabled, and the
-  // SV-COMP wrapper has been setting it for k-induction runs all
-  // along. Mirror that default for direct CLI users so they get the
-  // same IS encoding (and the same proofs of pointer-traversing
-  // loops) without needing to know about the flag.
+  // The SV-COMP wrapper sets --add-symex-value-sets for k-induction runs, and
+  // the loop-invariant and contract passes read it. Mirror that default for
+  // direct CLI users.
   if (
     cmdline.isset("k-induction") || cmdline.isset("k-induction-parallel") ||
     cmdline.isset("inductive-step"))

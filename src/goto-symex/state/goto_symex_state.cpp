@@ -224,21 +224,21 @@ static bool exposes_foreign_pointer(const expr2tc &value, const symbol2t &lhs)
   if (is_with2t(value) && is_struct_type(value->type))
   {
     std::vector<irep_idt> written;
-    expr2tc base = value;
-    for (; is_with2t(base); base = to_with2t(base).source_value)
+    const expr2tc *base = &value;
+    for (; is_with2t(*base); base = &to_with2t(*base).source_value)
     {
-      const with2t &w = to_with2t(base);
+      const with2t &w = to_with2t(*base);
       if (exposes_foreign_pointer(w.update_value, lhs))
         return true;
       written.push_back(to_constant_string2t(w.update_field).value);
     }
 
-    if (is_constant_expr(base))
+    if (is_constant_expr(*base))
       return false;
-    if (exposes_foreign_pointer(base, lhs))
+    if (exposes_foreign_pointer(*base, lhs))
       return true;
 
-    const expr2tc root = whole_object(base);
+    const expr2tc root = whole_object(*base);
     if (is_symbol2t(root) && same_l1_object(to_symbol2t(root), lhs))
       return false;
 
@@ -581,28 +581,32 @@ static bool array_with_chain_may_propagate(
   const bool infinite = to_array_type(expr->type).size_is_infinite;
   unsigned symbolic_updates = 0;
   unsigned writes = 0;
-  expr2tc current = expr;
+  const expr2tc *current = &expr;
 
-  while (is_with2t(current))
+  while (is_with2t(*current))
   {
-    const with2t &w = to_with2t(current);
+    const with2t &w = to_with2t(*current);
     if (
       !update_may_propagate(state, w.update_value, symbolic_updates) ||
       (infinite && (!is_constant_int2t(w.update_field) ||
                     ++writes > inf_array_write_bound)))
       return false;
-    current = w.source_value;
+    current = &w.source_value;
   }
 
-  return !infinite || is_symbol2t(current);
+  return !infinite || is_symbol2t(*current);
 }
 
-/// Whether an incremental strategy is driving the unwind. Both re-bound it
-/// themselves rather than reading a folded guard, so carrying a `with` costs
-/// without paying (#7597, and constant_propagation's own opt-out).
-static bool incremental_strategy_active()
+/// Whether --incremental-bmc or --k-induction keeps a `with` of @p type from
+/// being carried. They unwind from the minimum k whatever the bound, so
+/// carrying one mostly costs time (#7597). Python carries all of them. Rust
+/// carries structs: an enum is one, and its tag selects the loops that run
+/// (#14367).
+static bool incremental_strategy_opts_out(const type2tc &type)
 {
-  return config.language.lid != language_idt::PYTHON &&
+  const language_idt language = config.language.lid;
+  return language != language_idt::PYTHON &&
+         !(language == language_idt::RUST && is_struct_type(type)) &&
          (config.options.get_bool_option("incremental-bmc") ||
           config.options.get_bool_option("k-induction"));
 }
@@ -640,7 +644,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
     // Propagating nondet symbols would be somewhat faster, but the
     // counterexample would miss a lot of information.
-    if (s.thename.as_string().find("nondet$symex::nondet") != std::string::npos)
+    if (s.thename.as_string().contains("nondet$symex::nondet"))
       return false;
   }
 
@@ -673,7 +677,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
 
   if (is_with2t(expr))
   {
-    if (incremental_strategy_active())
+    if (incremental_strategy_opts_out(expr->type))
       // Carrying a `with` significantly slows these strategies, and they
       // don't heavily rely on constants to find loop bounds: they unwind from
       // the minimum k even if the loop size is known.
@@ -698,7 +702,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
       // capacity.
       bool all_constant_updates = true;
       unsigned symbolic_updates = 0;
-      expr2tc current = expr;
+      const expr2tc *current = &expr;
 
       // Inlining an aggregate value is only sound when the whole enclosing
       // struct is fixed-size. A fixed-size aggregate written into a struct that
@@ -709,9 +713,9 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
       // behaviour.
       const bool struct_is_fixed_size = type_has_constant_size(expr->type);
 
-      while (is_with2t(current))
+      while (is_with2t(*current))
       {
-        const with2t &w = to_with2t(current);
+        const with2t &w = to_with2t(*current);
         const expr2tc &uv = w.update_value;
         const bool scalar_update = is_number_type(uv->type) ||
                                    is_bool_type(uv->type) ||
@@ -727,7 +731,7 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
           all_constant_updates = false;
           break;
         }
-        current = w.source_value;
+        current = &w.source_value;
       }
 
       // The chain's base may itself be a member of an unpropagated symbol —
@@ -1291,7 +1295,7 @@ expr2tc goto_symex_statet::pin_symbolic_updates(
 
   // The literal branch has no opt-out of its own to inherit, so take it here
   // for both.
-  if (incremental_strategy_active())
+  if (incremental_strategy_opts_out(l2_lhs->type))
     return expr2tc();
 
   // Whether a pinned read is accepted is left to constant_propagation alone: a
@@ -1436,16 +1440,43 @@ static expr2tc propagated_value(
   return rhs;
 }
 
+/// The node of @p previous to compare operand @p i of @p value with, or nil.
+static const expr2tc &
+counterpart(const expr2tc &value, const expr2tc &previous, std::size_t i)
+{
+  static const expr2tc none;
+  if (is_nil_expr(previous) || previous->expr_id != value->expr_id)
+    return none;
+  if (is_with2t(value))
+  {
+    const with2t &w = to_with2t(value);
+    // One more store on top of `previous`.
+    if (
+      w.source_value.get() == previous.get() ||
+      w.update_field != to_with2t(previous).update_field)
+      return i == 0 ? previous : none;
+  }
+  else if (!is_constant_struct2t(value) && !is_constant_array2t(value))
+    return none;
+  const expr2tc *operand = previous->get_sub_expr(i);
+  return operand ? *operand : none;
+}
+
 /// Mark the objects other than @p lhs that @p value, just stored for @p lhs,
 /// reads. A read of @p lhs itself only ever happens at its current generation.
-/// Carried values share operands, so each node is @p visited once.
+/// Carried values share operands, so each node is @p visited once. What @p
+/// value shares with @p previous, the value @p lhs held before, was walked when
+/// that was stored: a store into one element must not walk the others again.
 static void carry_foreign_reads(
   value_sett &value_set,
   const expr2tc &value,
+  const expr2tc &previous,
   const symbol2t &lhs,
   std::unordered_set<const expr2t *> &visited)
 {
-  if (is_nil_expr(value) || !visited.insert(value.get()).second)
+  if (
+    is_nil_expr(value) || value.get() == previous.get() ||
+    !visited.insert(value.get()).second)
     return;
 
   std::string suffix;
@@ -1464,8 +1495,10 @@ static void carry_foreign_reads(
 
   if (!is_symbol2t(*root))
   {
+    std::size_t i = 0;
     value->foreach_operand([&](const expr2tc &e) {
-      carry_foreign_reads(value_set, e, lhs, visited);
+      carry_foreign_reads(
+        value_set, e, counterpart(value, previous, i++), lhs, visited);
     });
     return;
   }
@@ -1499,6 +1532,11 @@ void goto_symex_statet::assignment(
     top().level1.get_ident_name(lhs);
 
   expr2tc l1_lhs = lhs;
+  const expr2tc previous =
+    level2
+      .current_value(
+        renaming::level2t::name_record(to_symbol2t(std::as_const(l1_lhs))))
+      .constant;
 
   std::vector<const with2t *> updates;
   expr2tc const_value =
@@ -1533,6 +1571,7 @@ void goto_symex_statet::assignment(
   carry_foreign_reads(
     value_set,
     level2.current_value(renaming::level2t::name_record(l1_sym)).constant,
+    previous,
     l1_sym,
     visited);
 
@@ -1662,7 +1701,7 @@ void goto_symex_statet::rename_quantified(
 
   if (is_symbol2t(expr))
   {
-    if (!bound.count(to_symbol2t(expr).thename))
+    if (!bound.contains(to_symbol2t(expr).thename))
     {
       rename(expr);
       return;
@@ -1800,7 +1839,7 @@ void goto_symex_statet::rename_address(
     // a pointer, so that l2 renaming still points at the same piece of data,
     // but so that the address compares differently to previous address-of's.
     // Do this by bumping the l2 number in the l1 name, if it's been realloc'd.
-    if (realloc_map.find(expr) != realloc_map.end())
+    if (realloc_map.contains(expr))
     {
       symbol2t &sym = to_symbol2t(expr);
       sym.level2_num = realloc_map[expr];
@@ -1893,17 +1932,16 @@ void goto_symex_statet::fixup_renamed_type(
     if (!origsize || !newsize || *origsize != *newsize)
       expr = typecast2tc(orig_type, expr);
   }
-  else if (is_scalar_type(orig_type) && is_scalar_type(expr->type))
+  else if (
+    (is_scalar_type(orig_type) && is_scalar_type(expr->type)) &&
+    (orig_type->get_width() != expr->type->get_width() ||
+     (is_bv_type(orig_type) && is_bv_type(expr->type) &&
+      orig_type->type_id != expr->type->type_id)))
+
+  // A change of width, or of a bitvector's sign, is likely to cause an SMT
+  // problem later on, so cast back.
   {
-    // A change of width, or of a bitvector's sign, is likely to cause an SMT
-    // problem later on, so cast back.
-    if (
-      orig_type->get_width() != expr->type->get_width() ||
-      (is_bv_type(orig_type) && is_bv_type(expr->type) &&
-       orig_type->type_id != expr->type->type_id))
-    {
-      expr = typecast2tc(orig_type, expr);
-    }
+    expr = typecast2tc(orig_type, expr);
   }
 }
 
@@ -1930,13 +1968,13 @@ void goto_symex_statet::print_stack_trace(unsigned int indent, std::ostream &os)
   unsigned int i;
 
   for (i = 0; i < indent; i++)
-    spaces += " ";
+    spaces += ' ';
 
   // Iterate through each call frame printing func name and location.
   src = source;
   for (it = call_stack.rbegin(); it != call_stack.rend(); ++it)
   {
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       os << spaces << "init" << "\n";
     }
@@ -1995,7 +2033,7 @@ std::vector<stack_framet> goto_symex_statet::gen_stack_trace() const
   {
     src = it->calling_location;
 
-    if (it->function_identifier == "")
+    if (it->function_identifier.empty())
     { // Top level call
       break;
     }

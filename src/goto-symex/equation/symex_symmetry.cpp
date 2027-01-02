@@ -115,7 +115,8 @@ int classify_ite_extremum(
     cond = resolve_once(cond, def_of);
 
   cmp_kindt kind;
-  expr2tc side_1, side_2;
+  expr2tc side_1;
+  expr2tc side_2;
   if (!as_comparison(cond, kind, side_1, side_2))
     return 0;
   if (negated)

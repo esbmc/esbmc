@@ -31,6 +31,7 @@ property_resultt result(
 std::vector<std::string> ids(const std::vector<property_rowt> &rows)
 {
   std::vector<std::string> out;
+  out.reserve(rows.size());
   for (const auto &row : rows)
     out.push_back(row.id);
   return out;

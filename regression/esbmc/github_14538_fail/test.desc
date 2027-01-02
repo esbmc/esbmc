@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^Generated \d+ VCC\(s\), 1 remaining after simplification \(2 assignments\)$
+^  assertion nodes\[0\].status == 2$
+^VERIFICATION FAILED$

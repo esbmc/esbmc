@@ -25,7 +25,7 @@ public:
   {
   }
 
-  inline unsigned width() const
+  unsigned width() const
   {
     return f + e + 1;
   }
@@ -37,32 +37,30 @@ public:
   BigInt max_fraction() const;
 
   floatbv_typet to_type() const;
-  inline static ieee_float_spect single_precision()
+  static ieee_float_spect single_precision()
   {
     // 32 bits in total
     return ieee_float_spect(23, 8);
   }
 
-  inline static ieee_float_spect double_precision()
+  static ieee_float_spect double_precision()
   {
     // 64 bits in total
     return ieee_float_spect(52, 11);
   }
 
-  inline static ieee_float_spect quadruple_precision()
+  static ieee_float_spect quadruple_precision()
   {
     // IEEE 754 binary128
     return ieee_float_spect(112, 15);
   }
 
-  inline friend bool
-  operator==(const ieee_float_spect &a, const ieee_float_spect &b)
+  friend bool operator==(const ieee_float_spect &a, const ieee_float_spect &b)
   {
     return a.f == b.f && a.e == b.e;
   }
 
-  inline friend bool
-  operator!=(const ieee_float_spect &a, const ieee_float_spect &b)
+  friend bool operator!=(const ieee_float_spect &a, const ieee_float_spect &b)
   {
     return !(a == b);
   }
@@ -81,8 +79,8 @@ public:
     ROUND_TO_PLUS_INF = 2,
     ROUND_TO_MINUS_INF = 3,
     ROUND_TO_ZERO = 4,
-    UNKNOWN,
-    NONDETERMINISTIC
+    UNKNOWN = 5,
+    NONDETERMINISTIC = 6
   } rounding_modet;
 
   rounding_modet rounding_mode;
@@ -211,8 +209,8 @@ public:
    * bias, denormalized numbers and NaNs are performed. */
   void unpack(const BigInt &i);
 
-  void from_double(const double d);
-  void from_float(const float f);
+  void from_double(double d);
+  void from_float(float f);
   double to_double() const;
   float to_float() const;
   bool is_double() const;
@@ -239,8 +237,7 @@ public:
   std::string to_string_scientific(unsigned precision) const;
   std::string format(const format_spect &format_spec) const;
 
-  friend inline std::ostream &
-  operator<<(std::ostream &out, const ieee_floatt &f)
+  friend std::ostream &operator<<(std::ostream &out, const ieee_floatt &f)
   {
     return out << f.to_ansi_c_string();
   }

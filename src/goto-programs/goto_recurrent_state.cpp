@@ -138,9 +138,9 @@ std::optional<targett> loop_entry(
   const targett head = loop.get_original_loop_head();
   std::optional<targett> entry;
   for (const auto &i : body.instructions)
-    if (!inside.count(&i))
+    if (!inside.contains(&i))
       for (const targett &t : i.targets)
-        if (inside.count(&*t))
+        if (inside.contains(&*t))
         {
           if (entry && *entry != t)
             return {};
@@ -160,17 +160,26 @@ std::optional<targett> loop_entry(
 std::vector<std::optional<targett>>
 check_points(const goto_programt &body, const std::list<loopst> &loops)
 {
-  // ponytail: loops sharing a head (nested do-whiles) are skipped; giving
-  // each its own reset needs the inner one's entries told from its back edge.
+  // Of the loops that share a head (two back edges, or nested do-whiles) the
+  // largest gets the check: it holds the others, so each jump back to the head
+  // goes through it.
   // A loop entered past its head is skipped where another loop has its head
   // or entry, as one reset would sit between the other's entries and check.
-  std::unordered_map<const goto_programt::instructiont *, unsigned> heads;
-  std::vector<std::optional<targett>> entries;
+  std::unordered_map<const goto_programt::instructiont *, const loopst *> heads;
   for (const loopst &loop : loops)
   {
-    ++heads[&*loop.get_original_loop_head()];
-    entries.push_back(loop_entry(body, loop, instructions_of(loop)));
+    const loopst *&largest = heads[&*loop.get_original_loop_head()];
+    if (
+      !largest ||
+      instructions_of(*largest).size() < instructions_of(loop).size())
+      largest = &loop;
   }
+  std::vector<std::optional<targett>> entries;
+  for (const loopst &loop : loops)
+    entries.push_back(
+      heads[&*loop.get_original_loop_head()] == &loop
+        ? loop_entry(body, loop, instructions_of(loop))
+        : std::nullopt);
   std::vector<std::optional<targett>> points;
   auto entry = entries.begin();
   for (const loopst &loop : loops)
@@ -178,26 +187,72 @@ check_points(const goto_programt &body, const std::list<loopst> &loops)
     const targett head = loop.get_original_loop_head();
     std::optional<targett> point = *entry++;
     if (
-      heads[&*head] != 1 ||
-      (point && *point != head &&
-       (heads.count(&**point) ||
-        std::count(entries.begin(), entries.end(), point) != 1)))
+      point && *point != head &&
+      (heads.contains(&**point) ||
+       std::count(entries.begin(), entries.end(), point) != 1))
       point.reset();
     points.push_back(point);
   }
   return points;
 }
 
-expr2tc same_value(const expr2tc &a, const expr2tc &b)
+// Values with more parts are compared whole, to keep the formula small.
+constexpr size_t max_comparisons = 256;
+
+/// Adds to @p same what makes @p a and @p b equal, member by member and element
+/// by element. Returns false past max_comparisons, or for an array of size
+/// zero: a flexible member, whose elements its type does not count.
+bool add_same_value(
+  const expr2tc &a,
+  const expr2tc &b,
+  std::vector<expr2tc> &same)
 {
+  if (is_struct_type(a))
+  {
+    const struct_type2t &type = to_struct_type(a->type);
+    for (size_t i = 0; i < type.members.size(); ++i)
+      if (!add_same_value(
+            member2tc(type.members[i], a, type.member_names[i]),
+            member2tc(type.members[i], b, type.member_names[i]),
+            same))
+        return false;
+    return true;
+  }
+  if (is_array_type(a) && has_fixed_size(a->type))
+  {
+    const array_type2t &type = to_array_type(a->type);
+    const BigInt &size = to_constant_int2t(type.array_size).value;
+    if (size == 0)
+      return false;
+    for (BigInt i = 0; i < size; ++i)
+    {
+      const expr2tc idx = constant_int2tc(index_type2(), i);
+      if (!add_same_value(
+            index2tc(type.subtype, a, idx),
+            index2tc(type.subtype, b, idx),
+            same))
+        return false;
+    }
+    return true;
+  }
   // == on floats is IEEE: -0 equals +0, which behave differently, so compare
   // the bits.
   if (is_floatbv_type(a) && !config.options.get_bool_option("int-encoding"))
   {
     const type2tc bits = get_uint_type(a->type->get_width());
-    return equality2tc(bitcast2tc(bits, a), bitcast2tc(bits, b));
+    same.push_back(equality2tc(bitcast2tc(bits, a), bitcast2tc(bits, b)));
   }
-  return equality2tc(a, b);
+  else
+    same.push_back(equality2tc(a, b));
+  return same.size() <= max_comparisons;
+}
+
+/// Whether @p a and @p b are equal. Bitwuzla does not decide an equality
+/// between constant arrays, so a small aggregate is compared by its parts.
+expr2tc same_value(const expr2tc &a, const expr2tc &b)
+{
+  std::vector<expr2tc> same;
+  return add_same_value(a, b, same) ? conjunction(same) : equality2tc(a, b);
 }
 
 /// Before the loop's @p entry:
@@ -252,7 +307,7 @@ targett instrument(
   for (auto &i : body.instructions)
     for (auto &t : i.targets)
       if (t == entry)
-        t = inside.count(&i) ? check : reset;
+        t = inside.contains(&i) ? check : reset;
   return check;
 }
 

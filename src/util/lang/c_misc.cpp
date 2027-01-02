@@ -7,7 +7,7 @@ void MetaChar(std::string &out, char c, bool inString)
   {
   case '\'':
     if (inString)
-      out += "'";
+      out += '\'';
     else
       out += "\\'";
     break;
@@ -16,7 +16,7 @@ void MetaChar(std::string &out, char c, bool inString)
     if (inString)
       out += "\\\"";
     else
-      out += "\"";
+      out += '\"';
     break;
 
   case '\0':
@@ -61,7 +61,7 @@ void MetaChar(std::string &out, char c, bool inString)
     {
       char octbuf[8];
       snprintf(octbuf, sizeof(octbuf), "%03o", (unsigned char)c);
-      out += "\\";
+      out += '\\';
       out += octbuf;
     }
     else

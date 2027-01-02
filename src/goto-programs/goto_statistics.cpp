@@ -7,7 +7,7 @@ namespace
 bool is_library_source(const std::string &file)
 {
   return file.empty() || file_operations::is_model_source(file) ||
-         file.find("esbmc-python-astgen-") != std::string::npos;
+         file.contains("esbmc-python-astgen-");
 }
 } // namespace
 

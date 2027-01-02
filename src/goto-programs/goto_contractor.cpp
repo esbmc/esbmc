@@ -25,10 +25,7 @@ void goto_contractort::get_contractors(goto_functionst goto_functions)
       contractors.add_contractor(parser.parse(ins.guard), ins.location_number);
     }
     else if (
-      ins.is_function_call() &&
-      is_symbol2t(to_code_function_call2t(ins.code).function) &&
-      to_symbol2t(to_code_function_call2t(ins.code).function)
-          .get_symbol_name() == "c:@F@__VERIFIER_assert")
+      ins.is_function_call() && asserts_argument(ins.code, goto_functions))
       contractors.add_contractor(
         parser.parse(to_code_function_call2t(ins.code).operands[0]),
         ins.location_number);
@@ -50,11 +47,8 @@ void goto_contractort::get_intervals(
     Forall_goto_program_instructions (i_it, f_it->second.body)
     {
       if (
-        i_it->is_assert() ||
-        (i_it->is_function_call() &&
-         is_symbol2t(to_code_function_call2t(i_it->code).function) &&
-         to_symbol2t(to_code_function_call2t(i_it->code).function)
-             .get_symbol_name() == "c:@F@__VERIFIER_assert"))
+        i_it->is_assert() || (i_it->is_function_call() &&
+                              asserts_argument(i_it->code, goto_functions)))
       {
         auto it = map.var_map.begin();
         while (it != map.var_map.end())
@@ -63,7 +57,7 @@ void goto_contractort::get_intervals(
 
           // Check if the variable exists in the intervals map before accessing
           auto intervals_map = interval_analysis[i_it].intervals;
-          if (intervals_map->find(var_name) == intervals_map->end())
+          if (!intervals_map->contains(var_name))
           {
             // Variable not found in interval analysis for this location
             log_debug(
@@ -141,7 +135,8 @@ void goto_contractort::parse_intervals(const expr2tc &orig_expr)
   if (!is_constant_int2t(side2))
     return;
 
-  value = to_constant_int2t(side2).as_long() * (neg ? -1 : 1) + (neg ? -1 : 1);
+  value =
+    (to_constant_int2t(side2).as_long() * (neg ? -1 : 1)) + (neg ? -1 : 1);
 
   std::string symbol_name = to_symbol2t(obj).get_symbol_name();
   if (map.find(symbol_name) == CspMap::NOT_FOUND)
@@ -328,7 +323,7 @@ void goto_contractort::goto_contractor_condition(
           parser = expr_to_ibex_parser(&map, vars);
           contractor = Contractor(parser.parse(to_not2t(i_it->guard).value), 0);
 
-          auto out = contractor.get_outer();
+          auto *out = contractor.get_outer();
           if (out == nullptr)
           {
             continue;
@@ -349,7 +344,7 @@ void goto_contractort::goto_contractor_condition(
                 value.get_upper().to_int64(), i.first.as_string());
           }
 
-          auto in = contractor.get_inner();
+          auto *in = contractor.get_inner();
           auto X_in = map.create_interval_vector();
           auto X_out = map.create_interval_vector();
 
@@ -389,15 +384,12 @@ void goto_contractort::goto_contractor_condition(
 
             insert_assume_at(f_it->second, next);
           }
-          delete (vars);
+          delete vars;
         }
       }
       if (
-        i_it->is_assert() ||
-        (i_it->is_function_call() &&
-         is_symbol2t(to_code_function_call2t(i_it->code).function) &&
-         to_symbol2t(to_code_function_call2t(i_it->code).function)
-             .get_symbol_name() == "c:@F@__VERIFIER_assert"))
+        i_it->is_assert() || (i_it->is_function_call() &&
+                              asserts_argument(i_it->code, goto_functions)))
       {
         // convert map to ibex
         // first create the contractor to populate cspmap with the variables.
@@ -405,7 +397,7 @@ void goto_contractort::goto_contractor_condition(
         map = CspMap();
         parser = expr_to_ibex_parser(&map, vars);
         Contractor contractor(parser.parse(i_it->guard), 0);
-        auto out = contractor.get_outer();
+        auto *out = contractor.get_outer();
         if (out == nullptr)
         {
           continue;
@@ -436,7 +428,7 @@ void goto_contractort::goto_contractor_condition(
         next++;
 
         insert_assume_at(f_it->second, next);
-        delete (vars);
+        delete vars;
       }
     }
   }
@@ -480,9 +472,7 @@ const expr2tc &vart::getSymbol() const
   return symbol;
 }
 
-vart::vart()
-{
-}
+vart::vart() = default;
 
 void vart::dump() const
 {
@@ -505,7 +495,7 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
   }
   else if (is_constraint_operator(expr))
   {
-    auto cons = create_constraint_from_expr2t(base_object);
+    auto *cons = create_constraint_from_expr2t(base_object);
     if (cons == nullptr)
       return nullptr;
     contractor = new ibex::CtcFwdBwd(*cons);
@@ -518,8 +508,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
     case expr2t::expr_ids::and_id:
     {
       auto logic_op = to_and2t(base_object);
-      auto side1 = create_contractor_from_expr2t(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcCompo(*side1, *side2);
@@ -530,8 +520,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t(const expr2tc &expr)
     case expr2t::expr_ids::or_id:
     {
       auto logic_op = to_or2t(base_object);
-      auto side1 = create_contractor_from_expr2t(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcUnion(*side1, *side2);
@@ -588,7 +578,7 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
   }
   else if (is_constraint_operator_not(expr))
   {
-    auto cons = create_constraint_from_expr2t_not(base_object);
+    auto *cons = create_constraint_from_expr2t_not(base_object);
     if (cons == nullptr)
       return nullptr;
     contractor = new ibex::CtcFwdBwd(*cons);
@@ -601,8 +591,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
     case expr2t::expr_ids::or_id:
     {
       auto logic_op = to_or2t(base_object);
-      auto side1 = create_contractor_from_expr2t_not(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t_not(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t_not(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t_not(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcCompo(*side1, *side2);
@@ -613,8 +603,8 @@ expr_to_ibex_parser::create_contractor_from_expr2t_not(const expr2tc &expr)
     case expr2t::expr_ids::and_id:
     {
       auto logic_op = to_and2t(base_object);
-      auto side1 = create_contractor_from_expr2t_not(logic_op.side_1);
-      auto side2 = create_contractor_from_expr2t_not(logic_op.side_2);
+      auto *side1 = create_contractor_from_expr2t_not(logic_op.side_1);
+      auto *side2 = create_contractor_from_expr2t_not(logic_op.side_2);
       if (side1 != nullptr && side2 != nullptr)
       {
         contractor = new ibex::CtcUnion(*side1, *side2);
@@ -688,7 +678,8 @@ expr_to_ibex_parser::create_constraint_from_expr2t(const expr2tc &expr)
   }
 
   const expr2tc &base_obj = get_base_object(expr);
-  ibex::Function *f, *g;
+  ibex::Function *f;
+  ibex::Function *g;
   f = create_function_from_expr2t(*base_obj->get_sub_expr(0));
   g = create_function_from_expr2t(*base_obj->get_sub_expr(1));
   if (f == nullptr || g == nullptr)
@@ -737,7 +728,8 @@ expr_to_ibex_parser::create_constraint_from_expr2t_not(const expr2tc &expr)
   }
 
   const expr2tc &base_obj2 = get_base_object(expr);
-  ibex::Function *f, *g;
+  ibex::Function *f;
+  ibex::Function *g;
   f = create_function_from_expr2t(*base_obj2->get_sub_expr(0));
   g = create_function_from_expr2t(*base_obj2->get_sub_expr(1));
   if (f == nullptr || g == nullptr)
@@ -967,7 +959,7 @@ void interval_analysis_ibex_contractor::apply_contractor()
 {
   auto t_0 = std::chrono::steady_clock::now();
   auto X = map.create_interval_vector();
-  auto c_out = contractor.get_outer();
+  auto *c_out = contractor.get_outer();
   auto Y = X;
   int i = 5;
 
@@ -1012,7 +1004,8 @@ expr2tc interval_analysis_ibex_contractor::result_of_outer()
         isinf(var.second.getInterval().ub()))
         continue;
 
-      BigInt upper_limit, lower_limit(0);
+      BigInt upper_limit;
+      BigInt lower_limit(0);
       upper_limit = BigInt::power2(
         X->type->get_width() - (is_unsignedbv_type(X->type) ? 0 : 1));
       upper_limit = upper_limit - 1;
@@ -1098,7 +1091,8 @@ void interval_analysis_ibex_contractor::dump(bool is_timed)
     oss << v.get_symbol_name() << " width = " << width << "\n";
     log_status("{}", oss.str());
 
-    double lb = i.lb(), ub = i.ub();
+    double lb = i.lb();
+    double ub = i.ub();
 
     if (is_floatbv_type(v.type))
     {

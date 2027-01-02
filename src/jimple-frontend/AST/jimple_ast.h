@@ -10,7 +10,7 @@
 #include <nlohmann/json.hpp>
 
 // For json parsing
-using json = nlohmann::json;
+using nlohmann::json;
 
 /**
  * @brief Base interface for Jimple AST
@@ -87,7 +87,8 @@ protected:
   {
     static unsigned int counter = 0;
 
-    std::string id, name;
+    std::string id;
+    std::string name;
     id = get_symbol_name(
       class_name,
       function_name,

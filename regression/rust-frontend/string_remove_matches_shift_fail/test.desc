@@ -1,4 +1,4 @@
-CORE
+THOROUGH
 main.rs
 --incremental-bmc --max-k-step 8
 assertion failed: s.as_bytes\(\)\[1\] == 0xc3

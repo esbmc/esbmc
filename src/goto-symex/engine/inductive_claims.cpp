@@ -15,6 +15,8 @@
 /// the parallel one from a symex of that base case, as its parent reports the
 /// step's proof only after the base case has checked k. Without that record
 /// nothing converts.
+/// A claim on an instruction k-induction inserts never qualifies, as the base
+/// case does not run it.
 /// Otherwise the claim is asserted on every unwinding (#2328, #11116).
 
 #include <goto-symex/engine/goto_symex.h>
@@ -57,7 +59,7 @@ callerst find_callers(const goto_functionst &functions, const loop_mapt &outer)
       const expr2tc &callee = to_code_function_call2t(i.code).function;
       if (is_symbol2t(callee))
         callers[to_symbol2t(callee).thename].push_back(
-          outer.count(&i) ? irep_idt() : name);
+          outer.contains(&i) ? irep_idt() : name);
     }
   return callers;
 }
@@ -94,7 +96,7 @@ std::set<unsigned> find_single_instance_loops(
       continue;
     for (const auto &i : function.body.instructions)
       if (
-        i.is_backwards_goto() && outermost.count(&i) &&
+        i.is_backwards_goto() && outermost.contains(&i) &&
         outermost.at(&i) == i.loop_number)
         loops.insert(i.loop_number);
   }
@@ -174,6 +176,12 @@ bool goto_symext::claim_is_induction_hypothesis()
   if (!base_case_cut_loops || cur_state->source.pc->inductive_assertion)
     return false;
 
+  // The base case skips what k-induction inserts, so it checked no claim there,
+  // unless the instruction restates a claim of the program.
+  const goto_programt::instructiont &pc = *cur_state->source.pc;
+  if (pc.inductive_step_instruction && !pc.restates)
+    return false;
+
   // The claim's loop L is the outermost loop around it, possibly through the
   // call sites on the stack. A claim outside every loop has no hypothesis.
   unsigned loop = 0;
@@ -192,7 +200,7 @@ bool goto_symext::claim_is_induction_hypothesis()
       loop = it->second;
   }
 
-  if (loop == 0 || !single_instance_loops->count(loop))
+  if (loop == 0 || !single_instance_loops->contains(loop))
     return false;
   for (unsigned cut : *base_case_cut_loops)
     if (cut != loop)

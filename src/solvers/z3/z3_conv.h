@@ -35,7 +35,6 @@ public:
   z3_convt(const namespacet &ns, const optionst &options);
   ~z3_convt() override;
 
-public:
   void push_ctx() override;
   void pop_ctx() override;
   smt_resultt dec_solve() override;
@@ -121,7 +120,7 @@ public:
   smt_sortt mk_fbv_sort(std::size_t width) override;
   smt_sortt mk_bvfp_sort(std::size_t ew, std::size_t sw) override;
   smt_sortt mk_bvfp_rm_sort() override;
-  smt_sortt mk_fpbv_sort(const unsigned ew, const unsigned sw) override;
+  smt_sortt mk_fpbv_sort(unsigned ew, unsigned sw) override;
   smt_sortt mk_fpbv_rm_sort() override;
 
   smt_astt mk_smt_int(const BigInt &theint) override;
@@ -215,7 +214,10 @@ public:
 
   const std::string solver_text() override
   {
-    unsigned int major, minor, build, revision;
+    unsigned int major;
+    unsigned int minor;
+    unsigned int build;
+    unsigned int revision;
     Z3_get_version(&major, &minor, &build, &revision);
     std::stringstream ss;
     ss << "Z3 v" << major << "." << minor << "." << build;
@@ -224,6 +226,9 @@ public:
 
   std::string dump_smt() override;
   void print_model() override;
+  bool has_native_lambdas() const override;
+  smt_astt
+  mk_array_lambda(smt_astt index, smt_astt body, smt_sortt sort) override;
   smt_astt mk_quantifier(
     bool is_forall,
     std::vector<smt_astt> lhs,

@@ -10,7 +10,7 @@
 
 namespace string_method_dispatch
 {
-using keyword_valuest = string_call_utils::keyword_valuest;
+using string_call_utils::keyword_valuest;
 
 std::optional<exprt> dispatch_decode_join_method(
   string_handler &self,

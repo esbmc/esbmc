@@ -94,14 +94,14 @@ std::set<irep_idt> address_taken_functions(const goto_functionst &functions)
   std::unordered_set<irep_idt, irep_id_hash> taken;
   const auto reachable = reachable_functions(functions);
   forall_goto_functions (f, functions)
-    if (reachable.count(f->first))
+    if (reachable.contains(f->first))
       forall_goto_program_instructions (it, f->second.body)
       {
         get_address_taken(it->code, taken);
         get_address_taken(it->guard, taken);
       }
   std::erase_if(taken, [&functions](const irep_idt &id) {
-    return !functions.function_map.count(id);
+    return !functions.function_map.contains(id);
   });
   return {taken.begin(), taken.end()};
 }
@@ -162,7 +162,7 @@ std::optional<size_t> first_written_argument(const irep_idt &callee)
   if (id == "c:@F@sscanf" || id == "c:@F@fscanf")
     return 2;
   if (
-    read_only.count(id) ||
+    read_only.contains(id) ||
     !(has_prefix(id, "c:@F@__ESBMC") || has_prefix(id, "c:@F@__builtin")))
     return std::nullopt;
   return 0;
@@ -299,7 +299,7 @@ void ai_baset::find_writes(const goto_functionst &goto_functions)
     for (const expr2tc &decl : function_locals[f_it->first])
       ids.push_back(to_code_decl2t(decl).value);
     std::erase_if(ids, [&](const irep_idt &id) {
-      return taken->count(id) || shared.count(id);
+      return taken->contains(id) || shared.contains(id);
     });
   }
 
@@ -364,12 +364,12 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
       calls == callees.end() ? none : calls->second;
     for (const irep_idt &g : called)
     {
-      if (!number.count(g))
+      if (!number.contains(g))
       {
         visit(g);
         number[f].lowlink = std::min(number[f].lowlink, number[g].lowlink);
       }
-      else if (on_stack.count(g))
+      else if (on_stack.contains(g))
         number[f].lowlink = std::min(number[f].lowlink, number[g].index);
     }
     if (number[f].lowlink != index)
@@ -381,14 +381,14 @@ void ai_baset::find_call_cycles(const goto_functionst &goto_functions)
       on_stack.erase(stack.back());
       stack.pop_back();
     } while (component.back() != f);
-    if (component.size() == 1 && !called.count(f))
+    if (component.size() == 1 && !called.contains(f))
       return;
     for (const irep_idt &g : component)
       call_cycle[g] = cycles;
     ++cycles;
   };
   forall_goto_functions (f_it, goto_functions)
-    if (!number.count(f_it->first))
+    if (!number.contains(f_it->first))
       visit(f_it->first);
 
   forall_goto_functions (f_it, goto_functions)

@@ -63,14 +63,14 @@ static void append_parser_flags(std::vector<std::string> &args)
 
   for (const auto &[option, flag] : flags)
     if (config.options.get_bool_option(option))
-      args.push_back(flag);
+      args.emplace_back(flag);
 
   // The annotation checks of --is-instance-check read list items as tagged
   // cells, which a typed list does not have.
   if (
     !config.options.get_bool_option("no-python-typed-lists") &&
     !config.options.get_bool_option("is-instance-check"))
-    args.push_back("--typed-lists");
+    args.emplace_back("--typed-lists");
 
   const std::string size = config.options.get_option("nondet-collection-size");
   if (!size.empty())

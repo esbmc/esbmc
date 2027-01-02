@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --max-k-step 8
+not used: the loop may free memory
+^VERIFICATION SUCCESSFUL$

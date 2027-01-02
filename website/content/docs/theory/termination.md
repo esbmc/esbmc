@@ -97,12 +97,14 @@ returns a definite verdict:
    asserts that no later visit repeats it. A loop that every jump from outside
    enters at one place past its head, as `goto test;` does before a loop tested
    at the bottom, is checked at that place instead
-   ([#13322](https://github.com/esbmc/esbmc/issues/13322)). A reachable state
+   ([#13322](https://github.com/esbmc/esbmc/issues/13322)). Of the loops that
+   share a head, as a loop with two back edges does, the largest is checked
+   ([#14474](https://github.com/esbmc/esbmc/issues/14474)). A reachable state
    that the loop returns to, such as that of a counter that resets, means the
    loop can run forever, and ESBMC reports `Recurrent state shows a
    non-terminating execution (k = N)`. Loops whose writes cannot be named
    (through a pointer, a function pointer or recursion, or into an array of
-   non-constant size), loops that share a head, loops entered at two places or
+   non-constant size), loops entered at two places or
    past their head at another loop's head or entry, programs that create
    threads, and runs validating a violation witness are not checked this way
    ([#10865](https://github.com/esbmc/esbmc/pull/10865)).
@@ -122,7 +124,7 @@ non-terminating program terminates. Two places need care.
   proved together, not separately [3]. If the supporting invariant cannot be
   established, the candidate is rejected rather than trusted. Releases up to
   v9.0.1 could still report a loop that runs forever as terminating, for example
-  when an unsigned counter wraps past its exit value; this is fixed after v9.0.1
+  when an unsigned counter wraps past its exit value; this is fixed in v9.0.2
   ([#13780](https://github.com/esbmc/esbmc/pull/13780)).
 - **The havoc must cover the variables termination depends on.** The inductive
   step is only a valid non-termination witness if the loop-head havoc actually

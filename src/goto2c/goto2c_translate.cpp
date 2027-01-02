@@ -34,30 +34,30 @@ std::string goto2ct::translate()
 
   // External variables
   out << "/////////////////  EXTERNAL VARIABLES   ////////////////////\n";
-  for (auto s : extern_vars)
+  for (const auto &s : extern_vars)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Function declarations
   out << "/////////////////  FUNCTION DECLARATIONS   ////////////////////\n";
-  for (auto s : fun_decls)
+  for (const auto &s : fun_decls)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Global variables declarations
   out << "//////////////// GLOBAL VARIABLE DECLARATIONS ///////////////////\n";
-  for (auto s : global_vars)
+  for (const auto &s : global_vars)
     out << expr2c(code_declt(symbol_expr(s)), ns) << "; // " << s.location
         << "\n";
   out << "\n\n";
 
   // Global variables definitions
   out << "//////////////// GLOBAL VARIABLE DEFINITIONS ///////////////////\n";
-  for (auto s : global_vars)
+  for (const auto &s : global_vars)
   {
-    if (initializers.count(s.id.as_string()) > 0)
+    if (initializers.contains(s.id.as_string()))
     {
       out << expr2c(
                code_declt(symbol_expr(s), initializers[s.id.as_string()]), ns)
@@ -102,17 +102,17 @@ goto2ct::translate(std::string function_id, goto_functiont &goto_function)
   // Translating the function body
   out << "{\n";
   // Translating local types if there are any
-  if (local_types[fun_name_short].size() > 0)
+  if (!local_types[fun_name_short].empty())
   {
     out << "////////////////////   LOCAL TYPES  ///////////////////////\n";
     for (auto type : local_types[fun_name_short])
       out << typedef2c(type, ns) << "; // " << type.location() << "\n";
   }
   // Translating local static variables if there are any
-  if (local_static_vars[fun_name_short].size() > 0)
+  if (!local_static_vars[fun_name_short].empty())
   {
     out << "///////////////   LOCAL STATIC VARIABLES /////////////////\n";
-    for (auto s : local_static_vars[fun_name_short])
+    for (const auto &s : local_static_vars[fun_name_short])
     {
       out << expr2c(
                code_declt(symbol_expr(s), initializers[s.id.as_string()]), ns)
@@ -179,7 +179,8 @@ static enclosablet scope_respecting_blocks(const goto_programt &goto_program)
       auto at = [&](goto_programt::const_targett it) {
         return it == end ? position.size() : position.at(&*it);
       };
-      const std::size_t a = at(first), b = at(last);
+      const std::size_t a = at(first);
+      const std::size_t b = at(last);
       for (const auto &[scope, span] : extent)
       {
         // The function scope is always open.

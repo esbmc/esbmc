@@ -76,8 +76,7 @@ std::optional<uint64_t> file_digest(const std::filesystem::path &path)
 /// own.
 bool names_one_build(const std::string &build_id)
 {
-  return build_id.find("(dirty tree)") == std::string::npos &&
-         build_id.find("no-hash") == std::string::npos;
+  return !build_id.contains("(dirty tree)") && !build_id.contains("no-hash");
 }
 } // namespace
 
@@ -170,7 +169,7 @@ proof_cache_context(const optionst &options, const std::string &build_identity)
     "verbosity"};
   for (const auto &[name, value] : options.option_map)
   {
-    if (not_semantic.count(name))
+    if (not_semantic.contains(name))
       continue;
     ctx << "opt " << name << '=' << value << '\n';
 

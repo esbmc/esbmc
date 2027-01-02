@@ -15,9 +15,9 @@
 class jimple_declaration : public jimple_method_field
 {
 public:
-  virtual void from_json(const json &j) override;
-  virtual std::string to_string() const override;
-  virtual expr2tc to_code2t(
+  void from_json(const json &j) override;
+  std::string to_string() const override;
+  expr2tc to_code2t(
     contextt &ctx,
     const std::string &class_name,
     const std::string &function_name,

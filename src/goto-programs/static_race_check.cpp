@@ -132,7 +132,7 @@ struct statet
     }
     const statet before = *this;
     std::erase_if(
-      locks, [&](const std::string &l) { return other.locks.count(l) == 0; });
+      locks, [&](const std::string &l) { return !other.locks.contains(l); });
     alive.insert(other.alive.begin(), other.alive.end());
     return locks != before.locks || alive != before.alive;
   }
@@ -148,7 +148,7 @@ std::string own_lock(const irep_idt &pointer)
 
 bool is_own_lock(const std::string &lock)
 {
-  return lock.starts_with("?");
+  return lock.starts_with('?');
 }
 
 /// \p s without its own locks, whose pointers mean nothing in another
@@ -190,7 +190,7 @@ bool is_lock(const std::string &name)
     "pthread_spin_lock_check",
     "pthread_rwlock_wrlock",
     "pthread_rwlock_wrlock_check"};
-  return locks.count(name) != 0;
+  return locks.contains(name);
 }
 
 bool is_unlock(const std::string &name)
@@ -201,7 +201,7 @@ bool is_unlock(const std::string &name)
     "pthread_mutex_unlock_check",
     "pthread_spin_unlock",
     "pthread_rwlock_unlock"};
-  return unlocks.count(name) != 0;
+  return unlocks.contains(name);
 }
 
 bool is_join(const std::string &name)
@@ -246,7 +246,7 @@ bool is_neutral_thread_call(const std::string &name)
     "sem_wait",
     "sem_wait_nocheck",
     "sem_trywait"};
-  return neutral.count(name) != 0 || name.starts_with("pthread_attr_") ||
+  return neutral.contains(name) || name.starts_with("pthread_attr_") ||
          name.starts_with("pthread_mutexattr_");
 }
 
@@ -415,7 +415,7 @@ private:
     const goto_functiont &fn = it->second;
     if (
       !fn.body_available || fn.body.hide || fn.body.instructions.empty() ||
-      id.as_string().find("__ESBMC") != std::string::npos ||
+      id.as_string().contains("__ESBMC") ||
       file_operations::is_bundled_source(
         fn.body.instructions.front().location.get_file().as_string()))
       return nullptr;
@@ -425,7 +425,7 @@ private:
   bool is_shared(const expr2tc &sym) const
   {
     const std::string name = to_symbol2t(sym).thename.as_string();
-    if (name.find("__ESBMC") != std::string::npos)
+    if (name.contains("__ESBMC"))
       return false;
     const symbolt *symbol = ns.lookup(to_symbol2t(sym).thename);
     return symbol && symbol->static_lifetime && !symbol->is_thread_local &&
@@ -570,7 +570,7 @@ std::string checkert::lock_name(const expr2tc &pointer) const
   if (!lock.unknown && lock.exact && !lock.exact->empty())
     return *lock.exact;
   const expr2tc p = strip_typecasts(pointer);
-  return is_symbol2t(p) && !written.count(to_symbol2t(p).thename)
+  return is_symbol2t(p) && !written.contains(to_symbol2t(p).thename)
            ? own_lock(to_symbol2t(p).thename)
            : "";
 }
@@ -639,7 +639,7 @@ bool checkert::bind_assignment(const instructiont &i)
     return false;
   targetst t;
   t.unknown = !i.is_assign() || !is_symbol2t(to_code_assign2t(i.code).target) ||
-              address_taken.count(name) != 0;
+              address_taken.contains(name);
   if (!t.unknown)
     t = address_targets(to_code_assign2t(i.code).source);
   return pointer_targets[name].add(t);
@@ -672,7 +672,7 @@ bool checkert::bind_arguments(const instructiont &i)
     if (!is_pointer_type(type.arguments[k]))
       continue;
     targetst t = address_targets(args[k]);
-    if (address_taken.count(names[k]) || (creates && t.local))
+    if (address_taken.contains(names[k]) || (creates && t.local))
       t.unknown = true;
     changed |= pointer_targets[names[k]].add(t);
   }
@@ -730,7 +730,7 @@ std::map<irep_idt, bool> checkert::functions_main_runs() const
       const auto [known, is_new] = multi.emplace(callee, false);
       const bool another = first_call.emplace(callee, &i).first->second != &i;
       const bool repeats = another || callee == main_id || multi.at(caller) ||
-                           looping.count(i.location_number) != 0;
+                           looping.contains(i.location_number);
       if (is_new || (repeats && !known->second))
         work.push_back(callee);
       known->second = known->second || repeats;
@@ -754,7 +754,7 @@ bool checkert::find_sites()
   const std::set<irep_idt> creators = functions_creating_threads();
   for (const irep_idt &id : creators)
     if (
-      !run_by_main.count(id) ||
+      !run_by_main.contains(id) ||
       ns.lookup(id)->get_type().get_bool("#runs_before_main"))
       return give_up(
         "a thread created outside main's own body and the functions it calls",
@@ -784,7 +784,7 @@ std::set<irep_idt> checkert::functions_creating_threads() const
         // Where a call of main is reached, analyse() gives up on it.
         if (
           callee_name(*call) == "pthread_create" ||
-          (callee != main_id && creators.count(callee)))
+          (callee != main_id && creators.contains(callee)))
           creators.insert(id);
       }
     }
@@ -803,7 +803,7 @@ bool checkert::find_sites_in(const irep_idt &id, bool multi)
     const code_function_call2t *call = direct_call(i);
     if (
       call && callee_name(*call) == "pthread_create" &&
-      !add_site(i, *call, multi || looping.count(i.location_number) != 0))
+      !add_site(i, *call, multi || looping.contains(i.location_number)))
       return false;
   }
   return true;
@@ -968,7 +968,7 @@ bool checkert::take_or_release(
     return true;
   }
   // The model lets a thread release a mutex another thread holds.
-  if (held.empty() || !s.locks.count(held))
+  if (held.empty() || !s.locks.contains(held))
     return give_up("an unlock of a mutex not known to be held", where);
   s.locks.erase(held);
   return true;
@@ -1192,9 +1192,9 @@ bool checkert::concurrent(const accesst &x, const accesst &y) const
   if (a.context == b.context)
     return a.context != 0 && sites[a.context - 1].multi;
   if (a.context == 0)
-    return a.alive.count(b.context - 1) != 0;
-  return sites[a.context - 1].alive_at_create.count(b.context - 1) != 0 ||
-         sites[b.context - 1].alive_at_create.count(a.context - 1) != 0;
+    return a.alive.contains(b.context - 1);
+  return sites[a.context - 1].alive_at_create.contains(b.context - 1) ||
+         sites[b.context - 1].alive_at_create.contains(a.context - 1);
 }
 
 void checkert::check_pair(
@@ -1204,7 +1204,7 @@ void checkert::check_pair(
 {
   const bool common_lock =
     std::any_of(a.locks.begin(), a.locks.end(), [&](const std::string &l) {
-      return !is_own_lock(l) && b.locks.count(l) != 0;
+      return !is_own_lock(l) && b.locks.contains(l);
     });
   if ((a.write || b.write) && !common_lock && concurrent(a, b))
     give_up(

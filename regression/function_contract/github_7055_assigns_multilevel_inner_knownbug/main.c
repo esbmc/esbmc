@@ -1,10 +1,7 @@
-/* What rooting the path at its parameter does NOT reach. The check holds every
- * other field of *o unchanged, which catches a write to o->x, but the pointee
- * of o->sub is not a parameter, so Phase 2C has nothing to root a snapshot at
- * and a write to o->sub->b goes unreported.
- *
- * Recording `sub` as assignable is also weaker than the clause, which names
- * only o->sub->a: a body that reassigns o->sub itself verifies too. */
+/* The contract lets o->sub point at no object, so the members behind it are
+ * not checked, and --no-pointer-check hides the invalid write. With
+ * __ESBMC_is_fresh(o->sub, sizeof(Inner)) the write to o->sub->b is reported:
+ * see assigns_field_pointer_member_fail. */
 typedef struct { int a; int b; } Inner;
 typedef struct { Inner *sub; int x; } Outer;
 

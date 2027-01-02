@@ -143,7 +143,7 @@ std::vector<property_rowt> build_property_rows(
   for (const auto &[key, result] : verdicts)
   {
     property_rowt row;
-    row.library = library_files.count(result.loc.file) != 0;
+    row.library = library_files.contains(result.loc.file);
     row.file = result.loc.file;
     row.function = result.loc.function;
     row.line = result.loc.line;
@@ -171,11 +171,11 @@ std::vector<property_rowt> build_property_rows(
 
   for (const auto &[key, result] : goto_functionst::unselected_claims)
   {
-    if (verdicts.count(key))
+    if (verdicts.contains(key))
       continue;
     property_rowt row;
     row.unselected = true;
-    row.library = library_files.count(result.loc.file) != 0;
+    row.library = library_files.contains(result.loc.file);
     row.file = result.loc.file;
     row.function = result.loc.function;
     row.line = result.loc.line;

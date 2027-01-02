@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+the last element is the first
+^VERIFICATION FAILED$

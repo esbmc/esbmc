@@ -23,7 +23,7 @@ std::string jimple_modifiers::to_string() const
   std::ostringstream oss;
 
   oss << "Modifiers: ||";
-  for (auto &modifier : this->modifiers)
+  for (const auto &modifier : this->modifiers)
   {
     oss << " " << to_string(modifier) << " |";
   }

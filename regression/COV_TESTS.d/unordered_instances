@@ -1,0 +1,4 @@
+regression/python/unordered_instances
+regression/python/unordered_instances_fail
+regression/python/unordered_instances_min_fail
+regression/python/unordered_instances_sorted_fail

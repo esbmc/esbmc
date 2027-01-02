@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: text == "number too large to fit in target type"
+^VERIFICATION FAILED$

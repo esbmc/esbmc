@@ -337,7 +337,7 @@ numpy_literal_array_shape(const nlohmann::json &node)
   return shape;
 }
 
-static bool get_numpy_constructor_call(
+bool get_numpy_constructor_call(
   const nlohmann::json &node,
   std::string &ctor,
   const nlohmann::json *&args)
@@ -354,7 +354,7 @@ static bool get_numpy_constructor_call(
   return true;
 }
 
-static std::optional<std::vector<std::size_t>>
+std::optional<std::vector<std::size_t>>
 numpy_shape_from_shape_arg(const nlohmann::json &args)
 {
   if (args.empty())
@@ -362,7 +362,7 @@ numpy_shape_from_shape_arg(const nlohmann::json &args)
   return numpy_raw_shape_sequence(args[0]);
 }
 
-static const nlohmann::json *
+const nlohmann::json *
 numpy_keyword_value(const nlohmann::json &node, const std::string &name)
 {
   if (!node.contains("keywords") || !node["keywords"].is_array())
@@ -376,7 +376,7 @@ numpy_keyword_value(const nlohmann::json &node, const std::string &name)
   return nullptr;
 }
 
-static std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
+std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
   const nlohmann::json &node,
   const nlohmann::json &args,
   bool has_cols_arg)
@@ -405,7 +405,7 @@ static std::optional<std::vector<std::size_t>> numpy_eye_or_identity_shape(
     static_cast<std::size_t>(*rows), static_cast<std::size_t>(cols)};
 }
 
-static std::optional<std::vector<std::size_t>>
+std::optional<std::vector<std::size_t>>
 numpy_linspace_shape(const nlohmann::json &args)
 {
   if (args.size() < 3)
@@ -519,7 +519,7 @@ bool assignment_target_is_subscript(const nlohmann::json &ast_node)
          (ast_node.contains("target") && is_subscript(ast_node["target"]));
 }
 
-static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
+bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
 {
   return rhs_type.is_array() && !lhs_type.is_array() && !lhs_type.is_pointer();
 }
@@ -527,7 +527,7 @@ static bool is_array_into_scalar(const typet &lhs_type, const typet &rhs_type)
 // The lvalue a constructor call on the RHS builds its instance into. A None
 // list slot holds no object to build into: the instance is built apart, and
 // the store replaces the slot with it.
-static exprt *constructor_target(
+exprt *constructor_target(
   const nlohmann::json &ast_node,
   exprt &lhs,
   bool is_ctor_call)
@@ -538,7 +538,7 @@ static exprt *constructor_target(
   return into_none_slot ? nullptr : &lhs;
 }
 
-static bool emit_list_element_replacement(
+bool emit_list_element_replacement(
   python_converter &converter,
   const nlohmann::json &ast_node,
   const exprt &lhs,
@@ -827,7 +827,7 @@ static bool convert_scalar_rhs(const typet &lhs_type, exprt &rhs)
   {
     auto loc = rhs.location();
     rhs = side_effect_expr_nondett(lhs_type);
-    rhs.location() = loc;
+    rhs.location() = std::move(loc);
     return true;
   }
 
@@ -1173,25 +1173,28 @@ void python_converter::adopt_tagged_element(
 }
 
 /// A str rebound to a str of another length holds a char*: a char array fits
-/// one length only, and retyping it would reinterpret the stores already
-/// emitted at the old length.
+/// one length only, and retyping it would reinterpret the stores and the reads
+/// already emitted at the old length. So it holds one from its first str on,
+/// where \p rebound tells that others follow.
 void python_converter::adopt_array_type(
   symbolt &lhs_symbol,
   exprt &lhs,
-  exprt &rhs)
+  exprt &rhs,
+  bool rebound)
 {
   const typet &held = lhs_symbol.get_type();
   typet type = rhs.type();
+  const bool bound = lhs_symbol.get_value().is_not_nil();
   if (
-    lhs_symbol.get_value().is_not_nil() && held != type &&
-    type_utils::is_string_type(held) && held.is_array() &&
-    type_utils::is_string_type(type) && type.is_array())
+    type.is_array() && type_utils::is_string_type(type) &&
+    ((bound && held != type && type_utils::is_string_type(held)) ||
+     (!bound && rebound && lhs.is_symbol())))
   {
     type = gen_pointer_type(char_type());
     rhs = string_handler_.get_array_base_address(rhs);
   }
   python_expr::set_symbol_type(lhs_symbol, type);
-  lhs.type() = type;
+  lhs.type() = std::move(type);
 }
 
 bool python_converter::annotation_yields_to_rhs(
@@ -1349,7 +1352,7 @@ void python_converter::retype_resized_str(
   // the array.
   if (
     (may_join && rhs.type() != symbol.get_type() &&
-     str_assigned_symbols_.count(symbol.id.as_string())) ||
+     str_assigned_symbols_.contains(symbol.id.as_string())) ||
     (rebound_across_scopes(symbol) &&
      !binds_only_literals(
        scope_statements(symbol), symbol.name.as_string(), rhs.type())))
@@ -1379,10 +1382,7 @@ void python_converter::read_str_variable(
     // An attribute keeps its class's char * field, to which the store decays
     // the literal (#13046).
     if (!decays && lhs.id() != "member")
-    {
-      symbol.set_type(migrate_type(rhs.type()));
-      lhs.type() = rhs.type();
-    }
+      adopt_array_type(symbol, lhs, rhs, takes_other_strs(symbol, rhs.type()));
   }
   if (decays && rhs.type().is_array())
     rhs =
@@ -1711,7 +1711,7 @@ void python_converter::handle_assignment_type_adjustments(
             static_cast<const bv_typet &>(rhs.type()).get_width();
           exprt bitcast("bitcast", unsignedbv_typet(width));
           bitcast.copy_to_operands(rhs);
-          rhs = bitcast;
+          rhs = std::move(bitcast);
         }
         rhs = typecast_exprt(rhs, lhs.type());
       }
@@ -1731,7 +1731,7 @@ void python_converter::handle_assignment_type_adjustments(
       const typet &element_type = to_array_type(rhs.type()).subtype();
       typet pointer_type = gen_pointer_type(element_type);
       lhs_symbol->set_type(pointer_type);
-      lhs.type() = pointer_type;
+      lhs.type() = std::move(pointer_type);
       rhs = string_handler_.get_array_base_address(rhs);
     }
     else if (
@@ -2211,7 +2211,7 @@ exprt python_converter::get_rhs_with_dict_resolution(
   // A type probe keeps only the subscript's type, so what building it plants
   // -- a list display's elements, calls included -- is discarded rather than
   // planted ahead of the real build (#12981).
-  const auto value_expr = [&]() {
+  const auto value_expr = [&] {
     return in_rhs_type_probe_ ? probe_expr(ast_node["value"])
                               : get_expr(ast_node["value"]);
   };
@@ -2249,7 +2249,7 @@ python_converter::resolve_name_symbol_id(const std::string &name) const
   const auto live_id = [this](const std::string &id) {
     const auto alias = retype_aliases_.find(id);
     return alias != retype_aliases_.end() &&
-               numpy_array_symbols_.count(alias->second) != 0
+               numpy_array_symbols_.contains(alias->second)
              ? alias->second
              : id;
   };
@@ -2279,7 +2279,7 @@ bool python_converter::is_numpy_random_generator_call(
     return false;
   const std::string id =
     resolve_name_symbol_id(call["func"]["value"]["id"].get<std::string>());
-  return numpy_random_generator_states_.count(id) != 0;
+  return numpy_random_generator_states_.contains(id);
 }
 
 std::string
@@ -2490,7 +2490,7 @@ bool python_converter::is_numpy_array_constructor_expr(
     "eye",
     "identity",
     "linspace"};
-  return constructors.count(node["func"].value("attr", "")) != 0;
+  return constructors.contains(node["func"].value("attr", ""));
 }
 
 // a.<method>(...) on a tracked numpy array is only ever resolved as numpy
@@ -2526,7 +2526,7 @@ bool python_converter::method_base_is_tracked_numpy_array(
     return false;
   const std::string method_base_id = resolve_name_symbol_id(method_base_name);
   return !method_base_id.empty() &&
-         numpy_array_symbols_.count(method_base_id) != 0;
+         numpy_array_symbols_.contains(method_base_id);
 }
 
 // `v[1].sum()`: a reducer over a subscript of a numpy array or view, read
@@ -2540,7 +2540,7 @@ bool python_converter::is_numpy_subscript_reducer_receiver(
     "sum", "mean", "min", "max", "prod", "std", "var", "argmin", "argmax"};
   if (
     method_base.value("_type", "") != "Subscript" ||
-    reducers.count(method_name) == 0)
+    !reducers.contains(method_name))
     return false;
   const std::string root = root_name_from_subscript(method_base);
   return method_base_is_tracked_numpy_array(root) ||
@@ -2620,7 +2620,7 @@ python_converter::classify_numpy_method_call(
   const bool receiver_is_raw_call_view_method =
     method_base.value("_type", "") == "Call" &&
     !receiver_is_call_to_known_class &&
-    dispatch_rewrite_methods.count(method_name) != 0;
+    dispatch_rewrite_methods.contains(method_name);
 
   const bool receiver_is_rewritable =
     !method_base_is_imported_module(method_base_name) &&
@@ -2629,7 +2629,7 @@ python_converter::classify_numpy_method_call(
      is_numpy_subscript_reducer_receiver(method_base, method_name));
 
   const bool supported_dispatch_rewrite_method =
-    receiver_is_rewritable && dispatch_rewrite_methods.count(method_name) != 0;
+    receiver_is_rewritable && dispatch_rewrite_methods.contains(method_name);
   const bool supported_copy_method =
     receiver_is_rewritable && method_name == "copy";
 
@@ -2736,7 +2736,7 @@ bool python_converter::is_numpy_view_copy_call_node(
     "squeeze",
     "expand_dims",
     "broadcast_to"};
-  return view_functions.count(node["func"].value("attr", "")) != 0;
+  return view_functions.contains(node["func"].value("attr", ""));
 }
 
 bool python_converter::is_numpy_view_copy_expr(const nlohmann::json &node) const
@@ -2802,7 +2802,7 @@ bool python_converter::is_tracked_numpy_view_name_node(
   // numpy_pointer_view_info_ here too, or `row = a[0]; consume(row)` escapes
   // undetected.
   return !id.empty() && (is_tracked_numpy_view_id(id) ||
-                         numpy_pointer_view_info_.count(id) != 0);
+                         numpy_pointer_view_info_.contains(id));
 }
 
 bool python_converter::is_basic_numpy_view_subscript_escape(
@@ -2819,8 +2819,8 @@ bool python_converter::is_basic_numpy_view_subscript_escape(
   if (root_id.empty())
     return false;
 
-  bool root_is_numpy_view_source = numpy_array_symbols_.count(root_id) != 0 ||
-                                   is_tracked_numpy_view_id(root_id);
+  bool root_is_numpy_view_source =
+    numpy_array_symbols_.contains(root_id) || is_tracked_numpy_view_id(root_id);
   if (!root_is_numpy_view_source)
   {
     const symbolt *root_symbol = symbol_table_.find_symbol(root_id);
@@ -3013,7 +3013,7 @@ void python_converter::reject_numpy_view_mutating_method_call(
     return;
 
   static const std::set<std::string> mutating_methods = {"fill", "sort"};
-  if (mutating_methods.count(node["func"].value("attr", "")) == 0)
+  if (!mutating_methods.contains(node["func"].value("attr", "")))
     return;
 
   const std::string root_name = root_name_from_subscript(node["func"]["value"]);
@@ -3025,8 +3025,8 @@ void python_converter::reject_numpy_view_mutating_method_call(
     return;
 
   if (
-    numpy_view_copy_sources_.count(root_id) != 0 ||
-    numpy_pointer_view_info_.count(root_id) != 0)
+    numpy_view_copy_sources_.contains(root_id) ||
+    numpy_pointer_view_info_.contains(root_id))
     throw std::runtime_error(
       "TypeError: writing through a copied numpy view is not supported");
 }
@@ -3034,7 +3034,7 @@ void python_converter::reject_numpy_view_mutating_method_call(
 bool python_converter::is_tracked_numpy_view_id(
   const std::string &symbol_id) const
 {
-  return numpy_view_copy_sources_.count(symbol_id) != 0;
+  return numpy_view_copy_sources_.contains(symbol_id);
 }
 
 // The first target of an Assign node, or a null node when it has none.
@@ -3074,7 +3074,7 @@ python_converter::get_empty_numpy_literal_slice_shape(
     return std::nullopt;
 
   const std::string source_id = resolve_name_symbol_id(source->first);
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return std::nullopt;
 
   std::optional<std::vector<std::size_t>> source_shape =
@@ -3444,7 +3444,7 @@ python_converter::get_numpy_nditer_logical_shape(
   // view branch above eventually does for its source. This is what lets
   // .tolist()/.any()/.all() reuse the exact same descriptor materialization
   // path for a bare `np.array(...)` instead of needing one of their own.
-  if (numpy_array_symbols_.count(root_id) == 0)
+  if (!numpy_array_symbols_.contains(root_id))
     return std::nullopt;
 
   const symbolt *plain = symbol_table_.find_symbol(root_id);
@@ -3515,7 +3515,7 @@ void python_converter::reject_numpy_view_identity_query(
       const std::string root_id =
         root_name.empty() ? std::string() : resolve_name_symbol_id(root_name);
       if (
-        !root_id.empty() && (numpy_array_symbols_.count(root_id) != 0 ||
+        !root_id.empty() && (numpy_array_symbols_.contains(root_id) ||
                              is_tracked_numpy_view_id(root_id)))
       {
         throw std::runtime_error(
@@ -3563,7 +3563,7 @@ void python_converter::reject_copied_numpy_view_in_container(
 
   const nlohmann::json &value_node = ast_node["value"];
   if (
-    container_types.count(value_node.value("_type", "")) == 0 ||
+    !container_types.contains(value_node.value("_type", "")) ||
     !contains_tracked_numpy_view_name(value_node))
     return;
 
@@ -3841,8 +3841,8 @@ bool python_converter::call_passes_numpy_array(
     if (
       is_numpy_array_constructor_expr(arg) ||
       (arg.value("_type", "") == "Name" &&
-       numpy_array_symbols_.count(
-         resolve_name_symbol_id(arg.value("id", ""))) != 0))
+       numpy_array_symbols_.contains(
+         resolve_name_symbol_id(arg.value("id", "")))))
       return true;
   return false;
 }
@@ -3945,7 +3945,7 @@ bool python_converter::return_call_only_references_params_or_modules(
   // caller's own scope).
   auto name_is_safe = [&](const std::string &name) {
     if (
-      imported_modules.find(name) != imported_modules.end() &&
+      imported_modules.contains(name) &&
       is_module_level_import_alias((*ast_json)["body"], name))
       return true;
     for (const auto &param : params)
@@ -4021,7 +4021,7 @@ void python_converter::reject_unsafe_numpy_view_write_to(
   {
     auto it = numpy_pointer_view_info_.find(root_id);
     if (
-      numpy_readonly_arrays_.count(root_id) != 0 ||
+      numpy_readonly_arrays_.contains(root_id) ||
       (it != numpy_pointer_view_info_.end() && it->second.readonly))
       throw std::runtime_error(
         "ValueError: assignment destination is read-only");
@@ -4036,10 +4036,10 @@ void python_converter::reject_unsafe_numpy_view_write_to(
   // (rather than just "is this symbol's type a pointer") avoids misreading
   // some other, unrelated pointer-typed symbol as one of these views.
   auto is_pointer_backed = [this](const std::string &id) {
-    return numpy_pointer_view_info_.count(id) != 0;
+    return numpy_pointer_view_info_.contains(id);
   };
 
-  if (numpy_view_copy_sources_.count(root_id) != 0)
+  if (numpy_view_copy_sources_.contains(root_id))
   {
     if (is_pointer_backed(root_id))
       return;
@@ -4066,8 +4066,8 @@ void python_converter::reject_numpy_view_slice_assignment(
     return;
 
   if (
-    numpy_pointer_view_info_.count(root_id) != 0 ||
-    numpy_view_copy_sources_.count(root_id) != 0)
+    numpy_pointer_view_info_.contains(root_id) ||
+    numpy_view_copy_sources_.contains(root_id))
     throw std::runtime_error(
       "TypeError: slice assignment through a numpy view is not supported");
 }
@@ -4079,9 +4079,9 @@ bool python_converter::is_scalar_read_of_numpy_view_param(
   const std::string &storage_id) const
 {
   const bool operand_temporary =
-    lhs.identifier().as_string().find("$numpy_view_tmp$") != std::string::npos;
+    lhs.identifier().as_string().contains("$numpy_view_tmp$");
   return (operand_temporary ||
-          numpy_view_param_symbols_.count(storage_id) != 0) &&
+          numpy_view_param_symbols_.contains(storage_id)) &&
          type_utils::is_number_type(scalar_probe_type(lhs.type()));
 }
 
@@ -4093,19 +4093,19 @@ void python_converter::record_numpy_view_copy(
     return;
 
   nlohmann::json view_node = rhs_node;
-  if (!is_numpy_view_copy_expr(view_node))
+  if (
+    (!is_numpy_view_copy_expr(view_node)) &&
+    (rhs_node.value("_type", "") == "Call"))
+
   {
-    if (rhs_node.value("_type", "") == "Call")
+    std::optional<nlohmann::json> ret_val =
+      select_return_value_for_call(rhs_node);
+    if (!ret_val || !return_value_uses_call_argument(*ret_val, rhs_node))
     {
-      std::optional<nlohmann::json> ret_val =
-        select_return_value_for_call(rhs_node);
-      if (!ret_val || !return_value_uses_call_argument(*ret_val, rhs_node))
-      {
-        clear_numpy_view_copy(lhs);
-        return;
-      }
-      view_node = substitute_call_arguments(*ret_val, rhs_node);
+      clear_numpy_view_copy(lhs);
+      return;
     }
+    view_node = substitute_call_arguments(*ret_val, rhs_node);
   }
 
   if (!is_numpy_view_copy_expr(view_node))
@@ -4133,8 +4133,8 @@ void python_converter::record_numpy_view_copy(
 
   if (
     is_scalar_read_of_numpy_view_param(lhs, storage_id) ||
-    (numpy_array_symbols_.count(storage_id) == 0 &&
-     numpy_param_shapes_.count(storage_id) == 0))
+    (!numpy_array_symbols_.contains(storage_id) &&
+     !numpy_param_shapes_.contains(storage_id)))
   {
     clear_numpy_view_copy(lhs);
     return;
@@ -4559,8 +4559,8 @@ bool python_converter::preserve_conditional_numpy_alias_shape(
     return false;
 
   if (
-    numpy_ambiguous_shape_symbols_.count(rhs_id) != 0 ||
-    numpy_param_shapes_.count(rhs_id) != 0)
+    numpy_ambiguous_shape_symbols_.contains(rhs_id) ||
+    numpy_param_shapes_.contains(rhs_id))
     numpy_ambiguous_shape_symbols_.insert(lhs_id);
   else
     numpy_ambiguous_shape_symbols_.erase(lhs_id);
@@ -4572,7 +4572,7 @@ void python_converter::copy_numpy_alias_shape_state(
   const std::string &lhs_id,
   const std::string &rhs_id)
 {
-  if (numpy_ambiguous_shape_symbols_.count(rhs_id) != 0)
+  if (numpy_ambiguous_shape_symbols_.contains(rhs_id))
     numpy_ambiguous_shape_symbols_.insert(lhs_id);
   else
     numpy_ambiguous_shape_symbols_.erase(lhs_id);
@@ -4600,7 +4600,7 @@ void python_converter::reject_conditional_numpy_alias_rebind(
 
   const std::string rhs_id =
     resolve_name_symbol_id(rhs_node["id"].get<std::string>());
-  if (numpy_array_symbols_.count(rhs_id) != 0)
+  if (numpy_array_symbols_.contains(rhs_id))
     throw std::runtime_error(
       "TypeError: numpy array shape is ambiguous across control-flow "
       "branches");
@@ -4649,7 +4649,7 @@ bool python_converter::update_numpy_array_binding_from_name(
 
   if (bind_numpy_pointer_view_alias(lhs, lhs_id, rhs_id))
     return true;
-  if (numpy_array_symbols_.count(rhs_id) == 0)
+  if (!numpy_array_symbols_.contains(rhs_id))
     return false;
 
   clear_numpy_view_copy(lhs);
@@ -4667,7 +4667,7 @@ bool python_converter::update_numpy_array_binding_from_name(
 // pointer-view entry left from an earlier binding is dropped.
 bool python_converter::keep_numpy_result_view(const std::string &lhs_id)
 {
-  if (numpy_pointer_view_info_.count(lhs_id) == 0)
+  if (!numpy_pointer_view_info_.contains(lhs_id))
     return false;
   numpy_array_symbols_.insert(lhs_id);
   // A numpy call that is not view-shaped (np.copy of a view with run-time
@@ -4703,7 +4703,7 @@ bool python_converter::is_readonly_numpy_view_expr(
     return false;
   const std::string source_id =
     resolve_name_symbol_id(root_name_from_numpy_view_copy_expr(node));
-  return numpy_readonly_arrays_.count(source_id) != 0;
+  return numpy_readonly_arrays_.contains(source_id);
 }
 
 void python_converter::update_numpy_array_binding(
@@ -4744,7 +4744,7 @@ void python_converter::update_numpy_array_binding(
   }
 
   if (
-    numpy_pointer_view_info_.count(lhs_id) == 0 &&
+    !numpy_pointer_view_info_.contains(lhs_id) &&
     (is_numpy_transpose_view_call_node(rhs_node) ||
      is_numpy_shape_only_view_call_node(rhs_node)))
     clear_numpy_view_copy(lhs);
@@ -4758,7 +4758,7 @@ void python_converter::update_numpy_array_binding(
   if (keep_numpy_result_view(lhs_id))
     return;
 
-  if (unconditional_assignment || numpy_view_copy_sources_.count(lhs_id) == 0)
+  if (unconditional_assignment || !numpy_view_copy_sources_.contains(lhs_id))
     clear_numpy_view_copy(lhs);
 
   record_numpy_constructor_binding(
@@ -4871,7 +4871,7 @@ bool python_converter::record_numpy_view_copy_from_returned_argument(
     return false;
 
   record_numpy_view_copy(lhs, substituted);
-  return numpy_view_copy_sources_.count(lhs_id) != 0;
+  return numpy_view_copy_sources_.contains(lhs_id);
 }
 
 void python_converter::clear_numpy_array_storage_aliases_for(
@@ -4943,7 +4943,7 @@ bool python_converter::should_rebuild_cached_numpy_row_subscript_rhs(
   {
     const std::string source_id = resolve_name_symbol_id(*root_name);
     const symbolt *source = symbol_table_.find_symbol(source_id);
-    return source && numpy_array_symbols_.count(source_id) != 0 &&
+    return source && numpy_array_symbols_.contains(source_id) &&
            fixed_array_depth(source->get_type(), ns) > 2;
   }
 
@@ -4970,7 +4970,7 @@ bool python_converter::should_rebuild_cached_numpy_row_subscript_rhs(
 bool python_converter::is_tracked_2d_numpy_array_symbol(
   const std::string &source_id) const
 {
-  if (source_id.empty() || numpy_array_symbols_.count(source_id) == 0)
+  if (source_id.empty() || !numpy_array_symbols_.contains(source_id))
     return false;
 
   const symbolt *source = symbol_table_.find_symbol(source_id);
@@ -5093,8 +5093,8 @@ bool python_converter::is_numpy_param_slice(
        }));
   const std::string id =
     resolve_name_symbol_id(subscript["value"].value("id", ""));
-  return has_slice_axis && (numpy_param_shapes_.count(id) != 0 ||
-                            numpy_pointer_view_info_.count(id) != 0);
+  return has_slice_axis && (numpy_param_shapes_.contains(id) ||
+                            numpy_pointer_view_info_.contains(id));
 }
 
 typet python_converter::resolve_any_subscript_array_type(
@@ -5145,7 +5145,7 @@ typet python_converter::resolve_any_subscript_array_type(
     const bool root_is_nd_view = root_view != numpy_pointer_view_info_.end() &&
                                  root_view->second.shape.size() >= 2;
     if (
-      root_symbol && numpy_array_symbols_.count(root_id) != 0 &&
+      root_symbol && numpy_array_symbols_.contains(root_id) &&
       (fixed_array_depth(root_symbol->get_type(), ns) > 2 || root_is_nd_view))
     {
       any_subscript_array_needs_copy_ = false;
@@ -5195,7 +5195,7 @@ typet python_converter::resolve_any_subscript_array_type(
   // Reuse this exact conversion as the RHS later instead of converting the
   // same Subscript node again from scratch.
   add_instructions(subscript_block);
-  cached_any_subscript_rhs_ = subscript_probe;
+  cached_any_subscript_rhs_ = std::move(subscript_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -5233,7 +5233,7 @@ typet python_converter::resolve_call_argument_array_type(
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
-  cached_any_subscript_rhs_ = call_probe;
+  cached_any_subscript_rhs_ = std::move(call_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -5336,7 +5336,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
   // so it is safe to always trust a probe of the real call over the guess.
   static const std::set<std::string> axis_aware_reducers = {
     "sum", "prod", "mean", "min", "max", "argmin", "argmax"};
-  if (axis_aware_reducers.count(call_node["func"].value("attr", "")) == 0)
+  if (!axis_aware_reducers.contains(call_node["func"].value("attr", "")))
     return current_type;
 
   bool has_axis_keyword = false;
@@ -5370,7 +5370,7 @@ typet python_converter::resolve_numpy_reducer_call_array_type(
     return current_type;
 
   any_subscript_array_needs_copy_ = !call_probe.is_symbol();
-  cached_any_subscript_rhs_ = call_probe;
+  cached_any_subscript_rhs_ = std::move(call_probe);
   has_cached_any_subscript_rhs_ = true;
 
   return probed_type;
@@ -5551,7 +5551,10 @@ bool python_converter::unpack_unresolved(
     [&](const nlohmann::json &elt) {
       const std::string kind = elt["_type"];
       if (kind == "Starred")
-        return declare_target(elt["value"]);
+      {
+        declare_target(elt["value"]);
+        return;
+      }
       if (kind == "Tuple" || kind == "List")
       {
         for (const auto &sub : elt["elts"])
@@ -5782,7 +5785,11 @@ static bool nested_subscript_store(const nlohmann::json &node)
   if (node.is_object())
   {
     const std::string kind = node.value("_type", "");
-    if (kind == "Subscript" && node["ctx"].value("_type", "") == "Store")
+    // An annotation the frontend infers for a parameter has no ctx.
+    const auto ctx = node.find("ctx");
+    if (
+      kind == "Subscript" && ctx != node.end() &&
+      ctx->value("_type", "") == "Store")
       return node["value"].value("_type", "") != "Name";
   }
   if (node.is_structured())
@@ -6550,10 +6557,10 @@ static void copy_named_list_elem_types(
     registry.record(dest, std::string(), elem_type);
 }
 
-/// sorted()/reversed()/list() reorder or copy their argument, they do not
-/// retype it, so the result's elements are the argument's. Without this the
-/// runtime path leaves the result untyped and a tuple element reads back as an
-/// int -- `for u, v in sorted(d, key=d.__getitem__)` then fails to unpack.
+/// sorted()/reversed()/list()/deque() reorder or copy their argument, they do
+/// not retype it, so the result's elements are the argument's. Without this
+/// the runtime path leaves the result untyped and a tuple element reads back as
+/// an int -- `for u, v in sorted(d, key=d.__getitem__)` then fails to unpack.
 /// Only reached when nothing more precise has typed the destination.
 const nlohmann::json *
 python_converter::reordering_builtin_arg(const nlohmann::json &call)
@@ -6564,7 +6571,9 @@ python_converter::reordering_builtin_arg(const nlohmann::json &call)
     return nullptr;
 
   const std::string builtin = call["func"].value("id", "");
-  if (builtin != "sorted" && builtin != "reversed" && builtin != "list")
+  if (
+    builtin != "sorted" && builtin != "reversed" && builtin != "list" &&
+    builtin != "deque")
     return nullptr;
 
   if (!call.contains("args") || call["args"].empty())
@@ -6687,7 +6696,7 @@ void python_converter::wrap_call_result_in_optional(
 
   code_assignt store(lhs, wrap_in_optional(symbol_expr(result), lhs.type()));
   store.location() = location;
-  rhs = store;
+  rhs = std::move(store);
 }
 
 /// T of a `list[T]` or `List[T]` annotation whose T is a plain name, else nil.
@@ -6781,7 +6790,7 @@ void python_converter::handle_function_call_rhs(
   {
     std::string func_name = ast_node_name(ast_node["value"]["func"]);
 
-    if (base_ctor_called.count(func_name))
+    if (base_ctor_called.contains(func_name))
     {
       auto class_node = json_utils::find_class((*ast_json)["body"], func_name);
       func_name = ast_node_name(class_node["bases"][0], func_name);
@@ -6898,7 +6907,7 @@ void python_converter::handle_function_call_rhs(
 
     code_assignt code_assign(lhs, symbol_expr(tmp_var_symbol));
     code_assign.location() = location;
-    rhs = code_assign;
+    rhs = std::move(code_assign);
   }
 
   target_block.copy_to_operands(rhs);
@@ -7141,8 +7150,8 @@ bool python_converter::is_numpy_ravel_receiver(
 
   const std::string receiver_id = resolve_name_symbol_id(receiver_name);
   return !receiver_id.empty() &&
-         (numpy_array_symbols_.count(receiver_id) != 0 ||
-          numpy_view_copy_sources_.count(receiver_id) != 0);
+         (numpy_array_symbols_.contains(receiver_id) ||
+          numpy_view_copy_sources_.contains(receiver_id));
 }
 
 namespace
@@ -7439,7 +7448,7 @@ void python_converter::preregister_global_variables(
 
     locationt location = get_location_from_decl(element);
     std::string module_name =
-      current_python_file.substr(0, current_python_file.find_last_of("."));
+      current_python_file.substr(0, current_python_file.find_last_of('.'));
 
     symbolt symbol =
       create_symbol(module_name, var_name, sid.to_string(), location, var_type);
@@ -7722,7 +7731,7 @@ static const nlohmann::json *if_arm_holding(
       for (const char *arm : {"body", "orelse"})
         if (const nlohmann::json *block = if_arm_holding(s[arm], stmt, spine))
           return block;
-    if (s.value("_type", "") == "Try" && spine.count(&s["body"]))
+    if (s.value("_type", "") == "Try" && spine.contains(&s["body"]))
       if (const nlohmann::json *block = if_arm_holding(s["body"], stmt, spine))
         return block;
   }
@@ -7751,7 +7760,7 @@ bool python_converter::is_local_number_to_list_rebind(
   const nlohmann::json &body = (*enclosing_function_node_)["body"];
   const nlohmann::json *block = if_arm_holding(body, stmt, spine_arms_);
   return block &&
-         (block == &body || spine_arms_.count(block) ||
+         (block == &body || spine_arms_.contains(block) ||
           python_annotation_utils::never_falls_off(*block)) &&
          !is_read_in_other_scope(body, sid.get_object(), "@", false);
 }
@@ -7845,7 +7854,7 @@ void python_converter::reject_numpy_array_retype(
 {
   if (
     is_array_type(migrate_symbol_type(symbol)) &&
-    numpy_array_symbols_.count(symbol.id.as_string()) != 0 &&
+    numpy_array_symbols_.contains(symbol.id.as_string()) &&
     migrate_type(symbol.get_type()) != migrate_type(type))
     throw std::runtime_error(
       "TypeError: rebinding a numpy array to another shape or dtype inside a "
@@ -7928,7 +7937,7 @@ void python_converter::reject_bool_to_int_retype(
     is_bool_type(scalar_probe_type(symbol->get_type())) &&
     is_signedbv_type(scalar_probe_type(type)) &&
     value.value("_type", "") == "BinOp" &&
-    value["op"]["_type"].get<std::string>().rfind("Bit", 0) != 0)
+    !value["op"]["_type"].get<std::string>().starts_with("Bit"))
     throw std::runtime_error(
       "rebinding the bool '" + symbol->name.as_string() +
       "' to an int inside a branch or loop is not supported");
@@ -7968,7 +7977,7 @@ bool python_converter::is_numpy_array_reshape_rebind(
   if (
     block_nesting_ != function_body_depth_ + 1 || !lhs.type().is_array() ||
     !rhs.type().is_array() || lhs.type() == rhs.type() ||
-    numpy_array_symbols_.count(lhs_id) == 0)
+    !numpy_array_symbols_.contains(lhs_id))
     return false;
   const symbolt *symbol = symbol_table_.find_symbol(lhs_id);
   return symbol &&
@@ -8017,7 +8026,7 @@ bool python_converter::is_numpy_array_to_view_rebind(
   const std::string &lhs_id) const
 {
   return block_nesting_ == function_body_depth_ + 1 && lhs.type().is_array() &&
-         rhs.type().is_pointer() && numpy_array_symbols_.count(lhs_id) != 0;
+         rhs.type().is_pointer() && numpy_array_symbols_.contains(lhs_id);
 }
 
 // The class of this module @p type points to, or "".
@@ -8027,7 +8036,7 @@ std::string python_converter::pointee_class(const typet &type) const
     return "";
   const std::string tag =
     to_symbol_type(type.subtype()).get_identifier().as_string();
-  const std::string cls = tag.compare(0, 4, "tag-") == 0 ? tag.substr(4) : "";
+  const std::string cls = tag.starts_with("tag-") ? tag.substr(4) : "";
   return json_utils::is_class(cls, *ast_json) ? cls : "";
 }
 
@@ -8214,7 +8223,7 @@ bool python_converter::try_tagged_var_assign(
   if (name.empty())
     return false;
 
-  const bool is_attribute = name.find('.') != std::string::npos;
+  const bool is_attribute = name.contains('.');
   symbol_id tag_sid = dynamic_type_handler_.bound_symbol_id(name);
   const std::string tag_key = tag_sid.to_string();
   bool is_tagged_already = dynamic_type_handler_.is_tagged(name);
@@ -8226,7 +8235,8 @@ bool python_converter::try_tagged_var_assign(
   // A rebind that already retyped the name away from its tagged slot wins: the
   // live value is in the retype target, so this is an ordinary assignment to
   // that symbol (#7075).
-  if (retype_aliases_.count(tag_key) || (!is_tagged_already && !value_may_tag))
+  if (
+    retype_aliases_.contains(tag_key) || (!is_tagged_already && !value_may_tag))
     return false;
 
   if (ast_node.contains("value") && !ast_node["value"].is_null())
@@ -8412,7 +8422,8 @@ bool python_converter::element_kinds_differ(
   const std::string &a,
   const std::string &b) const
 {
-  const std::string ka = element_kind(a), kb = element_kind(b);
+  const std::string ka = element_kind(a);
+  const std::string kb = element_kind(b);
   return !ka.empty() && !kb.empty() && ka != kb;
 }
 
@@ -8428,36 +8439,50 @@ static bool list_arms_record_alike(
            a.identifier().as_string(), b.identifier().as_string());
 }
 
-/// Gives @p to the element types of `then if c else else_expr`: those of
-/// then when the arms record alike, else a type per index that reads either
-/// arm's element. With no such type (a str and a number) it takes both arms'
+/// Gives @p to the element types of a value that is one of @p arms: those of
+/// the first when the arms record alike, else a type per index that reads any
+/// arm's element. With no such type (a str and a number) it takes every arm's
 /// entries, so a read sees the mix and is refused.
 static void join_list_arms(
   element_type_registry &registry,
-  const exprt &then,
-  const exprt &else_expr,
+  const exprt::operandst &arms,
   const std::string &to)
 {
-  if (list_arms_record_alike(registry, then, else_expr))
-    registry.assign_from(then.identifier().as_string(), to);
-  else if (
-    then.is_symbol() && else_expr.is_symbol() &&
-    !registry.assign_join(
-      then.identifier().as_string(), else_expr.identifier().as_string(), to))
+  std::vector<std::string> ids;
+  for (const exprt &arm : arms)
   {
-    const std::string a = then.identifier().as_string();
-    const std::string b = else_expr.identifier().as_string();
+    if (!arm.is_symbol())
+      return;
+    ids.push_back(arm.identifier().as_string());
+  }
+  if (std::all_of(arms.begin() + 1, arms.end(), [&](const exprt &arm) {
+        return list_arms_record_alike(registry, arms.front(), arm);
+      }))
+    registry.assign_from(ids.front(), to);
+  else if (!registry.assign_join(ids, to))
+  {
     std::vector<typet> types;
-    for (const std::string &id : {a, b})
+    for (const std::string &id : ids)
       if (const auto *entries = registry.find(id))
         for (const auto &e : *entries)
           types.push_back(e.second);
-    if (element_type_registry::mixes_str_and_number(types))
-    {
-      registry.assign_from(a, to);
-      registry.append_from(b, to);
-    }
+    if (!element_type_registry::mixes_str_and_number(types))
+      return;
+    registry.assign_from(ids.front(), to);
+    for (size_t i = 1; i < ids.size(); ++i)
+      registry.append_from(ids[i], to);
   }
+}
+
+/// Gives \p result, a list that holds the value of an and/or, the element types
+/// of the \p operands, one of which it is.
+void python_converter::record_boolop_list(
+  const exprt &result,
+  const exprt::operandst &operands)
+{
+  if (type_handler::is_list_type(result.type()))
+    join_list_arms(
+      element_type_registry_, operands, result.identifier().as_string());
 }
 
 /// The list arm of `None if c else xs` (or `xs if c else None`): the None arm
@@ -8524,8 +8549,7 @@ void python_converter::propagate_list_type_info(
   else if (rhs.id() == "if")
     join_list_arms(
       element_type_registry_,
-      to_if_expr(rhs).true_case(),
-      to_if_expr(rhs).false_case(),
+      {to_if_expr(rhs).true_case(), to_if_expr(rhs).false_case()},
       lhs_identifier);
 
   // When rhs is dict_sym.keys / dict_sym.values (a member expression
@@ -8780,11 +8804,14 @@ bool python_converter::try_bound_method_store(
     throw std::runtime_error(
       "storing a bound method in typed attribute '" +
       target["attr"].get<std::string>() + "' is not supported");
-  const std::string id = bound_method_id(
-                           current_class_name_,
-                           value["attr"].get<std::string>(),
-                           current_function_name())
-                           .value();
+  // A constructor is converted under the name of its class.
+  const std::string &function_name = current_function_name();
+  const std::string id =
+    bound_method_id(
+      current_class_name_,
+      value["attr"].get<std::string>(),
+      function_name == current_class_name_ ? "__init__" : function_name)
+      .value();
   const symbolt *method = find_symbol(id);
   const exprt function =
     method ? symbol_expr(*method) : symbol_exprt(id, code_typet());
@@ -8861,7 +8888,7 @@ static void fit_numpy_string_store(const exprt &lhs, exprt &rhs)
   const std::size_t width = fitted.operands().size() - 1;
   for (std::size_t i = 0; i < width && i < rhs.operands().size(); ++i)
     fitted.operands()[i] = rhs.operands()[i];
-  rhs = fitted;
+  rhs = std::move(fitted);
 }
 
 // NumPy truncates a float stored into an integer array, raising for NaN and
@@ -8958,7 +8985,7 @@ python_converter::numpy_slice_copy_source(const nlohmann::json &value) const
     return nullptr;
   const std::string base = (*source)["value"].value("id", "");
   const bool numpy_base =
-    numpy_array_symbols_.count(resolve_name_symbol_id(base)) != 0 ||
+    numpy_array_symbols_.contains(resolve_name_symbol_id(base)) ||
     find_numpy_pointer_view_info(base) != nullptr;
   return numpy_base ? source : nullptr;
 }
@@ -9129,6 +9156,30 @@ static exprt indexed_char_to_string(
   return strings.char_to_string(rhs);
 }
 
+/// The object name of the symbol that types a store to @p target, whose name is
+/// @p name. An attribute gets one that no variable can have: under its own name
+/// it would hide a function or a global of that name from the scope.
+static std::string
+target_symbol_name(const nlohmann::json &target, const std::string &name)
+{
+  const nlohmann::json *root = &target;
+  while (root->value("_type", "") == "Subscript")
+    root = &(*root)["value"];
+  return root->value("_type", "") == "Attribute" ? "." + name : name;
+}
+
+/// The variable that an assignment to @p sid binds: @p found, or the module's
+/// one, which `global s` makes `s = s.upper()` bind.
+static symbolt *bound_symbol(
+  contextt &symbols,
+  const symbol_id &sid,
+  symbolt *found,
+  bool is_global)
+{
+  return found || !is_global ? found
+                             : symbols.find_symbol(sid.global_to_string());
+}
+
 void python_converter::get_var_assign(
   const nlohmann::json &ast_node,
   codet &target_block)
@@ -9167,8 +9218,8 @@ void python_converter::get_var_assign(
   // symbol.
   bool lhs_already_declared = false;
 
-  const auto &target = (ast_node.contains("targets")) ? ast_node["targets"][0]
-                                                      : ast_node["target"];
+  const auto &target =
+    ast_node.contains("targets") ? ast_node["targets"][0] : ast_node["target"];
 
   if (
     ast_node.contains("value") && ast_node["value"].is_object() &&
@@ -9301,12 +9352,12 @@ void python_converter::get_var_assign(
       // Rebinding a bare variable `v` makes its previously-tracked attributes
       // (`v.attr`) refer to the old object; drop them so a later `v.attr` read
       // can't reuse a stale class.
-      if (path.find('.') == std::string::npos)
+      if (!path.contains('.'))
       {
         const std::string prefix = path + ".";
         for (auto it = flow_class_map_.begin(); it != flow_class_map_.end();)
         {
-          if (it->first.rfind(prefix, 0) == 0)
+          if (it->first.starts_with(prefix))
             it = flow_class_map_.erase(it);
           else
             ++it;
@@ -9409,7 +9460,7 @@ void python_converter::get_var_assign(
   {
     // Extract name and set in symbol ID
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     annotated_name = name;
 
@@ -9440,37 +9491,33 @@ void python_converter::get_var_assign(
     // return type (needs checking against the actual RHS type).
     exprt rhs;
     if (
-      (sid.to_string().find("@F") != std::string::npos &&
-       sid.to_string().find("@C") == std::string::npos) ||
+      (sid.to_string().contains("@F") && !sid.to_string().contains("@C")) ||
       module_scope_rhs_needs_type_probe(ast_node))
     {
       is_right = true;
-      if (!ast_node["value"].is_null())
+      // This RHS build only exists to probe rhs.type() for the Any/char*
+      // string adjustment below; the value is discarded and the real RHS is
+      // built again later. Skip it for kinds whose type is statically known
+      // and never a char* string, otherwise get_expr emits the whole
+      // construction a second time as dead code. Dict literals were already
+      // skipped (handled specially later); list literals and comprehensions
+      // matter most — eliding their dead duplicate roughly halves
+      // list-construction cost on construction-heavy programs (#5121). Calls
+      // are skipped too, to avoid re-running their side effects (e.g. a
+      // second list.pop()).
+      if (
+        (!ast_node["value"].is_null()) &&
+        (!rhs_skips_type_probe(ast_node["value"])) &&
+        (ast_node["value"].value("_type", std::string()) != "Call"))
       {
-        // This RHS build only exists to probe rhs.type() for the Any/char*
-        // string adjustment below; the value is discarded and the real RHS is
-        // built again later. Skip it for kinds whose type is statically known
-        // and never a char* string, otherwise get_expr emits the whole
-        // construction a second time as dead code. Dict literals were already
-        // skipped (handled specially later); list literals and comprehensions
-        // matter most — eliding their dead duplicate roughly halves
-        // list-construction cost on construction-heavy programs (#5121). Calls
-        // are skipped too, to avoid re-running their side effects (e.g. a
-        // second list.pop()).
-        if (!rhs_skips_type_probe(ast_node["value"]))
-        {
-          if (ast_node["value"].value("_type", std::string()) != "Call")
-          {
-            // Discarded probe: suppress the ZeroDivisionError guard so a
-            // division here is not emitted (and its divisor not evaluated) an
-            // extra time; the real RHS build below emits it once.
-            rhs = probe_rhs_type(ast_node["value"], [&] {
-              return get_rhs_with_dict_resolution(
-                ast_node, current_element_type);
-            });
-          }
-        }
+        // Discarded probe: suppress the ZeroDivisionError guard so a
+        // division here is not emitted (and its divisor not evaluated) an
+        // extra time; the real RHS build below emits it once.
+        rhs = probe_rhs_type(ast_node["value"], [&] {
+          return get_rhs_with_dict_resolution(ast_node, current_element_type);
+        });
       }
+
       is_right = false;
     }
 
@@ -9628,12 +9675,13 @@ void python_converter::get_var_assign(
 
     // Normal assignment handling
     std::string name = extract_target_name(target);
-    sid.set_object(name);
+    sid.set_object(target_symbol_name(target, name));
     redirect_nonlocal(sid);
     lhs_symbol = resolve_subscript_base_symbol(
-      target, name, symbol_table_.find_symbol(sid.to_string()));
+      target, sid.get_object(), symbol_table_.find_symbol(sid.to_string()));
 
     bool is_global = is_global_variable(sid);
+    lhs_symbol = bound_symbol(symbol_table_, sid, lhs_symbol, is_global);
 
     reject_copied_numpy_view_in_container(ast_node, {"Dict"});
 
@@ -9819,7 +9867,7 @@ void python_converter::get_var_assign(
       codet code_expr("expression");
       code_expr.operands().push_back(rhs);
       code_declt decl(symbol_expr(*lhs_symbol));
-      decl.location() = location_begin;
+      decl.location() = std::move(location_begin);
 
       target_block.copy_to_operands(code_expr);
       target_block.copy_to_operands(decl);
@@ -10054,7 +10102,7 @@ void python_converter::get_var_assign(
     {
       // V.3: build the always-fail assert condition in IREP2.
       code_assertt type_assert(migrate_expr_back(gen_false_expr()));
-      type_assert.location() = location_begin;
+      type_assert.location() = std::move(location_begin);
       type_assert.location().comment(
         "Type violation: incompatible types in assignment");
       target_block.copy_to_operands(type_assert);
@@ -10114,7 +10162,7 @@ void python_converter::get_var_assign(
       decl.location() = location_begin;
       target_block.copy_to_operands(decl);
       code_assignt store(symbol_expr(*lhs_symbol), rhs);
-      store.location() = location_begin;
+      store.location() = std::move(location_begin);
       target_block.copy_to_operands(store);
       if (type_assertions_enabled() && can_emit_annotation_check)
         get_typechecker().emit_type_annotation_assertion(
@@ -10184,7 +10232,7 @@ void python_converter::get_var_assign(
 
     python_list(*this, target).record_item_type(lhs, rhs, target_block);
     code_assignt code_assign(lhs, rhs);
-    code_assign.location() = location_begin;
+    code_assign.location() = std::move(location_begin);
     target_block.copy_to_operands(code_assign);
     reject_nonconstant_numpy_view_write(target);
     if (
@@ -10212,7 +10260,7 @@ void python_converter::get_var_assign(
     lhs_symbol->set_value(migrate_expr(gen_zero(current_element_type, true)));
 
     code_declt decl(symbol_expr(*lhs_symbol));
-    decl.location() = location_begin;
+    decl.location() = std::move(location_begin);
     target_block.copy_to_operands(decl);
   }
 
@@ -10226,32 +10274,32 @@ typet python_converter::resolve_variable_type(
   std::string function = loc.get_function().as_string();
   nlohmann::json decl_node = find_var_decl(var_name, function, *ast_json);
 
-  if (!decl_node.empty())
+  if (
+    (!decl_node.empty()) &&
+    (decl_node.contains("annotation") && !decl_node["annotation"].is_null()))
+
   {
-    if (decl_node.contains("annotation") && !decl_node["annotation"].is_null())
+    const auto &annotation = decl_node["annotation"];
+
+    try
     {
-      const auto &annotation = decl_node["annotation"];
+      // Handle rich annotations such as Union, Optional, module attributes,
+      // etc. via the unified helper.
+      return get_type_from_annotation(annotation, decl_node);
+    }
+    catch (const std::exception &e)
+    {
+      log_warning(
+        "Failed to resolve complex annotation for '{}': {}. Falling back to "
+        "simple identifier lookup.",
+        var_name,
+        e.what());
+    }
 
-      try
-      {
-        // Handle rich annotations such as Union, Optional, module attributes,
-        // etc. via the unified helper.
-        return get_type_from_annotation(annotation, decl_node);
-      }
-      catch (const std::exception &e)
-      {
-        log_warning(
-          "Failed to resolve complex annotation for '{}': {}. Falling back to "
-          "simple identifier lookup.",
-          var_name,
-          e.what());
-      }
-
-      if (annotation.contains("id"))
-      {
-        std::string type_annotation = annotation["id"].get<std::string>();
-        return type_handler_.get_typet(type_annotation);
-      }
+    if (annotation.contains("id"))
+    {
+      std::string type_annotation = annotation["id"].get<std::string>();
+      return type_handler_.get_typet(type_annotation);
     }
   }
 
@@ -10375,7 +10423,7 @@ void python_converter::get_compound_assign(
   {
     static const std::set<std::string> tagged_ops = {"Add", "Sub", "Div"};
     std::string op_type = ast_node["op"]["_type"].get<std::string>();
-    if (is_tagged && !tagged_ops.count(op_type))
+    if (is_tagged && !tagged_ops.contains(op_type))
       throw std::runtime_error(
         "operator '" + op_type +
         "' on a dynamically-typed variable is not yet supported");
@@ -10475,7 +10523,7 @@ void python_converter::get_compound_assign(
     }
 
     code_assignt code_assign(lhs, concatenated);
-    code_assign.location() = loc;
+    code_assign.location() = std::move(loc);
     target_block.copy_to_operands(code_assign);
 
     // Reset RHS flag
@@ -10511,7 +10559,7 @@ static bool contains_scope_or_declaration(const nlohmann::json &node)
     "Lambda",
     "Global",
     "Nonlocal"};
-  return (node.is_object() && kinds.count(node.value("_type", "")) != 0) ||
+  return (node.is_object() && kinds.contains(node.value("_type", ""))) ||
          std::any_of(node.begin(), node.end(), [](const auto &child) {
            return child.is_structured() && contains_scope_or_declaration(child);
          });
@@ -10663,7 +10711,8 @@ codet python_converter::get_compound_store(
 // no common type to select between; truncating one proved #8239 wrongly.
 static const typet &common_array_type(const typet &a, const typet &b)
 {
-  BigInt a_size, b_size;
+  BigInt a_size;
+  BigInt b_size;
   if (
     a.subtype() != b.subtype() || to_integer(to_array_type(a).size(), a_size) ||
     to_integer(to_array_type(b).size(), b_size) || a_size != b_size)
@@ -10748,7 +10797,7 @@ bool python_converter::contains_nested_scope_named_expr(
 {
   static const std::set<std::string> scopes = {
     "Lambda", "ListComp", "SetComp", "DictComp", "GeneratorExp"};
-  if (node.is_object() && scopes.count(node.value("_type", "")))
+  if (node.is_object() && scopes.contains(node.value("_type", "")))
     return contains_named_expr(node);
   if (node.is_object() || node.is_array())
     for (const auto &child : node)
@@ -11099,9 +11148,6 @@ codet lower_while_with_condition_prelude(
   const exprt &orelse,
   const locationt &location)
 {
-  expr2tc cond2;
-  migrate_expr(cond, cond2);
-
   code_blockt exit_block;
   if (!orelse.id_string().empty())
     exit_block.copy_to_operands(orelse);
@@ -11110,8 +11156,8 @@ codet lower_while_with_condition_prelude(
   exit_block.copy_to_operands(break_stmt);
 
   code_ifthenelset exit_if;
-  exit_if.cond() = migrate_expr_back(not2tc(cond2));
-  exit_if.then_case() = exit_block;
+  exit_if.cond() = python_expr::build_not(cond);
+  exit_if.then_case() = std::move(exit_block);
   exit_if.location() = location;
 
   code_blockt loop_body = prelude;
@@ -11254,7 +11300,7 @@ static void copy_list_arm_types(
   if (then_is_none != else_is_none && value_arm.is_symbol())
     registry.assign_from(value_arm.identifier().as_string(), result_id);
   else
-    join_list_arms(registry, then, else_expr, result_id);
+    join_list_arms(registry, {then, else_expr}, result_id);
 }
 
 exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
@@ -11276,6 +11322,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   const loop_depth_guard loop_guard(numpy_loop_depth_, is_while);
   str_value_scope_guard test_guard(
     symbol_table_, str_valued_symbols_, is_while, is_while);
+
+  const restore_on_exit<decltype(tested_boolops_)> tested_scope(
+    tested_boolops_, boolops_tested_by(ast_node["test"]));
 
   // Copy current type
   typet t = current_element_type;
@@ -11359,12 +11408,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
     exprt overall_cond = cond_tmp;
     if (is_wrapped_in_unary)
-    {
-      // V.3: build the unary-not condition in IREP2.
-      expr2tc ct2;
-      migrate_expr(cond_tmp, ct2);
-      overall_cond = migrate_expr_back(not2tc(ct2));
-    }
+      overall_cond = python_expr::build_not(cond_tmp);
 
     exprt body_expr;
     if (ast_node["body"].is_array())
@@ -11381,12 +11425,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
     // call and a break at the top of its body (#11852).
     code_fort for_code;
     for_code.init() = call_stmts;
-    for_code.cond() = overall_cond;
-    for_code.iter() = call_stmts;
+    for_code.cond() = std::move(overall_cond);
+    for_code.iter() = std::move(call_stmts);
     for_code.body() = to_code(body_expr);
-    for_code.location() = location;
+    for_code.location() = std::move(location);
     transformed.copy_to_operands(for_code);
-    current_element_type = t;
+    current_element_type = std::move(t);
     return transformed;
   }
 
@@ -11435,9 +11479,9 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       side_effect_expr_function_callt side_effect;
       side_effect.function() = code.function();
       side_effect.arguments() = code.arguments();
-      side_effect.type() = return_type;
+      side_effect.type() = std::move(return_type);
       side_effect.location() = code.location();
-      value_expr = side_effect;
+      value_expr = std::move(side_effect);
     }
 
     const locationt value_location = get_location_from_decl(value_node);
@@ -11518,19 +11562,12 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
         if (is_and)
           short_circuit_if.cond() = result_expr;
         else
-        {
-          // V.1k keystone: `not result` over the bool short-circuit accumulator
-          // (a symbol) built in IREP2 (exact not2tc round-trip, matching the
-          // not2tc uses above).
-          expr2tc result2;
-          migrate_expr(result_expr, result2);
-          short_circuit_if.cond() = migrate_expr_back(not2tc(result2));
-        }
+          short_circuit_if.cond() = python_expr::build_not(result_expr);
         short_circuit_if.then_case() = next_operand_block;
         current_block->copy_to_operands(short_circuit_if);
       }
 
-      cond = result_expr;
+      cond = std::move(result_expr);
     }
   }
   else if (test_type == "BoolOp" && !model_mode)
@@ -11566,7 +11603,7 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
 
       // Create declaration for temporary
       code_declt temp_decl(temp_var_expr);
-      temp_decl.location() = location;
+      temp_decl.location() = std::move(location);
 
       // Set the LHS of the function call
       if (!func_call.type().is_empty())
@@ -11627,11 +11664,11 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   {
     locationt loc = get_location_from_decl(ast_node["test"]);
     cond = complex_to_bool_expr(cond);
-    cond.location() = loc;
+    cond.location() = std::move(loc);
   }
 
   // Recover type
-  current_element_type = t;
+  current_element_type = std::move(t);
   current_block = enclosing_block;
 
   // Declares the flagged variable's tagged-object symbol before either
@@ -11656,7 +11693,8 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
   // must run only when that branch is taken. Capture each branch's side effects
   // into its own block so they can be guarded by the condition below, instead
   // of leaking unconditionally into the enclosing block.
-  code_blockt then_side_effects, else_side_effects;
+  code_blockt then_side_effects;
+  code_blockt else_side_effects;
 
   // Skip the 'then' block when the condition evaluates to false.
   if (cond.is_constant() && cond.value() == "false" && type != "IfExp")
@@ -11794,10 +11832,10 @@ exprt python_converter::get_conditional_stm(const nlohmann::json &ast_node)
       else_side_effects.copy_to_operands(else_assign);
 
       code_ifthenelset guard;
-      guard.location() = location;
-      guard.cond() = cond;
-      guard.then_case() = then_side_effects;
-      guard.else_case() = else_side_effects;
+      guard.location() = std::move(location);
+      guard.cond() = std::move(cond);
+      guard.then_case() = std::move(then_side_effects);
+      guard.else_case() = std::move(else_side_effects);
       current_block->copy_to_operands(guard);
 
       return result_expr;
@@ -12008,11 +12046,11 @@ bool python_converter::is_copied_numpy_view_local(const std::string &name) const
     root_name_from_numpy_view_copy_expr(decl["value"]);
   const std::string root_id =
     root_name.empty() ? std::string() : resolve_name_symbol_id(root_name);
-  if (!root_id.empty() && numpy_pointer_view_info_.count(root_id) != 0)
+  if (!root_id.empty() && numpy_pointer_view_info_.contains(root_id))
     return false;
   const bool root_is_tracked_numpy =
-    !root_id.empty() && (numpy_array_symbols_.count(root_id) != 0 ||
-                         numpy_view_copy_sources_.count(root_id) != 0);
+    !root_id.empty() && (numpy_array_symbols_.contains(root_id) ||
+                         numpy_view_copy_sources_.contains(root_id));
   return root_is_tracked_numpy || is_numpy_module_param(root_name);
 }
 
@@ -12240,7 +12278,7 @@ void python_converter::get_return_statements(
     // Handle bare return statement (return with no value)
     locationt location = get_location_from_decl(ast_node);
     code_returnt return_code;
-    return_code.location() = location;
+    return_code.location() = std::move(location);
 
     if (type_handler_.is_tagged_scalar_type(current_func_return_type_))
       throw std::runtime_error(
@@ -12416,8 +12454,8 @@ void python_converter::get_return_statements(
 
     // Return the temporary variable
     code_returnt return_code;
-    return_code.return_value() = ret_expr;
-    return_code.location() = location;
+    return_code.return_value() = std::move(ret_expr);
+    return_code.location() = std::move(location);
     target_block.copy_to_operands(return_code);
   }
   else
@@ -12480,8 +12518,8 @@ void python_converter::get_return_statements(
       check_float_fits_int_return(ast_node, return_value, target_block);
 
     code_returnt return_code;
-    return_code.return_value() = return_value;
-    return_code.location() = location;
+    return_code.return_value() = std::move(return_value);
+    return_code.location() = std::move(location);
     target_block.copy_to_operands(return_code);
   }
 }
@@ -12632,13 +12670,16 @@ exprt python_converter::get_block(
   if (block_nesting_ >= 2)
     flow_class_map_.clear();
 
-  code_blockt block, *old_block = current_block;
+  code_blockt block;
+  code_blockt *old_block = current_block;
   current_block = &block;
 
   // Iterate over block statements
-  for (auto &raw_element : ast_block)
+  for (const auto &raw_element : ast_block)
   {
-    nlohmann::json rewritten_element, adapted_element, hoisted_element;
+    nlohmann::json rewritten_element;
+    nlohmann::json adapted_element;
+    nlohmann::json hoisted_element;
     const nlohmann::json &element = adapt_numpy_view_builtin_calls(
       hoist_unnamed_numpy_view_arguments(
         resolve_numpy_view_containers(raw_element, rewritten_element),
@@ -12715,6 +12756,7 @@ exprt python_converter::get_block(
 
       current_element_type = bool_type();
       asserted_test_ = &element["test"];
+      tested_boolops_ = boolops_tested_by(element["test"]);
       exprt test = get_expr(element["test"]);
       asserted_test_ = nullptr;
       // An object asserted directly is truth-tested like any condition, so a
@@ -12787,7 +12829,7 @@ exprt python_converter::get_block(
         test.operands()[0].id() == "code" &&
         test.operands()[0].get("statement") == "function_call")
       {
-        func_call_expr = &test.operands()[0];
+        func_call_expr = test.operands().data();
         is_negated = true;
       }
 
@@ -12982,7 +13024,7 @@ exprt python_converter::get_static_array(
   exprt list = gen_zero(shape);
 
   unsigned int i = 0;
-  for (auto &e : arr["elts"])
+  for (const auto &e : arr["elts"])
   {
     exprt element_expr = get_expr(e);
     if (typed && e.value("_type", "") != "List")

@@ -6,7 +6,7 @@ void convert(const goto_programt::instructiont &instruction, irept &irep)
 {
   irep.code(migrate_expr_back(instruction.code));
 
-  if (instruction.function != "")
+  if (!instruction.function.empty())
     irep.function(instruction.function);
 
   if (instruction.location.is_not_nil())
