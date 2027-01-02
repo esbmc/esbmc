@@ -9195,7 +9195,7 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
   `union_transmute_bool_invalid_fail` reads in the other direction: `ASSERT !(rust_uninit && ...) // read of uninitialised memory`, `ASSIGN const#11=(unsigned char)(*const#10)`,
   `ASSERT const#11 <= 1 // read of an invalid value`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4764/4764, Z3 4.13.3 4733/4733; 31 are pinned to Bitwuzla. 4 of these runs ran out of time beside other jobs and pass alone in 53 to 192 s:
-  `memrchr_rfind_pass` (both), and `float_log_pass` and `string_remove_matches_shift_fail` (Z3). That was before the last 8 of the 45 and a merge of master; the runs after those, and the unit tests, are pending. Built with LLVM 18.1.3.
+  `memrchr_rfind_pass` (both), and `float_log_pass` and `string_remove_matches_shift_fail` (Z3). That was before the last 8 of the 45 and a merge of master; after it 434 fixtures, those on unions, `transmute`, constants, statics and `from_raw` of a `Box`, pass under both. Unit tests: 1047/1047. Built with LLVM 18.1.3.
 - The driver writes the same MIR as master's, or the same rejection, for the other 4724 fixtures.
 - Oracles: the native run agrees with 31 of 41, the 20 passing ones (on every input, but those with wider inputs on boundary and 10000 random ones) and the 11 `_fail` ones that panic, these also with the counterexamples of Z3.
   The other 10 have undefined behaviour and no panic; Miri (nightly-2026-05-02, one to four inputs each) reports all 10 for the reason ESBMC gives, and nothing in the 20.
