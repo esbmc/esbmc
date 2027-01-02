@@ -1,0 +1,5 @@
+regression/python/pop_from_attribute
+regression/python/pop_from_attribute_kinds
+regression/python/pop_from_attribute_unannotated
+regression/python/pop_from_attribute_fail
+regression/python/pop_from_attribute_other_type_fail
