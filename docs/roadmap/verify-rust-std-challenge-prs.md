@@ -5805,3 +5805,7 @@ the table was measured with. Measured 2027-01-02 on this PR merged with master `
 
 Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
 verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.
+
+### Native Rust frontend: padding read through a pointer that was not cast (esbmc#14742)
+
+Status: in progress (this PR, `vrs/fix-14742-padding-without-cast`). Chosen by the rule that a wrong verdict outranks a missing feature, and named next by the entry of esbmc#14723.
