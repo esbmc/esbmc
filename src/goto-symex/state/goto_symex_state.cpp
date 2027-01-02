@@ -797,7 +797,9 @@ bool goto_symex_statet::constant_propagation(const expr2tc &expr) const
  * unpropagated against 46s carried. Above this many elements, leave it
  * unpropagated exactly as before #7597. The aggregates #7597 is about are far
  * smaller -- the reporter's PLC state is four scalars and two 6-element
- * arrays. */
+ * arrays. A `with` chain is walked by its length, so for one the bound counts
+ * the symbolic updates: a heap array is an array of bytes, and counts few of
+ * its objects per 64 elements (#14464). */
 static constexpr unsigned pinned_array_bound = 64;
 
 /// The value to carry for the refused @p value, which @p read denotes: its own
@@ -1271,6 +1273,23 @@ static expr2tc pin_chain_updates(
   return state.constant_propagation(rebuilt) ? rebuilt : expr2tc();
 }
 
+/// Whether the array @p l2_lhs is small enough, or the chain @p rhs of updates
+/// to it short enough, to carry.
+static bool within_pinned_bound(const expr2tc &rhs, const expr2tc &l2_lhs)
+{
+  const std::optional<BigInt> elems = array_element_count(l2_lhs->type);
+  if (!elems || *elems <= pinned_array_bound || !is_with2t(rhs))
+    return elems && *elems <= pinned_array_bound;
+
+  unsigned symbolic = 0;
+  for (const expr2tc *e = &rhs; is_with2t(*e); e = &to_with2t(*e).source_value)
+    if (
+      !is_constant_expr(to_with2t(*e).update_value) &&
+      ++symbolic > pinned_array_bound)
+      return false;
+  return true;
+}
+
 expr2tc goto_symex_statet::pin_symbolic_updates(
   const expr2tc &rhs,
   const expr2tc &l2_lhs) const
@@ -1286,12 +1305,8 @@ expr2tc goto_symex_statet::pin_symbolic_updates(
   if (no_propagation)
     return expr2tc();
 
-  if (is_array_type(l2_lhs))
-  {
-    const std::optional<BigInt> elems = array_element_count(l2_lhs->type);
-    if (!elems || *elems > pinned_array_bound)
-      return expr2tc();
-  }
+  if (is_array_type(l2_lhs) && !within_pinned_bound(rhs, l2_lhs))
+    return expr2tc();
 
   // The literal branch has no opt-out of its own to inherit, so take it here
   // for both.
