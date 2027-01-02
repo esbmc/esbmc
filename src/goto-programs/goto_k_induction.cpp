@@ -638,14 +638,8 @@ struct entry_flagst
 {
   /// Where the flags go; null when every loop is assumed to be entered.
   contextt *context;
-  /// Each flagged loop's head and its flag, when the caller wants them; only
-  /// library helpers' loops are flagged then.
+  /// Each flagged loop's head and its flag, when the caller wants them.
   loop_entry_flagst *entered;
-
-  bool flags(const goto_functiont &function) const
-  {
-    return context && (!entered || function.body.hide);
-  }
   symbol_generator names{"c:@__ESBMC_kind_entry$"};
 
   expr2tc fresh()
@@ -872,7 +866,7 @@ void transform_loop(
   // call.
   marked_branchst cache;
   guardst guards;
-  const bool can_flag = entry_flags.flags(goto_function);
+  const bool can_flag = entry_flags.context != nullptr;
   const head_conditionst at_head = head_guards(
     goto_function.body, loop_head, loop_exit, address_taken, can_flag);
   get_entry_cond_rec(loop_head, loop_exit, at_head, guards, cache);
@@ -901,13 +895,14 @@ void transform_loop(
   // The first head sees the state before the loop, so an invariant that holds
   // there holds at every head. A jump into the body starts elsewhere.
   std::vector<std::pair<expr2tc, expr2tc>> held;
-  if (entry_flags.flags(goto_function) && entry_jumps.empty())
+  if (can_flag && entry_jumps.empty())
     for (const expr2tc &invariant : at_head.invariants)
       held.emplace_back(entry_flags.fresh(), invariant);
 
   // Create the nondet assignments on the beginning of the loop
   make_nondet_assign(goto_function, loop_head, havocs, flag, entry, held);
-  if (entry_flags.entered && !is_nil_expr(flag))
+  // A jump into the body leaves the flag as the last pass over the head set it.
+  if (entry_flags.entered && !is_nil_expr(flag) && entry_jumps.empty())
     (*entry_flags.entered)[&*loop_head] = flag;
 
   // Assume the loop entry condition before going into the loop
@@ -929,11 +924,13 @@ struct targetst
   bool nondet = false;
 };
 
-targetst
-targets_of(andersent &points_to, const loopst &loop, const expr2tc &ptr)
+targetst targets_of(
+  andersent &points_to,
+  goto_programt::const_targett location,
+  const expr2tc &ptr)
 {
   value_setst::valuest values;
-  points_to.get_values(loop.get_original_loop_head(), ptr, values);
+  points_to.get_values(location, ptr, values);
   targetst t;
   for (const expr2tc &v : values)
   {
@@ -951,6 +948,64 @@ targets_of(andersent &points_to, const loopst &loop, const expr2tc &ptr)
       t.anything = true;
   }
   return t;
+}
+
+targetst
+targets_of(andersent &points_to, const loopst &loop, const expr2tc &ptr)
+{
+  return targets_of(points_to, loop.get_original_loop_head(), ptr);
+}
+
+/// Whether a pointer may hold the address of a function, as far as the
+/// points-to sets tell functions from other objects.
+bool may_hold_function(const targetst &t)
+{
+  return !t.named.empty() || t.heap || t.anything;
+}
+
+/// Whether the program compares an unconstrained pointer with one that may hold
+/// a function. Symex resolves the first to that function under an assumption
+/// that they are equal, and the points-to sets do not.
+bool compares_nondet_with_function(
+  const goto_functionst &goto_functions,
+  andersent &points_to)
+{
+  bool found = false;
+  forall_goto_functions (it, goto_functions)
+    forall_goto_program_instructions (i, it->second.body)
+      for (const expr2tc &e : {i->code, i->guard})
+        for_each_subexpr(e, [&](const expr2tc &sub) {
+          if (found || (!is_equality2t(sub) && !is_notequal2t(sub)))
+            return;
+          const targetst x = targets_of(points_to, i, *sub->get_sub_expr(0));
+          const targetst y = targets_of(points_to, i, *sub->get_sub_expr(1));
+          found = (x.nondet && may_hold_function(y)) ||
+                  (y.nondet && may_hold_function(x));
+        });
+  return found;
+}
+
+/// Marks the calls through a pointer that no function flows into, which symex
+/// skips in the base case too.
+void mark_calls_without_target(
+  goto_functionst &goto_functions,
+  andersent &points_to)
+{
+  const bool nondet_resolves =
+    compares_nondet_with_function(goto_functions, points_to);
+  Forall_goto_functions (it, goto_functions)
+    Forall_goto_program_instructions (i, it->second.body)
+    {
+      if (!i->is_function_call())
+        continue;
+      const expr2tc &function = to_code_function_call2t(i->code).function;
+      if (!is_dereference2t(function))
+        continue;
+      const targetst t =
+        targets_of(points_to, i, to_dereference2t(function).value);
+      i->never_has_target =
+        !may_hold_function(t) && !(t.nondet && nondet_resolves);
+    }
 }
 
 bool names(const loopst::loop_varst &vars, const irep_idt &name)
@@ -3698,6 +3753,7 @@ bool goto_k_induction(
   // havoc a transformed loop gains would widen every later query to TOP.
   andersent points_to;
   points_to(goto_functions);
+  mark_calls_without_target(goto_functions, points_to);
   const auto reachable = reachable_functions(goto_functions);
   const auto address_taken = address_taken_symbols(goto_functions);
   const loop_shapest shapes(goto_functions);

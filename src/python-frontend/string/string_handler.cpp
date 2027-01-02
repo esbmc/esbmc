@@ -2720,7 +2720,7 @@ static bool resolve_join_iterable(
 static bool is_runtime_list_iterable(const nlohmann::json &arg)
 {
   const std::string type = arg.value("_type", "");
-  if (type == "Name" || type == "BinOp")
+  if (type == "Name" || type == "BinOp" || type == "Attribute")
     return true;
   if (type != "Call" || !arg.contains("func"))
     return false;

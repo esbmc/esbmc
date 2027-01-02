@@ -13,7 +13,7 @@ import ast
 import itertools
 
 from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, name_loads,
-                                        parent_map, stored_names)
+                                        names_in, parent_map, stored_names)
 from preprocessor.rejection import refuse_unsupported
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -107,7 +107,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
         self.free = {n.id for n in names} - targets
         if isinstance(self.value, ast.GeneratorExp):
             source = self.value.generators[0].iter
-            self.free |= {n.id for n in ast.walk(source) if isinstance(n, ast.Name)}
+            self.free |= names_in(source)
 
     def _ancestors(self, node):
         """The nodes around `node`, innermost first, up to a statement after the binding in

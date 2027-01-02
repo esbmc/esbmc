@@ -392,7 +392,13 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
-  std::optional<exprt> isinstance_list_item(const exprt &obj) const;
+  std::optional<exprt>
+  isinstance_list_item(const exprt &obj, const std::string &type_name) const;
+  exprt list_kind_check(const exprt &list, const std::string &type_name) const;
+  exprt refine_list_kind(
+    const exprt &is_type,
+    const exprt &obj,
+    const std::string &type_name) const;
   std::optional<exprt> str_isinstance(
     const exprt &obj,
     const typet &expected_type,
@@ -681,6 +687,7 @@ private:
   bool receiver_is_tracked_numpy_view(const std::string &recv_type) const;
   bool receiver_is_binop_or_list_symbol() const;
   bool receiver_class_defines_method(const std::string &method_name) const;
+  bool names_user_function() const;
   bool is_user_def_named_like_builtin() const;
 
   /// The callee's symbol. An instance method of no known class has none: it
@@ -722,6 +729,9 @@ private:
   bool refuse_skipped_ordering(const typet &t) const;
   /// The same for each element type recorded for @p list_id.
   bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// Raises the TypeError of ordering the items of @p list_id when they are
+  /// instances of classes that have no order and there are two or more.
+  void raise_on_unordered_items(const std::string &list_id) const;
   /// The type of the tuples recorded for @p list_id, or nullopt when it holds
   /// no tuple. Throws when its elements differ in type.
   std::optional<typet> sorted_tuple_type(const std::string &list_id) const;

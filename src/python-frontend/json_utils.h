@@ -276,10 +276,15 @@ class_copies_of(const JsonType &module, const std::string &cls)
   return copies;
 }
 
+/// Whether \p node defines the function \p func_name at any depth, or as a
+/// method if \p methods.
 template <typename JsonType>
-bool search_function_in_ast(const JsonType &node, const std::string &func_name)
+bool search_function_in_ast(
+  const JsonType &node,
+  const std::string &func_name,
+  bool methods = true)
 {
-  if (!node.is_object())
+  if (!node.is_object() || (!methods && node.value("_type", "") == "ClassDef"))
     return false;
 
   // Check if this is a function definition with matching name
@@ -297,13 +302,13 @@ bool search_function_in_ast(const JsonType &node, const std::string &func_name)
     {
       for (const auto &item : value)
       {
-        if (search_function_in_ast(item, func_name))
+        if (search_function_in_ast(item, func_name, methods))
           return true;
       }
     }
     else if (value.is_object())
     {
-      if (search_function_in_ast(value, func_name))
+      if (search_function_in_ast(value, func_name, methods))
         return true;
     }
   }

@@ -1,0 +1,4 @@
+regression/python/property_setter
+regression/python/property_setter_fail
+regression/python/property_setter_shared_refused
+regression/python/property_setter_redefined_refused

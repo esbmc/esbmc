@@ -4,6 +4,7 @@
 #include <util/expr/expr_util.h>
 #include <util/expr/type_byte_size.h>
 #include <util/symtab/namespace.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <algorithm>
 #include <unordered_set>
@@ -91,6 +92,12 @@ lvalue_legacy_type(const expr2tc &e, const namespacet &ns, bool &atomic)
       pointer_base(to_dereference2t(e).value), ns, pointer_atomic));
     if (src.is_array() || src.is_pointer())
       t = src.subtype();
+    // An access cast to another type, as in container_of, is not one to the
+    // pointee.
+    if (
+      t.is_not_nil() &&
+      ns.follow(migrate_type(ns.follow(t))) != ns.follow(e->type))
+      t = typet();
   }
   atomic = atomic || t.get_bool("#atomic");
   return t;

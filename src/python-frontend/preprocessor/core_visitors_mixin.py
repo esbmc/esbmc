@@ -1,13 +1,37 @@
 import ast
+import builtins
 import copy
 import keyword
 from collections import Counter
 
-from preprocessor.binding_sites import has_yield, mentions
+from preprocessor.binding_sites import has_yield, mentions, names_in
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
 # pylint: disable=import-outside-toplevel
+
+
+def _comprehension_of_pairs(value):
+    """The comprehension of `value` if it is ``dict([(k, v) for <gens>])``, else None."""
+    if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+            and value.func.id == "dict" and len(value.args) == 1 and not value.keywords):
+        return None
+    comp = value.args[0]
+    if not (isinstance(comp, (ast.ListComp, ast.GeneratorExp)) and isinstance(comp.elt, ast.Tuple)
+            and len(comp.elt.elts) == 2):
+        return None
+    return comp if not any(gen.is_async for gen in comp.generators) else None
+
+
+# The names of the variables that hold a dict comprehension's result.
+_DICT_TEMPORARY = "ESBMC_dictcomp_"
+
+
+def _is_builtin_callee(func):
+    """Whether `func` is, going by its name, a builtin or a method of a builtin type."""
+    if isinstance(func, ast.Attribute):
+        return any(hasattr(t, func.attr) for t in (dict, list, set, str, tuple, int, float))
+    return isinstance(func, ast.Name) and hasattr(builtins, func.id)
 
 
 class CallBindingError(TypeError):
@@ -283,18 +307,11 @@ class CoreVisitorsMixin:
         """
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return None
-        value = node.value
-        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
-                and value.func.id == "dict" and len(value.args) == 1 and not value.keywords):
+        comp = _comprehension_of_pairs(node.value)
+        if comp is None:
             return None
-        comp = value.args[0]
-        if not isinstance(comp, (ast.ListComp, ast.GeneratorExp)):
-            return None
-        if not (isinstance(comp.elt, ast.Tuple) and len(comp.elt.elts) == 2):
-            return None
-        if not comp.generators or any(gen.is_async for gen in comp.generators):
-            return None
-
+        if self._may_read_target(comp, node.targets[0].id):
+            return self._lower_into_temporary(node)
         target_id = node.targets[0].id
 
         # x = {}
@@ -354,7 +371,7 @@ class CoreVisitorsMixin:
         comp = copy.deepcopy(comp)
         for index, gen in enumerate(comp.generators):
             scopes = [gen.target, comp.key, comp.value] + gen.ifs + comp.generators[index + 1:]
-            for old in {n.id for n in ast.walk(gen.target) if isinstance(n, ast.Name)}:
+            for old in names_in(gen.target):
                 new = f"ESBMC_compvar_{self.listcomp_counter}_{old}"
                 self.listcomp_counter += 1
                 for scope in scopes:
@@ -449,6 +466,8 @@ class CoreVisitorsMixin:
 
         target_id = node.targets[0].id
         comp = self._rename_dictcomp_targets(comp)
+        if self._may_read_target(comp, target_id):
+            return self._lower_into_temporary(node)
 
         # x = {}
         init = ast.Assign(targets=[ast.Name(id=target_id, ctx=ast.Store())],
@@ -494,6 +513,31 @@ class CoreVisitorsMixin:
         self._assignment_call_origins.pop(target_id, None)
 
         return result
+
+    @staticmethod
+    def _may_read_target(comp, target_id):
+        """Whether evaluating `comp` may read the variable it is assigned to, as in
+        ``d = {k: v for k, v in d.items()}``: by name, or in a function of the program."""
+        if target_id.startswith(_DICT_TEMPORARY):
+            return False
+        return mentions(comp, target_id) or any(
+            isinstance(n, ast.Call) and not _is_builtin_callee(n.func) for n in ast.walk(comp))
+
+    def _lower_into_temporary(self, node):
+        """Build the dict of `node` in a temporary, as its target must keep its value until all
+        of the dict is built."""
+        target = node.targets[0]
+        tmp_id = f"{_DICT_TEMPORARY}{self.listcomp_counter}"
+        self.listcomp_counter += 1
+        node.targets = [ast.copy_location(ast.Name(id=tmp_id, ctx=ast.Store()), target)]
+        built = (self._maybe_lower_dict_from_comprehension_assign(node)
+                 or self._maybe_lower_dictcomp_over_items(node))
+        store = ast.Assign(targets=[target], value=ast.Name(id=tmp_id, ctx=ast.Load()))
+        self._copy_location_info(node, store)
+        self.ensure_all_locations(store, node)
+        stored = self.visit(store)
+        self._assignment_call_origins.pop(target.id, None)
+        return built + (stored if isinstance(stored, list) else [stored])
 
     def _annotated_assign_for_value(self, target_id, node, was_defaultdict_call):
         """The AnnAssign this assignment's value implies, or None for no annotation.
@@ -838,7 +882,7 @@ class CoreVisitorsMixin:
         for scope in ast.walk(module):
             if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 parameters = {n.arg for n in ast.walk(scope.args) if isinstance(n, ast.arg)}
-                used = {n.id for n in ast.walk(scope) if isinstance(n, ast.Name)}
+                used = names_in(scope)
                 outer |= used - parameters - self._locally_bound_names(scope)
         changes = Counter(name for node in ast.walk(module)
                           for name in self._literals_changed_by(node))
@@ -1959,6 +2003,29 @@ class CoreVisitorsMixin:
         node.value = placeholder
         return node.targets[0].id
 
+    # The builtins that iterate over one argument, for which a dict is its keys.
+    _ITERATING_BUILTINS = frozenset(
+        ("all", "any", "frozenset", "list", "max", "min", "set", "sorted", "sum", "tuple"))
+
+    def _dict_of_keys(self, node):
+        """The name `d` of a known dict when `node` is `d` or `d.keys()`, else None."""
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "keys" and not node.args and not node.keywords):
+            node = node.func.value
+        if isinstance(node, ast.Name) and self._is_known_dict_name(node.id):
+            return node.id
+        return None
+
+    def _read_by_key(self, node, name):
+        """Make `key=d.get` in `max(d, key=d.get)` a `key=lambda k: d[k]`: every
+        key asked for is in the dict, and a lambda can be applied in place."""
+        for keyword in node.keywords:
+            value = keyword.value
+            if (keyword.arg == "key" and isinstance(value, ast.Attribute) and value.attr == "get"
+                    and isinstance(value.value, ast.Name) and value.value.id == name):
+                keyword.value = ast.parse(f"lambda ESBMC_key: {name}[ESBMC_key]", mode="eval").body
+                self.ensure_all_locations(keyword.value, value)
+
     def _is_known_dict_name(self, name):
         """True when `name` is reliably known to be bound to a dict.
 
@@ -1990,6 +2057,65 @@ class CoreVisitorsMixin:
         # dict-comp handler, which cannot consume a dict struct (#5444).
         return self.known_variable_types.get(name) == "dict"
 
+    def _is_dict_items_call(self, node):
+        """Whether node is `d.items()` with d a dict. A class of the program may
+        have an items() too, so then only a name known as a dict is one."""
+        base = self._get_dict_expr_from_items_call(node)
+        if base is None:
+            return False
+        return (isinstance(base, ast.Dict) or not self._class_defines_items
+                or isinstance(base, ast.Name) and self._is_known_dict_name(base.id))
+
+    def _dict_item_pairs(self, items_call):
+        """`d.items()` as `[(k, v) for k, v in d.items()]`.
+
+        As a value, the converter takes d.items() for the list of the keys,
+        which has the right length only. A loop over it reads the pairs.
+        """
+        names = [
+            f"ESBMC_{part}_{items_call.lineno}_{items_call.col_offset}" for part in ("key", "value")
+        ]
+
+        def pair(ctx):
+            return ast.Tuple(elts=[self._load_name(name, ctx()) for name in names], ctx=ctx())
+
+        loop = ast.comprehension(target=pair(ast.Store),
+                                 iter=copy.deepcopy(items_call),
+                                 ifs=[],
+                                 is_async=0)
+        pairs = ast.ListComp(elt=pair(ast.Load), generators=[loop])
+        self.ensure_all_locations(pairs, items_call)
+        return pairs
+
+    _TAKES_DICT_ITEMS = ("list", "tuple", "set", "frozenset", "sorted")
+
+    def _with_dict_item_pairs(self, node):
+        """list(d.items()) as the list of the pairs, and likewise the argument of
+        tuple(), set(), frozenset() and sorted() without a key (#14259). None for
+        any other node."""
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in self._TAKES_DICT_ITEMS and len(node.args) == 1
+                and self._is_dict_items_call(node.args[0])):
+            return None
+        if any(keyword.arg != "reverse" for keyword in node.keywords):
+            return None
+        pairs = self._dict_item_pairs(node.args[0])
+        if node.func.id == "list":
+            return pairs
+        return ast.copy_location(ast.Call(func=node.func, args=[pairs], keywords=node.keywords),
+                                 node)
+
+    def _maybe_rewrite_dict_items_call(self, node):
+        """Rewrite as _with_dict_item_pairs() does. The new node keeps the call,
+        for the rewrites of an equality."""
+        rewritten = self._with_dict_item_pairs(node)
+        if rewritten is None:
+            return None
+        written = copy.deepcopy(node)
+        rewritten = self.visit(rewritten)
+        rewritten._esbmc_items_of = written  # pylint: disable=protected-access
+        return rewritten
+
     def _maybe_rewrite_dict_to_list_call(self, node):
         """Rewrite iterating builtins over a dict to use d.keys().
 
@@ -1999,8 +2125,7 @@ class CoreVisitorsMixin:
         correctly-typed dict-keys list path — Python iterates a dict over its
         keys. Only fires for names reliably known to be dicts. (GitHub #4790)
         """
-        if not (isinstance(node.func, ast.Name)
-                and node.func.id in ("list", "sorted", "max", "min", "sum")):
+        if not (isinstance(node.func, ast.Name) and node.func.id in self._ITERATING_BUILTINS):
             return None
         if not node.args or (node.keywords and node.func.id == "list"):
             return None
@@ -2009,24 +2134,32 @@ class CoreVisitorsMixin:
         # a dict argument there is compared, not iterated, so leave it alone.
         if node.func.id in ("max", "min") and len(node.args) != 1:
             return None
-        first = node.args[0]
-        if not (isinstance(first, ast.Name) and self._is_known_dict_name(first.id)):
+        name = self._dict_of_keys(node.args[0])
+        if name is None:
             return None
+        self._read_by_key(node, name)
 
-        keys_call = ast.Call(func=ast.Attribute(value=ast.Name(id=first.id, ctx=ast.Load()),
-                                                attr="keys",
-                                                ctx=ast.Load()),
-                             args=[],
-                             keywords=[])
-        ast.copy_location(keys_call, node)
-        ast.fix_missing_locations(keys_call)
+        keys = ast.Call(func=ast.Attribute(value=ast.Name(id=name, ctx=ast.Load()),
+                                           attr="keys",
+                                           ctx=ast.Load()),
+                        args=[],
+                        keywords=[])
+        # The str keys of a view are not typed as strs for a minimum, and a view
+        # cannot be copied for a sort by key. A sort by `d.__getitem__` is not one:
+        # it is done here, on the literal.
+        scanned = any(keyword.arg == "key" and not isinstance(keyword.value, ast.Attribute)
+                      for keyword in node.keywords)
+        if node.func.id in ("max", "min") or (node.func.id == "sorted" and scanned):
+            keys = self._builtin_call("list", [keys])
+        ast.copy_location(keys, node)
+        ast.fix_missing_locations(keys)
 
         # list(d) -> list(d.keys()): the list() wrapper keeps the result a
         # plain list rather than a keys view, which compares unequal to any
         # list (#8689). It still aliases the dict's keys member rather than
         # copying it, so mutating the result also mutates the dict.
         # sorted(d, key=..., reverse=...) -> sorted(d.keys(), key=..., reverse=...)
-        node.args[0] = keys_call
+        node.args[0] = keys
         self.generic_visit(node)
         return node
 
@@ -2255,7 +2388,7 @@ class CoreVisitorsMixin:
             self.generic_visit(rewritten_nondet)
             return rewritten_nondet
         for rewrite in (self._maybe_rewrite_operator_dunder_call,
-                        self._maybe_rewrite_dict_to_list_call,
+                        self._maybe_rewrite_dict_items_call, self._maybe_rewrite_dict_to_list_call,
                         self._maybe_rewrite_list_over_iterator,
                         self._maybe_rewrite_list_over_instance, self._maybe_rewrite_newtype_call,
                         self._maybe_rewrite_sorted_over_str):
