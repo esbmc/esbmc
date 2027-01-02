@@ -4,6 +4,7 @@
 #include <util/lang/c_types.h>
 #include <util/config/config.h>
 #include <util/irep/migrate.h>
+#include <util/message/message.h>
 #include <util/symtab/namespace.h>
 #include <util/irep/std_types.h>
 #include <util/expr/type_byte_size.h>
@@ -69,6 +70,38 @@ static std::vector<restrict_paramt> memcpy_params(const code_typet &code_type)
     params.push_back(
       {symbol2tc(migrate_type(args[i].type()), args[i].get_identifier()), n});
   return params;
+}
+
+// strncpy and strncat read their source up to its terminator, which takes a
+// loop to find, so the models come with a function that checks the two ranges.
+static void call_string_copy_check(
+  const symbolt &func_symbol,
+  const contextt &context,
+  goto_programt &body)
+{
+  if (func_symbol.id != "c:@F@strncpy" && func_symbol.id != "c:@F@strncat")
+    return;
+
+  const symbolt *check = context.find_symbol(
+    "c:@F@__" + func_symbol.name.as_string() + "_restrict_check");
+  if (check == nullptr)
+  {
+    log_warning(
+      "--restrict-check does not check {}: no check was linked for it",
+      func_symbol.name);
+    return;
+  }
+
+  std::vector<expr2tc> args;
+  for (const code_typet::argumentt &arg :
+       to_code_type(func_symbol.get_type()).arguments())
+    args.push_back(symbol2tc(migrate_type(arg.type()), arg.get_identifier()));
+
+  const goto_programt::targett first = body.instructions.begin();
+  const goto_programt::targett call = body.insert(first);
+  call->make_function_call(code_function_call2tc(
+    expr2tc(), symbol2tc(migrate_symbol_type(*check), check->id), args));
+  call->location = first->location;
 }
 
 // Collect the restrict-qualified pointer parameters of a function. The
@@ -159,6 +192,9 @@ static void add_restrict_constraints(
 
     if (!entry.empty() && func_symbol->name.as_string() != entry)
       continue;
+
+    if (!assume)
+      call_string_copy_check(*func_symbol, context, body);
 
     std::vector<restrict_paramt> params =
       collect_restrict_params(*func_symbol, ns);

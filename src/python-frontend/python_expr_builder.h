@@ -164,6 +164,9 @@ exprt build_mod(const exprt &a, const exprt &b, const typet &t);
 // `a * b : t` over same-width operands (mul2t asserts width consistency).
 exprt build_mul(const exprt &a, const exprt &b, const typet &t);
 
+// `index < 0 || index >= length`, over operands of one signed type.
+expr2tc build_out_of_range2(const expr2tc &index, const expr2tc &length);
+
 // Equality `a == b` over same-typed operands. migrate lowers a legacy
 // "=" node to equality2tc(migrate(a), migrate(b)), so this is the
 // byte-identical round-trip.

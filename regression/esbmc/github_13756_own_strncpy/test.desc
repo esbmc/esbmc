@@ -1,0 +1,5 @@
+CORE
+main.c
+--restrict-check
+^WARNING: --restrict-check does not check strncpy: no check was linked for it$
+^VERIFICATION SUCCESSFUL$
