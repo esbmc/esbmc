@@ -416,6 +416,28 @@ bool is_list_or_tuple_literal(const nlohmann::json &node)
          (node["_type"] == "List" || node["_type"] == "Tuple");
 }
 
+/// Read bytes([i0, i1, ...]) whose elements are constant ints in range(0, 256).
+bool extract_bytes_literal(const nlohmann::json &n, std::vector<unsigned> &out)
+{
+  if (!(json_utils::is_named_call(n) && is_name(n["func"], "bytes") &&
+        n["args"].size() == 1 &&
+        n["args"][0].value("_type", std::string()) == "List" &&
+        n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
+    return false;
+  out.clear();
+  for (const auto &e : n["args"][0]["elts"])
+  {
+    if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
+          e.contains("value") && e["value"].is_number_unsigned()))
+      return false;
+    const unsigned long long v = e["value"].get<unsigned long long>();
+    if (v > 255)
+      return false; // out of range(0, 256): CPython raises ValueError
+    out.push_back(static_cast<unsigned>(v));
+  }
+  return true;
+}
+
 // A char-typed value is a 1-char str, and a value of unknown type may still
 // hold a str at run time, so only these are known to make join() raise.
 bool is_non_str_join_item(const nlohmann::json &elem, const typet &type)
@@ -3858,32 +3880,6 @@ exprt string_handler::handle_string_attribute_call(
     (method_name == "startswith" || method_name == "endswith") &&
     args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false; // out of range(0, 256): CPython raises ValueError
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     std::vector<unsigned> arg_bytes;
     if (
@@ -3919,32 +3915,6 @@ exprt string_handler::handle_string_attribute_call(
   // other form fall through to the existing dispatch, sound and unchanged.
   if ((method_name == "find" || method_name == "rfind") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      // bytes([i0, i1, ...]) with constant ints in range(0, 256).
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {
@@ -4015,31 +3985,6 @@ exprt string_handler::handle_string_attribute_call(
   // existing dispatch.
   if ((method_name == "index" || method_name == "rindex") && args.size() == 1)
   {
-    auto extract_bytes_literal =
-      [](const nlohmann::json &n, std::vector<unsigned> &out) -> bool {
-      if (!(n.is_object() && n.value("_type", std::string()) == "Call" &&
-            n.contains("func") &&
-            n["func"].value("_type", std::string()) == "Name" &&
-            n["func"].value("id", std::string()) == "bytes" &&
-            n.contains("args") && n["args"].is_array() &&
-            n["args"].size() == 1 &&
-            n["args"][0].value("_type", std::string()) == "List" &&
-            n["args"][0].contains("elts") && n["args"][0]["elts"].is_array()))
-        return false;
-      out.clear();
-      for (const auto &e : n["args"][0]["elts"])
-      {
-        if (!(e.is_object() && e.value("_type", std::string()) == "Constant" &&
-              e.contains("value") && e["value"].is_number_unsigned()))
-          return false;
-        const unsigned long long v = e["value"].get<unsigned long long>();
-        if (v > 255)
-          return false;
-        out.push_back(static_cast<unsigned>(v));
-      }
-      return true;
-    };
-
     std::vector<unsigned> recv_bytes;
     if (extract_bytes_literal(receiver_json, recv_bytes))
     {
