@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --max-k-step 8
+the loop calls its own function
+^VERIFICATION SUCCESSFUL$

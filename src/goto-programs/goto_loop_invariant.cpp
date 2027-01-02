@@ -586,13 +586,22 @@ static bool changes_hidden_state(const expr2tc &code)
          name.ends_with("@__ESBMC_rust_tracked_object");
 }
 
-/// What earlier iterations of \p loop may do that is not in a variable the
-/// havoc covers, or null.
+/// What earlier iterations of \p loop, in \p function, may do that is not in a
+/// variable the havoc covers, or null.
 static const char *untracked_change(
   const goto_functionst &functions,
   const goto_programt &body,
-  const loopst &loop)
+  const loopst &loop,
+  const irep_idt &function)
 {
+  // goto_loopst does not collect what a call back into \p function writes.
+  if (iteration_may(functions, body, loop, [&function](const expr2tc &code) {
+        if (is_nil_expr(code) || !is_code_function_call2t(code))
+          return false;
+        const expr2tc &callee = to_code_function_call2t(code).function;
+        return is_symbol2t(callee) && to_symbol2t(callee).thename == function;
+      }))
+    return "the loop calls its own function";
   if (iteration_may(functions, body, loop, frees))
     return "the loop may free memory";
   if (iteration_may(functions, body, loop, changes_hidden_state))
@@ -653,7 +662,7 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   goto_programt::targett after_head = std::next(loop_head);
   const bool past_head_entry = entered_past_head(goto_function.body, loop);
   const char *uncovered =
-    untracked_change(goto_functions, goto_function.body, loop);
+    untracked_change(goto_functions, goto_function.body, loop, function_name);
 
   // 1. Insert ASSERT invariant before loop (base case)
   insert_assert_before_loop(loop_head, invariants, old_captures, side_effects);
@@ -2220,17 +2229,6 @@ void goto_loop_invariant_combinedt::copy_loop_body(
   }
 }
 
-/// The condition under which a while or for loop is entered: the negation of
-/// its head IF's guard, which ASSUME(entry_cond) stands in for so the head need
-/// not be copied. Nil for a do-while, whose head is not a conditional goto but
-/// the first instruction of the body -- it always enters (issue #7494).
-static expr2tc loop_entry_cond(goto_programt::targett loop_head)
-{
-  if (loop_head->is_goto() && !loop_head->is_backwards_goto())
-    return not2tc(loop_head->guard);
-  return expr2tc();
-}
-
 /// Where the copied body starts: after the head when ASSUME(entry_cond) stands
 /// in for it, at the head otherwise, because a do-while head is a body
 /// instruction and skipping it left the verification branch empty (#7494).
@@ -2255,7 +2253,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
 
   // Branch 2 assumes the invariant, so Branch 1 has to cover every iteration.
   const char *uncovered =
-    untracked_change(goto_functions, goto_function.body, loop);
+    untracked_change(goto_functions, goto_function.body, loop, function_name);
   const std::optional<std::vector<expr2tc>> targets = written_targets(loop);
   if (!targets)
     uncovered = uncovered_write;
@@ -2278,7 +2276,7 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   capture_old_values(context, side_effects, old_captures);
 
   // ── 2. Copy loop body, and the entry condition that stands in for the head
-  const expr2tc entry_cond = loop_entry_cond(loop_head);
+  const expr2tc entry_cond = head_condition(loop, loop_head);
 
   goto_programt body_copy;
   copy_loop_body(
