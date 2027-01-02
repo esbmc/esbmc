@@ -12,5 +12,6 @@ union Bits {
 
 fn main() {
     let b = Bits { raw: esbmc::any_u16() };
-    let _ = &b;
+    let flags = unsafe { b.flags };
+    assert!(flags.level as u16 <= 0xff);
 }
