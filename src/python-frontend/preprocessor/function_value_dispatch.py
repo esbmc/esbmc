@@ -29,7 +29,7 @@ import functools
 import itertools
 import re
 
-from preprocessor.binding_sites import parent_map, stored_names
+from preprocessor.binding_sites import name_loads, parent_map, stored_names
 from preprocessor.function_value_lift import lift_nested_defs
 from preprocessor.function_value_methods import _always_returns, lift_bound_methods
 from preprocessor.function_value_imports import copy_imported_functions
@@ -384,8 +384,8 @@ def _only_called(module, name):
     """Every read of `name` in `module` is the callee of a call."""
     parents = parent_map(module)
     return all(
-        isinstance(parents[id(n)], ast.Call) and parents[id(n)].func is n for n in ast.walk(module)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+        isinstance(parents[id(n)], ast.Call) and parents[id(n)].func is n
+        for n in name_loads(module, name))
 
 
 def _inline_once_defs(module):

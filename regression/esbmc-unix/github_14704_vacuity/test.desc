@@ -1,0 +1,4 @@
+CORE
+main.c
+--check-vacuity --incremental-context-bound
+^VERIFICATION UNKNOWN$

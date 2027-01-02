@@ -1,0 +1,7 @@
+CORE
+main.c
+--loop-invariant-check --multi-property --max-k-step 6 --k-induction
+^Bug found \(k = 3\)$
+^\s+FAILED\s+\[main\.assertion\.3\]\s+line\s+22\s+s is 3$
+^\s+PASSED\s+\[main\.assertion\.4\]\s+line\s+23\s+s is 7 from j = 2 on$
+^VERIFICATION FAILED$

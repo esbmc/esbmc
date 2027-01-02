@@ -17,3 +17,4 @@ fn main() {
     let p = sort(a, b);
     assert!(p.low <= a && p.low <= b && p.high.0 > a);
 }
+// esbmc-oracle: abstracted: the contract admits what the body does not do.
