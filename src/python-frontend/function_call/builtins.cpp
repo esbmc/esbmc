@@ -3145,6 +3145,20 @@ typet common_min_max_type(
 }
 } // namespace
 
+exprt function_call_expr::bind_min_max_operand(const exprt &operand) const
+{
+  const locationt location = converter_.get_location_from_decl(call_);
+  symbolt &tmp =
+    converter_.create_tmp_symbol(call_, "$min_max$", operand.type(), exprt());
+  code_declt decl(build_symbol(tmp));
+  decl.location() = location;
+  converter_.add_instruction(decl);
+  code_assignt assign(build_symbol(tmp), operand);
+  assign.location() = location;
+  converter_.add_instruction(assign);
+  return build_symbol(tmp);
+}
+
 /// The selection chain reads an operand in a comparison and again as the
 /// result, so when one operand has a side effect, each non-constant operand is
 /// evaluated once, left to right, into a temporary.
@@ -3156,21 +3170,9 @@ void function_call_expr::bind_min_max_operands(std::vector<exprt> &exprs) const
       return has_side_effect(e);
     }))
     return;
-  const locationt location = converter_.get_location_from_decl(call_);
   for (exprt &e : exprs)
-  {
-    if (e.is_constant())
-      continue;
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), e);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    e = build_symbol(tmp);
-  }
+    if (!e.is_constant())
+      e = bind_min_max_operand(e);
 }
 
 exprt function_call_expr::handle_min_max(
@@ -3281,24 +3283,24 @@ exprt function_call_expr::handle_min_max(
   // is dropped, matching the pre-existing single-iterable fallback, but we
   // must not reject these calls outright: doing so aborts conversion of any
   // branch containing such a call even when that branch is unreachable.
-  bool has_key_kwarg = false;
-  if (call_.contains("keywords"))
-    for (const auto &kw : call_["keywords"])
-      if (kw.value("arg", "") == "key")
-      {
-        has_key_kwarg = true;
-        break;
-      }
-  if (has_key_kwarg)
-    if (std::optional<exprt> selected = select_by_len_key(exprs, comparison_op))
-      return *selected;
+  const nlohmann::json keywords =
+    call_.value("keywords", nlohmann::json::array());
+  const bool has_key_kwarg =
+    std::ranges::any_of(keywords, [](const nlohmann::json &kw) {
+      return kw.value("arg", "") == "key";
+    });
+  // Strs and tuples are selected by their own order.
+  if (
+    std::optional<exprt> selected = has_key_kwarg
+                                      ? select_by_len_key(exprs, comparison_op)
+                                      : select_by_order(exprs, comparison_op))
+    return *selected;
 
   // The comparison chain below lowers to arithmetic </> over the operands,
-  // which is only meaningful for numeric (and bool) values. Over strings,
-  // tuples or lists it builds a bitvector/pointer comparison that the SMT
-  // backend rejects in compute_pointer_offset (a crash) or that silently
-  // yields a wrong result. Reject those cleanly and point at the single-
-  // iterable form, which the model handles lexicographically.
+  // which is only meaningful for numeric (and bool) values. Over lists it
+  // builds a pointer comparison that the SMT backend rejects in
+  // compute_pointer_offset (a crash) or that silently yields a wrong result.
+  // Reject those cleanly and point at the single-iterable form.
   if (!has_key_kwarg)
     for (const exprt &e : exprs)
     {
@@ -3389,6 +3391,64 @@ exprt function_call_expr::select_min_max(
   return migrate_expr_back(best);
 }
 
+std::vector<exprt>
+function_call_expr::str_pointers(const std::vector<exprt> &exprs) const
+{
+  std::vector<exprt> strs;
+  strs.reserve(exprs.size());
+  for (const exprt &e : exprs)
+  {
+    strs.push_back(
+      e.type().is_array()
+        ? build_address_of(build_index(e, from_integer(0, size_type())))
+        : e);
+    const typet &type = strs.back().type();
+    if (
+      !type.is_pointer() || !type_utils::is_char_storage(type.subtype()) ||
+      !base_type_eq(type, strs[0].type(), converter_.ns))
+      return {};
+  }
+  return strs;
+}
+
+std::optional<exprt> function_call_expr::select_by_order(
+  const std::vector<exprt> &exprs,
+  irep_idt comparison_op) const
+{
+  if (!converter_.can_emit_operand_statement())
+    return std::nullopt;
+  const bool tuples = std::ranges::all_of(exprs, [&](const exprt &e) {
+    return tuple_handler::is_tuple_type(converter_.ns.follow(e.type())) &&
+           base_type_eq(e.type(), exprs[0].type(), converter_.ns);
+  });
+  std::vector<exprt> values = tuples ? exprs : str_pointers(exprs);
+  if (values.empty())
+    return std::nullopt;
+  for (exprt &v : values)
+    v = bind_min_max_operand(v);
+
+  const std::string op = comparison_op == exprt::i_lt ? "Lt" : "Gt";
+  exprt best = values[0];
+  for (size_t i = 1; i < values.size(); ++i)
+  {
+    exprt lhs = values[i];
+    exprt rhs = best;
+    exprt better = tuples
+                     ? converter_.handle_tuple_operations(op, lhs, rhs, call_)
+                     : converter_.handle_string_comparison(op, lhs, rhs, call_);
+    if (better.is_nil())
+    {
+      if (tuples)
+        return std::nullopt;
+      // The comparison left `strcmp(...)` and 0 in the operands.
+      better = exprt(comparison_op, bool_type());
+      better.copy_to_operands(lhs, rhs);
+    }
+    best = bind_min_max_operand(if_exprt(better, values[i], best));
+  }
+  return best;
+}
+
 /// The preprocessor packs min/max(a, b, key=len) into a list, but not when an
 /// operand is a call, whose result type it cannot infer; such operands reach
 /// here as str pointers. Each operand and its length are evaluated once into a
@@ -3408,44 +3468,19 @@ std::optional<exprt> function_call_expr::select_by_len_key(
   const bool is_builtin_len =
     key_fn.value("_type", "") == "Name" && key_fn.value("id", "") == "len" &&
     try_find_function(converter_.ast()["body"], "len").empty();
-  // A str folded to a constant is a char array: take its first element's
-  // address, so that every operand is a str pointer of one type.
-  std::vector<exprt> strs;
-  strs.reserve(exprs.size());
-  for (const exprt &e : exprs)
-    strs.push_back(
-      e.type().is_array()
-        ? build_address_of(build_index(e, from_integer(0, size_type())))
-        : e);
-  const auto is_str_pointer = [&](const exprt &e) {
-    return e.type().is_pointer() &&
-           type_utils::is_char_storage(e.type().subtype()) &&
-           base_type_eq(e.type(), strs[0].type(), converter_.ns);
-  };
-  if (
-    !is_builtin_len || !converter_.current_block ||
-    !std::all_of(strs.begin(), strs.end(), is_str_pointer))
+  const std::vector<exprt> strs = str_pointers(exprs);
+  if (!is_builtin_len || !converter_.current_block || strs.empty())
     return std::nullopt;
 
-  const locationt location = converter_.get_location_from_decl(call_);
-  const auto to_tmp = [&](const exprt &value) {
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", value.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), value);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    return build_symbol(tmp);
-  };
   std::vector<exprt> values;
   std::vector<exprt> lengths;
+  values.reserve(strs.size());
+  lengths.reserve(strs.size());
   for (const exprt &e : strs)
-    values.push_back(to_tmp(e));
+    values.push_back(bind_min_max_operand(e));
   for (const exprt &v : values)
-    lengths.push_back(
-      to_tmp(converter_.get_string_handler().codepoint_length(v)));
+    lengths.push_back(bind_min_max_operand(
+      converter_.get_string_handler().codepoint_length(v)));
 
   exprt best = values[0];
   exprt best_length = lengths[0];
@@ -3473,21 +3508,9 @@ void function_call_expr::refuse_int_lambda_min_max(
     return;
   // The selection is read twice, by the result and by the assertion, so each
   // operand is evaluated once into a temporary.
-  const locationt location = converter_.get_location_from_decl(call_);
   for (exprt &e : exprs)
-  {
-    if (e.is_constant())
-      continue;
-    symbolt &tmp =
-      converter_.create_tmp_symbol(call_, "$min_max$", e.type(), exprt());
-    code_declt decl(build_symbol(tmp));
-    decl.location() = location;
-    converter_.add_instruction(decl);
-    code_assignt assign(build_symbol(tmp), e);
-    assign.location() = location;
-    converter_.add_instruction(assign);
-    e = build_symbol(tmp);
-  }
+    if (!e.is_constant())
+      e = bind_min_max_operand(e);
 
   // select_min_max's selection chain, tracking whether it selects a float.
   const type2tc rt2 = migrate_type(result_type);
@@ -3509,7 +3532,9 @@ void function_call_expr::refuse_int_lambda_min_max(
       returns_float2);
   }
   converter_.refuse_int_lambda_result(
-    migrate_expr_back(returns_float2), *converter_.current_block, location);
+    migrate_expr_back(returns_float2),
+    *converter_.current_block,
+    converter_.get_location_from_decl(call_));
 }
 
 // Whether a print() `file=` target is a standard stream (None is stdout),

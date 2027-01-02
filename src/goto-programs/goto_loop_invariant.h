@@ -85,7 +85,8 @@ public:
         loop_walkt::cycling),
       context(_context),
       use_frame_rule(_use_frame_rule),
-      writes_checked(config.options.get_bool_option("loop-write-check"))
+      writes_checked(
+        pointers_checked && config.options.get_bool_option("loop-write-check"))
   {
     if (!function_loops.empty())
       goto_loop_invariant();
@@ -108,6 +109,11 @@ protected:
 
   contextt &context;
   bool use_frame_rule;
+  /// Whether a claim reports a write that symex drops because its pointer has
+  /// no target. config.options predates the --no-standard-checks expansion.
+  const bool pointers_checked =
+    !config.options.get_bool_option("no-pointer-check") &&
+    !config.options.get_bool_option("no-standard-checks");
   /// --loop-write-check reports a write outside the havoc as an unmet claim.
   bool writes_checked;
   const char *assume_comment = "loop invariant step case";
@@ -190,6 +196,13 @@ protected:
   /// its head; nothing when the havoc cannot reach them all, which leaves the
   /// loop to the unwinder.
   std::optional<std::vector<expr2tc>> written_targets(const loopst &loop);
+
+  /// Whether the havoc of \p loop, whose written_targets are \p targets, may
+  /// take the target from a pointer with no claim to report the writes that
+  /// are then lost, in this iteration or later.
+  bool loses_writes(
+    const loopst &loop,
+    const std::optional<std::vector<expr2tc>> &targets) const;
 
   /// Havoc the objects \p targets point to, or, when it is null, what the loop
   /// contract's assigns clause names.

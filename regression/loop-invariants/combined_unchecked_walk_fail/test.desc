@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --k-induction --max-k-step 10 --no-pointer-check
+which needs pointer checks
+^VERIFICATION FAILED$

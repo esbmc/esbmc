@@ -1736,6 +1736,12 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
       });
       continue;
     }
+    // The INTERNAL dereference below drops an unknown or invalid target.
+    const guard2tc outer = cur_state->guard;
+    cur_state->guard.add(stored.as_expr());
+    claim_valid_operand(operand, gen_one(size_type2()), "scanf");
+    cur_state->guard = outer;
+
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), operand);
     dereference(deref, dereferencet::INTERNAL);
