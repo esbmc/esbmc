@@ -1,0 +1,3 @@
+regression/esbmc-unix/asprintf_content
+regression/esbmc-unix/asprintf_content_unknown
+regression/esbmc-unix/asprintf_content_fail

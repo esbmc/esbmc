@@ -785,6 +785,19 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
   expr2tc n = bounded_size ? call.operands[1] : expr2tc();
   if (bounded_size)
     cur_state->rename(n);
+  store_output(dst, len, chars, n, guard2tc());
+  return len;
+}
+
+void goto_symext::store_output(
+  const expr2tc &dst,
+  const expr2tc &len,
+  const std::vector<expr2tc> &chars,
+  const expr2tc &n,
+  const guard2tc &when)
+{
+  const type2tc &char_type = to_pointer_type(dst->type).subtype;
+  const bool bounded_size = !is_nil_expr(n);
   // Each write's guard joins the state guard, so the dereference checks are
   // scoped as well. C11 7.21.6.5p2: snprintf writes at most n - 1
   // characters, then a NUL.
@@ -805,10 +818,10 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
     }
     do_simplify(written);
     do_simplify(is_char);
-    guard2tc write_guard;
+    guard2tc write_guard = when;
     write_guard.add(written);
     cur_state->guard = saved_guard;
-    cur_state->guard.add(written);
+    cur_state->guard.append(write_guard);
     expr2tc value = if2tc(
       char_type,
       is_char,
@@ -819,7 +832,6 @@ expr2tc goto_symext::symex_sprintf_store(const code_printf2t &call)
     symex_assign(code_assign2tc(elem, value), false, write_guard);
   }
   cur_state->guard = saved_guard;
-  return len;
 }
 
 expr2tc goto_symext::printf_return_length(
@@ -883,7 +895,8 @@ void goto_symext::assume_printf_range(
 
 void goto_symext::symex_asprintf_buffer(
   const expr2tc &strp,
-  const expr2tc &retval)
+  const expr2tc &retval,
+  const expr2tc &discarded_len)
 {
   // Only the success path allocates. POSIX leaves *strp undefined when the
   // call fails, so the caller owns nothing and correctly returns without
@@ -891,13 +904,12 @@ void goto_symext::symex_asprintf_buffer(
   // trips --memory-leak-check (GitHub #6966). The guard reaches the object's
   // allocation guard via symex_mem, so the leak check is scoped too.
   guard2tc alloc_guard;
-  expr2tc alloc_size = constant_int2tc(size_type2(), BigInt(1));
   if (!is_nil_expr(retval))
-  {
     alloc_guard.add(greaterthanequal2tc(retval, gen_zero(retval->type)));
-    alloc_size =
-      add2tc(size_type2(), typecast2tc(size_type2(), retval), alloc_size);
-  }
+  const expr2tc alloc_size = add2tc(
+    size_type2(),
+    typecast2tc(size_type2(), is_nil_expr(retval) ? discarded_len : retval),
+    gen_one(size_type2()));
 
   // Derive char * from strp's declared type (char **) so the dereference
   // width matches what the value-set analysis and SMT encoding expect.
@@ -922,6 +934,54 @@ void goto_symext::symex_asprintf_buffer(
   assume(or2tc(
     lessthan2tc(retval, gen_zero(retval->type)),
     notequal2tc(buf, symbol2tc(char_ptr_type, "NULL"))));
+}
+
+void goto_symext::symex_asprintf(
+  const expr2tc &strp,
+  const expr2tc &retval,
+  expr2tc len,
+  const std::vector<expr2tc> &chars)
+{
+  const bool known_output = !is_nil_expr(len);
+  if (!known_output)
+    len = retval;
+  if (is_nil_expr(len))
+  {
+    len = gen_nondet(int_type2());
+    replace_nondet(len);
+    assume_printf_range(len, 0, INT_MAX / 2, false);
+  }
+  symex_asprintf_buffer(strp, retval, len);
+
+  const type2tc &text_type = to_pointer_type(strp->type).subtype;
+  if (
+    !is_pointer_type(text_type) ||
+    !is_bv_type(to_pointer_type(text_type).subtype))
+    return;
+  expr2tc text = dereference2tc(text_type, strp);
+  dereference(text, dereferencet::READ);
+  expr2tc success = is_nil_expr(retval)
+                      ? notequal2tc(text, symbol2tc(text_type, "NULL"))
+                      : greaterthanequal2tc(retval, gen_zero(retval->type));
+  cur_state->rename(success);
+  guard2tc succeeded;
+  succeeded.add(success);
+  if (known_output)
+  {
+    store_output(text, len, chars, expr2tc(), succeeded);
+    return;
+  }
+  // The output is unknown, but it is a string of `len` characters.
+  const type2tc &char_type = to_pointer_type(text_type).subtype;
+  const guard2tc saved_guard = cur_state->guard;
+  cur_state->guard.append(succeeded);
+  symex_assign(
+    code_assign2tc(
+      dereference2tc(char_type, add2tc(text_type, text, len)),
+      gen_zero(char_type)),
+    false,
+    succeeded);
+  cur_state->guard = saved_guard;
 }
 
 // The formatter computes the return value, and also the %n counts, which are
@@ -1227,8 +1287,12 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
     args.push_back(arg);
   }
 
+  std::vector<expr2tc> asprintf_chars;
   const expr2tc output_len =
-    printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
+    is_allocating
+      ? sprintf_output(
+          to_code_printf2t(rhs), fmt_idx, char_type2(), asprintf_chars)
+      : printf_return_length(lhs, to_code_printf2t(rhs), fmt_idx);
 
   const bool may_fail = printf_may_fail(new_rhs.kind);
 
@@ -1320,7 +1384,7 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   assume_printf_length(retval, output_len, may_fail);
 
   if (is_allocating && !is_nil_expr(strp) && is_pointer_type(strp->type))
-    symex_asprintf_buffer(strp, retval);
+    symex_asprintf(strp, retval, output_len, asprintf_chars);
 
   target->output(
     cur_state->guard.as_expr(), cur_state->source, fmt.as_string(), args);

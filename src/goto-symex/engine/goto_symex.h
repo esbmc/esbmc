@@ -1756,6 +1756,14 @@ protected:
    *  destination buffer, when the format bounds that output's length.
    *  Returns the output's length, nil when nothing is stored. */
   expr2tc symex_sprintf_store(const code_printf2t &call);
+  /** Write the first `len` of `chars` and a NUL to `dst` under `when`, and no
+   *  more than `n` bytes unless `n` is nil. */
+  void store_output(
+    const expr2tc &dst,
+    const expr2tc &len,
+    const std::vector<expr2tc> &chars,
+    const expr2tc &n,
+    const guard2tc &when);
   /** Make every byte of the object a sprintf-family call writes nondet. */
   void havoc_sprintf_destination(const expr2tc &dst);
   /** The output of an unrenamed sprintf or snprintf call: its characters
@@ -1829,8 +1837,19 @@ protected:
     bool may_fail);
   /** Point an asprintf/vasprintf call's `strp` at a fresh heap buffer of
    *  `retval` + 1 bytes, allocated only when `retval` is non-negative. When
-   *  the result is discarded (`retval` nil) the buffer is 1 byte. */
-  void symex_asprintf_buffer(const expr2tc &strp, const expr2tc &retval);
+   *  the result is discarded (`retval` nil) it is `discarded_len` + 1 bytes. */
+  void symex_asprintf_buffer(
+    const expr2tc &strp,
+    const expr2tc &retval,
+    const expr2tc &discarded_len = expr2tc());
+  /** Give an asprintf/vasprintf call's `strp` a buffer that holds its output:
+   *  `chars` up to `len`, or, when `len` is nil, any string of `retval`
+   *  characters. */
+  void symex_asprintf(
+    const expr2tc &strp,
+    const expr2tc &retval,
+    expr2tc len,
+    const std::vector<expr2tc> &chars);
   /** The arguments an unrenamed printf-family call formats: its operands
    *  after the format, or for vsprintf and vsnprintf those
    *  recover_va_list_args recovers, empty when it cannot. */
