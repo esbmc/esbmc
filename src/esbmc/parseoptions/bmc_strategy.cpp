@@ -1124,6 +1124,8 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     return 6;
   }
 
+  const bool measures_coverage =
+    options.get_bool_option("coverage-measurement");
   options.set_option("suppress-bounded-success", true);
 
   for (int cb = 1; cb <= max_cb; ++cb)
@@ -1150,9 +1152,19 @@ int esbmc_parseoptionst::do_context_bound_deepening(
         "it",
         cb);
       options.set_option("suppress-bounded-success", false);
-      log_success("\nVERIFICATION SUCCESSFUL");
+      // The probes of a coverage run say nothing about the program's claims.
+      if (!measures_coverage)
+        log_success("\nVERIFICATION SUCCESSFUL");
       return 0;
     }
+  }
+
+  if (measures_coverage)
+  {
+    note_cov_incomplete(
+      "the run ended at --max-context-bound with thread schedules left; goals "
+      "that need more context switches were never explored");
+    return 0;
   }
 
   log_status(
