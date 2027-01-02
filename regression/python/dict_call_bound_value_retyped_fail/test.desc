@@ -2,4 +2,4 @@ CORE
 main.py
 
 ^VERIFICATION FAILED$
-Unsupported: a dict value whose type differs from the one inferred
+assertion !\(return_value\$__python_scalar_eq_num\$[0-9]+ == 1\)

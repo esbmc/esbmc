@@ -42,6 +42,7 @@
 #include <cfenv>
 #include <cmath>
 #include <cstdio>
+#include <iostream>
 #include <sstream>
 
 using python_expr::cast_to;
@@ -3005,6 +3006,7 @@ exprt python_converter::handle_membership_operator(
         : nullptr;
     if (method)
     {
+
       const code_typet &method_type = to_code_type(method->get_type());
       // A migrated instance is already a Class* self argument (pass it
       // through); a by-value struct operand needs its address taken.
@@ -3039,6 +3041,7 @@ exprt python_converter::handle_membership_operator(
     lhs.type().is_array() || rhs.type().is_array() || lhs_type == "str" ||
     rhs_type == "str")
   {
+
     exprt membership_expr =
       string_handler_.handle_string_membership(lhs, rhs, element);
     if (!invert)

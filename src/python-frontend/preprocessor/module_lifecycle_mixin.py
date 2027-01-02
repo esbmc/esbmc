@@ -1,4 +1,5 @@
 import ast
+import pytype_infer
 
 from preprocessor.kwargs_forwarding import forward_init_kwargs
 from preprocessor.numpy_annotations import drop_ndarray_annotations
@@ -8,9 +9,12 @@ from preprocessor.path_dependent_attributes import lower_path_dependent_attribut
 from preprocessor.receiver_classes import refuse_path_dependent_receivers
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.super_order import bind_super_by_object_order
+from preprocessor import *
 
 
 class ModuleLifecycleMixin:
+    module_name: str | None
+    is_entry_module: bool
 
     def adopt_module_signatures(self, other, imported_names, include_methods=False):
         """Learn an imported module's call signatures and defaults.
@@ -95,6 +99,12 @@ class ModuleLifecycleMixin:
         try:
             node = self.generic_visit(node)
             self._import_used_vararg_specs(node)
+
+            node = pytype_infer.annotate_tree(
+                node,
+                module_name=self.module_name,
+                defer_function_signatures=(not self.is_entry_module),
+            )
 
             if self._needs_dataclass_initvar_import:
                 self._ensure_dataclass_initvar_import(node)

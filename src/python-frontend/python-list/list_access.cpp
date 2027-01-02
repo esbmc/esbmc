@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <optional>
 
+#include <iostream>
+
 using namespace python_expr;
 using namespace python_list_detail;
 
@@ -4832,8 +4834,9 @@ std::optional<exprt> python_list::resolve_nested_list_element(
   else
   {
     const auto *recorded = recorded_elem_types(array);
-    if (!recorded)
+    if (!recorded || recorded->empty())
       return std::nullopt;
+
     // Homogeneous lists (e.g. list comprehensions) record a single
     // element-type entry; ESBMC models lists as homogeneous, so reuse
     // that entry for any in-structure index.  Without this, a constant
@@ -4847,8 +4850,10 @@ std::optional<exprt> python_list::resolve_nested_list_element(
     // from the homogeneous entry.
     const size_t eff_index =
       index < recorded->size() ? index : recorded->size() - 1;
+
     elem_id = recorded->at(eff_index).first;
     elem_type = recorded->at(eff_index).second;
+
     // For parameter-annotation-only entries (elem_id empty) fall through to
     // the dynamic __ESBMC_list_at path.
     if (!type_handler::is_list_type(elem_type) || elem_id.empty())
@@ -4910,6 +4915,7 @@ exprt python_list::hold_inner_list(
     elem_types().assign(inner_sym.id.as_string(), annotated);
   else
     elem_types().assign_from(elem_id, inner_sym.id.as_string());
+
   // The inner list may be the one recorded for another index.
   if (elem_types().is_mixed(outer_id))
     elem_types().mark_mixed(inner_sym.id.as_string());
