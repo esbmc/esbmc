@@ -1386,30 +1386,37 @@ exprt type_handler::tagged_scalar_type_id(const typet &type) const
   return type_id;
 }
 
-exprt type_handler::tagged_scalar_type_matches(
-  const exprt &tagged_type_id,
+expr2tc type_handler::tagged_scalar_has_type(
+  const expr2tc &tagged_type_id,
+  const typet &type) const
+{
+  return equality2tc(
+    tagged_type_id,
+    from_integer(
+      BigInt(std::hash<std::string>{}(element_type_name(type))), size_type2()));
+}
+
+expr2tc type_handler::tagged_scalar_type_matches(
+  const expr2tc &tagged_type_id,
   const typet &literal_type) const
 {
   const type2tc probe = python_expr::scalar_probe_type(literal_type);
   if (
     !is_bool_type(probe) && !is_signedbv_type(probe) &&
     !is_unsignedbv_type(probe))
-    return python_expr::build_equal(
-      tagged_type_id, tagged_scalar_type_id(literal_type));
+    return tagged_scalar_has_type(tagged_type_id, literal_type);
 
-  exprt int_id = tagged_scalar_type_id(long_long_int_type());
-  exprt bool_id = tagged_scalar_type_id(bool_type());
-  return python_expr::build_or(
-    python_expr::build_equal(tagged_type_id, int_id),
-    python_expr::build_equal(tagged_type_id, bool_id));
+  return or2tc(
+    tagged_scalar_has_type(tagged_type_id, long_long_int_type()),
+    tagged_scalar_has_type(tagged_type_id, bool_type()));
 }
 
-exprt type_handler::tagged_scalar_is_number(const exprt &tagged_type_id) const
+expr2tc
+type_handler::tagged_scalar_is_number(const expr2tc &tagged_type_id) const
 {
-  return python_expr::build_or(
+  return or2tc(
     tagged_scalar_type_matches(tagged_type_id, long_long_int_type()),
-    python_expr::build_equal(
-      tagged_type_id, tagged_scalar_type_id(double_type())));
+    tagged_scalar_has_type(tagged_type_id, double_type()));
 }
 
 exprt type_handler::tagged_scalar_byte_size(const exprt &value) const
