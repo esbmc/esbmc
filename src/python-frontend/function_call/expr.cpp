@@ -4066,17 +4066,17 @@ bool function_call_expr::names_user_function() const
          converter_.find_imported_symbol(function_id_.to_string()) != nullptr;
 }
 
-/// `b.set()` or `b.type()` where b's class defines the method, or `float(x)`
+/// `b.set()` or `b.print()` where b's class defines the method, or `float(x)`
 /// in a module that defines `float`: the builtin of that name must not claim
 /// the call. A model's calls keep the builtin.
 bool function_call_expr::is_user_def_named_like_builtin() const
 {
   const std::string &name = function_id_.get_function();
+  if (call_["func"]["_type"] == "Attribute")
+    return receiver_class_defines_method(name);
   if (
     !type_utils::is_builtin_type(name) && !type_utils::is_consensus_type(name))
     return false;
-  if (call_["func"]["_type"] == "Attribute")
-    return receiver_class_defines_method(name);
   return function_id_.get_filename() == converter_.python_file() &&
          !try_find_function(converter_.ast()["body"], name).empty();
 }

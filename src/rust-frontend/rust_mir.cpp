@@ -841,7 +841,7 @@ private:
   using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
   size_t content(size_t type) const;
   std::set<size_t> exposed_by(const castt &cast) const;
-  void find_exposed_padding(const std::set<castt> &casts);
+  void find_exposed_padding(const std::set<castt> &casts, bool takes_rc);
   std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
@@ -3581,14 +3581,18 @@ std::set<size_t> convertert::exposed_by(const castt &cast) const
   return result;
 }
 
-void convertert::find_exposed_padding(const std::set<castt> &casts)
+// The size of an `Rc` or `Arc` made from a raw pointer is checked with the
+// padding at its end, which a pointer to a longer value reaches without a cast.
+void convertert::find_exposed_padding(
+  const std::set<castt> &casts,
+  bool takes_rc)
 {
   leaves_padding.assign(types.size(), false);
   if (!mir.is_unsafe)
     return;
   std::set<size_t> exposed;
   for (size_t i = 0; i < types.size(); ++i)
-    if (kind(i) == rust_typet::union_)
+    if (takes_rc || kind(i) == rust_typet::union_)
       exposed.merge(parts(i, false));
   for (const castt &cast : casts)
     exposed.merge(exposed_by(cast));
@@ -3613,6 +3617,7 @@ std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
 void convertert::scan_statements()
 {
   std::set<castt> casts;
+  bool takes_rc = false;
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
     const auto &function = mir.functions.data[i];
@@ -3637,11 +3642,12 @@ void convertert::scan_statements()
       std::for_each(
         statements.data,
         statements.data + statements.size,
-        [this, &casts](const rust_statementt &s) {
+        [&](const rust_statementt &s) {
           track_uninit |=
             mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
           if (s.op == rust_opt::cast)
             casts.emplace(pointee(s.lhs), pointee(s.dst));
+          takes_rc |= s.op == rust_opt::rc_raw;
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3650,7 +3656,7 @@ void convertert::scan_statements()
         });
     }
   }
-  find_exposed_padding(casts);
+  find_exposed_padding(casts, takes_rc);
 }
 
 // Whether `pointer` points into a function. Only a cast of a fn pointer makes
@@ -4106,7 +4112,9 @@ void convertert::call(const rust_terminatort &object)
 }
 
 // Whether running `function` may change memory other than its own locals or its
-// callees'. A write through a pointer counts, wherever it points.
+// callees'. A write through a pointer counts, wherever it points. The store of
+// the initial value of a static that cannot change, which each function that
+// reads one makes, does not.
 bool may_write_memory(const rust_mirt &mir, size_t function)
 {
   const auto effect = [](rust_opt op) {
@@ -4144,7 +4152,8 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
       const std::span path(dst.projection.data, dst.projection.size);
       return effect(object.op) ||
              (dst.is_local && dst.value < body.locals.size &&
-              body.locals.data[dst.value].is_static == 2) ||
+              body.locals.data[dst.value].is_static == 2 &&
+              !body.locals.data[dst.value].read_only) ||
              std::ranges::any_of(path, [](const rust_projectiont &step) {
                return step.kind == rust_projection_kindt::deref;
              });
@@ -6713,35 +6722,39 @@ void convertert::memrchr(const rust_statementt &object)
 
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `Weak::from_raw` take the pointer `into_raw` returned: the address of the
-// value in an `RcInner` allocation of `object.overflow` bytes and alignment
+// value in an `RcInner` allocation of `object.operands[0]` bytes and alignment
 // `object.rhs`, `object.variant` bytes in (a `Weak::new` pointer is the address
-// `usize::MAX`), or in a static of `object.operands`. The check refuses any
-// other pointer, which alloc's body would turn into reads and writes of
-// whatever precedes it.
+// `usize::MAX`), or, if the value has no bytes, in a static of the other
+// operands. The check refuses any other pointer, which alloc's body would turn
+// into reads and writes of whatever precedes it.
 void convertert::rc_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
   if (!is_pointer_type(pointer->type))
     invalid("rc_raw of a non-pointer");
-  const auto number = [](size_t value) {
-    return constant_int2tc(size_type2(), BigInt(value));
-  };
+  validate_slice(object.operands);
+  if (!object.operands.size)
+    invalid("rc_raw without a size");
+  const expr2tc size = operand(object.operands.data[0]).first;
+  const expr2tc offset = constant_int2tc(size_type2(), BigInt(object.variant));
   expr2tc in_allocation = and2tc(
-    equality2tc(allocated_size(pointer), number(object.overflow)),
+    equality2tc(allocated_size(pointer), size),
     equality2tc(allocated_alignment(pointer), operand(object.rhs).first));
-  for (size_t i = 0; i < object.operands.size; ++i)
+  for (size_t i = 1; i < object.operands.size; ++i)
   {
     const expr2tc shared = operand(object.operands.data[i]).first;
     in_allocation = or2tc(
       in_allocation,
-      same_object2tc(pointer, address_of2tc(shared->type, shared)));
+      and2tc(
+        equality2tc(size, offset),
+        same_object2tc(pointer, address_of2tc(shared->type, shared))));
   }
   in_allocation = and2tc(
     in_allocation,
     equality2tc(
       typecast2tc(
         size_type2(), pointer_offset2tc(signed_size_type2(), pointer)),
-      number(object.variant)));
+      offset));
   const expr2tc dangling = equality2tc(address(pointer), gen_ulong(UINT64_MAX));
   body.push_back(assertion(
     or2tc(in_allocation, dangling),

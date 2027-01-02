@@ -607,6 +607,11 @@ library models. Both runs verify:
 esbmc file.c --unwind 4 --unwindsetname main:1:11
 ```
 
+When ESBMC reads a CBMC goto-binary, `f:N` is the loop that CBMC calls `f.N`.
+
+A bound of 1 for a loop disables the inductive step of `--k-induction` and of the
+other modes that run it, as the step needs two iterations of every loop.
+
 Separate several entries with commas. `esbmc --help` lists the qualified
 forms of the function name, such as `N@ns@func` for a function in a namespace
 and `S@Class@method` for a method.
@@ -687,6 +692,11 @@ raises it by at most N; after any other base case k grows by `--k-step`. With
 `--k-step-factor 2 --k-step-max-jump 1000`, a bug at k = 2 outside such a loop
 is still found at k = 2. The limit N is there because memory use grows with k
 ([#13762](https://github.com/esbmc/esbmc/issues/13762)).
+
+Under `--no-pointer-check`, the inductive step fails at a write through a pointer
+whose target a loop may have changed beyond what ESBMC tracks, such as two heap
+pointers swapped in a loop. With `--multi-property` it is disabled there. The base
+case and the forward condition still run.
 
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a
@@ -2043,14 +2053,9 @@ verifying.
 
 ## Copying a `realloc` of symbolic size
 
-When the size of a `realloc` is not a constant, ESBMC copies at most 128
-elements of the old block into the new one; the rest of the new block is left
-unconstrained. `--max-symbolic-realloc-copy N` raises or lowers that bound. A
-known size is always copied whole.
-
-For memory from `malloc`, the elements are **bytes**, not the elements of the
-type the program uses. Here the block holds up to 40 `int`s, which is 160
-bytes:
+ESBMC copies the old block into the new one whole, whatever its size. For
+memory from `malloc`, whose elements are bytes, this also holds when the size is
+not a constant, so the following program verifies:
 
 ```c
 #include <assert.h>
@@ -2058,24 +2063,25 @@ bytes:
 
 int main()
 {
-  unsigned n;
-  __ESBMC_assume(n >= 30 && n <= 40);
+  size_t n, i;
+  __ESBMC_assume(n >= 1 && n < 1000000 && i < n);
   int *p = malloc(n * sizeof(int));
   if (!p)
     return 0;
-  p[n - 1] = 7;
+  p[i] = 7;
   int *q = realloc(p, (n + 1) * sizeof(int));
   if (q)
-    assert(q[n - 1] == 7);
+    assert(q[i] == 7);
   return 0;
 }
 ```
 
-By default the assertion fails for an `n` above 32, whose last `int` lies past
-the first 128 bytes (`[main.assertion.2] line 14 assertion q[n - 1] == 7`).
-With `--max-symbolic-realloc-copy 160` the whole block is copied and the
-program verifies successfully. A larger bound adds a guarded copy per element
-to the formula.
+When the size is not a constant, ESBMC copies at most 128 elements, and leaves
+the rest of the new block unconstrained, if the elements are not integers, as for
+a typed allocation in a goto binary, or if the solver is not Bitwuzla, Z3 or
+cvc5, or `--array-flattener` is set.
+`--max-symbolic-realloc-copy N` raises or lowers that bound. A larger bound adds
+a guarded copy per element to the formula.
 
 ## Multiple Property Verification
 

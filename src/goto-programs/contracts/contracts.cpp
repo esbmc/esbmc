@@ -929,16 +929,12 @@ static expr2tc havoc_place(const expr2tc &target)
 }
 
 // Pointees a havoc has nothing to write through: void and function pointees
-// name no object, and a pointer pointee is left alone under
-// --add-symex-value-sets, as the loop-invariant havoc does. Shared by both
-// pointer-havoc paths so the two cannot drift apart.
+// name no object. Shared by both pointer-havoc paths so the two cannot drift
+// apart.
 static bool skip_pointee_havoc(const type2tc &pointee)
 {
-  if (is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee))
-    return true;
-
-  return config.options.get_bool_option("add-symex-value-sets") &&
-         is_pointer_type(pointee);
+  return is_empty_type(pointee) || is_code_type(pointee) ||
+         is_nil_type(pointee);
 }
 
 // A pointer parameter is pass-by-value, so the callee cannot change the
@@ -1117,13 +1113,6 @@ void code_contractst::havoc_static_globals(
     // Build LHS symbol expression
     type2tc global_type = migrate_symbol_type(s);
     expr2tc lhs = symbol2tc(global_type, s.id);
-
-    // Do not assign nondeterministic values to pointers when value-set based
-    // symex objects are enabled, to be consistent with loop invariant havoc.
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(lhs))
-      return;
 
     // Generate nondeterministic value and create assignment
     expr2tc rhs = gen_nondet(lhs->type);
@@ -6299,10 +6288,8 @@ expr2tc code_contractst::declare_call_result(
   if (is_nil_type(result_type) || is_empty_type(result_type))
     return expr2tc();
 
-  // Unlike the three havoc sites, this one does not skip a pointer under
-  // --add-symex-value-sets. They leave existing state alone; this one is the
-  // result's only definition, and omitting it puts the ensures back over the
-  // caller's stale value. A pointer result therefore carries no value set; a
+  // This is the result's only definition; omitting it puts the ensures back
+  // over the caller's stale value. A pointer result carries no value set; a
   // write through it reaches an object only when an ensures pins the result to
   // it (github_7009_pointer_result).
   static size_t counter = 0;
@@ -6537,16 +6524,6 @@ void code_contractst::generate_replacement_at_call(
         if (is_nil_expr(instantiated_target))
           continue;
       }
-
-      // Skip pointer havoc in value-set mode (consistent with loop invariant).
-      // Tested on the place actually written, after widening and after
-      // following a pointer parameter: the skip is about assigning a pointer,
-      // not about writing through one, and a target the contract named should
-      // not vanish because it was reached through a pointer variable.
-      if (
-        config.options.get_bool_option("add-symex-value-sets") &&
-        is_pointer_type(instantiated_target))
-        continue;
 
       if (
         havoc_pointed_to_array(instantiated_target, call_location, replacement))

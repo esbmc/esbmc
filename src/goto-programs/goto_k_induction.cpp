@@ -956,17 +956,17 @@ targets_of(andersent &points_to, const loopst &loop, const expr2tc &ptr)
   return targets_of(points_to, loop.get_original_loop_head(), ptr);
 }
 
-/// Whether a pointer may hold the address of a function, as far as the
-/// points-to sets tell functions from other objects.
-bool may_hold_function(const targetst &t)
+/// Whether a pointer may hold the address of an object or function that symex
+/// can resolve.
+bool may_have_target(const targetst &t)
 {
   return !t.named.empty() || t.heap || t.anything;
 }
 
 /// Whether the program compares an unconstrained pointer with one that may hold
-/// a function. Symex resolves the first to that function under an assumption
-/// that they are equal, and the points-to sets do not.
-bool compares_nondet_with_function(
+/// an address. Symex resolves the first to that target under an assumption that
+/// they are equal, and the points-to sets do not.
+bool compares_nondet_with_address(
   const goto_functionst &goto_functions,
   andersent &points_to)
 {
@@ -979,32 +979,56 @@ bool compares_nondet_with_function(
             return;
           const targetst x = targets_of(points_to, i, *sub->get_sub_expr(0));
           const targetst y = targets_of(points_to, i, *sub->get_sub_expr(1));
-          found = (x.nondet && may_hold_function(y)) ||
-                  (y.nondet && may_hold_function(x));
+          found = (x.nondet && may_have_target(y)) ||
+                  (y.nondet && may_have_target(x));
         });
   return found;
 }
 
-/// Marks the calls through a pointer that no function flows into, which symex
-/// skips in the base case too.
-void mark_calls_without_target(
-  goto_functionst &goto_functions,
-  andersent &points_to)
+/// Marks the calls and writes through pointers that no target flows into, which
+/// symex skips in the base case too. See also mark_writes_in_loop.
+void mark_without_target(goto_functionst &goto_functions, andersent &points_to)
 {
   const bool nondet_resolves =
-    compares_nondet_with_function(goto_functions, points_to);
+    compares_nondet_with_address(goto_functions, points_to);
+  // Such a call also writes through globals.
+  const bool havocs_unknown_calls =
+    config.options.get_bool_option("havoc-undefined-functions");
   Forall_goto_functions (it, goto_functions)
     Forall_goto_program_instructions (i, it->second.body)
     {
-      if (!i->is_function_call())
+      bool resolves = false;
+      const auto add_pointer = [&](const expr2tc &pointer) {
+        const targetst t = targets_of(points_to, i, pointer);
+        resolves |= may_have_target(t) || (t.nondet && nondet_resolves);
+      };
+      const auto add_dereferences = [&](const expr2tc &e) {
+        for_each_subexpr(e, [&](const expr2tc &sub) {
+          if (is_dereference2t(sub))
+            add_pointer(to_dereference2t(sub).value);
+        });
+      };
+      if (i->is_assign())
+        add_dereferences(to_code_assign2t(i->code).target);
+      else if (i->is_function_call())
+      {
+        const code_function_call2t &call = to_code_function_call2t(i->code);
+        if (is_dereference2t(call.function))
+          add_pointer(to_dereference2t(call.function).value);
+        else if (havocs_unknown_calls)
+          continue;
+        else
+        {
+          // An intrinsic may write through its arguments.
+          add_dereferences(call.ret);
+          for (const expr2tc &operand : call.operands)
+            if (!is_nil_expr(operand) && is_pointer_type(operand))
+              add_pointer(operand);
+        }
+      }
+      else
         continue;
-      const expr2tc &function = to_code_function_call2t(i->code).function;
-      if (!is_dereference2t(function))
-        continue;
-      const targetst t =
-        targets_of(points_to, i, to_dereference2t(function).value);
-      i->never_has_target =
-        !may_hold_function(t) && !(t.nondet && nondet_resolves);
+      i->may_stay_unresolved = !resolves;
     }
 }
 
@@ -2491,6 +2515,8 @@ struct covert
   bool anything = false;
   /// Named objects written through a pointer that is loaded from memory.
   loopst::loop_varst loaded;
+  /// Whether every write derives from what symex resolves at the loop head.
+  bool derived = true;
 };
 
 /// Adds to \p cover what a write through \p ptr may reach: the named objects
@@ -2525,6 +2551,7 @@ bool cover_write(const loop_writest &w, const expr2tc &ptr, covert &cover)
                   : "it may reach an object symex cannot resolve, and pointer "
                     "or leak checks are on";
   const bool derived = !*underived;
+  cover.derived &= derived;
   // An unconstrained pointer writes no named object: symex sends such a write
   // to an invalid object. An empty set is different — no constraint reached
   // the pointer, so the analysis knows nothing about it.
@@ -2591,6 +2618,19 @@ loopst::loop_varst clobbered_by_pointees(const loop_writest &w, covert &cover)
   return clobbered;
 }
 
+/// With \p derived, every pointer the loop writes through derives from one that
+/// symex resolves at the head, and leaves its object only where the havoc moves
+/// it out of bounds: marks the writes as free to stay unresolved.
+void mark_writes_in_loop(const loop_writest &w, bool derived)
+{
+  const auto head = w.loop.get_original_loop_head();
+  const auto back_edge = w.loop.get_original_loop_exit();
+  const auto members = loop_members(w.body, head, back_edge);
+  for (auto it = head; it != back_edge; ++it)
+    if (derived && it->is_assign() && members.contains(&*it))
+      it->may_stay_unresolved = true;
+}
+
 /// The inductive step havocs only its loop's modified variables, so storage
 /// the loop writes through a pointer would keep its pre-loop value and the
 /// step would prove too much (#5224). Add that storage to the modified
@@ -2644,6 +2684,7 @@ bool havoc_written_objects(const loop_writest &w, loopst::loop_varst &through)
   for (const expr2tc &pointee : pointees)
     loop.add_modified_var_to_loop(pointee);
   through = std::move(cover.through);
+  mark_writes_in_loop(w, cover.derived);
   return true;
 }
 
@@ -3753,7 +3794,7 @@ bool goto_k_induction(
   // havoc a transformed loop gains would widen every later query to TOP.
   andersent points_to;
   points_to(goto_functions);
-  mark_calls_without_target(goto_functions, points_to);
+  mark_without_target(goto_functions, points_to);
   const auto reachable = reachable_functions(goto_functions);
   const auto address_taken = address_taken_symbols(goto_functions);
   const loop_shapest shapes(goto_functions);

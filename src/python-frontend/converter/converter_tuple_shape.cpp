@@ -1,3 +1,4 @@
+#include <python-frontend/converter/converter_internal.h>
 #include <python-frontend/json_utils.h>
 #include <python-frontend/python_converter.h>
 #include <python-frontend/tuple/tuple_handler.h>
@@ -191,6 +192,50 @@ typet python_converter::computed_tuple_shape(
   return tuple_handler_->create_tuple_struct_type(elements);
 }
 
+typet python_converter::sliced_tuple_shape(
+  const nlohmann::json &subscript,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const typet whole = tuple_value_shape(subscript["value"], method, params);
+  if (!tuple_handler_->is_tuple_type(whole))
+    return empty_typet();
+  const auto &components = to_struct_type(whole).components();
+  const nlohmann::json &slice = subscript["slice"];
+  const long long size = components.size();
+  const auto step = python_frontend::literal_slice_step(slice);
+  if (!step)
+    return empty_typet();
+  const auto lower =
+    python_frontend::literal_slice_bound(slice, "lower", size, *step);
+  const auto upper =
+    python_frontend::literal_slice_bound(slice, "upper", size, *step);
+  if (!lower || !upper)
+    return empty_typet();
+
+  std::vector<typet> elements;
+  for (long long i = *lower; *step > 0 ? i < *upper : i > *upper; i += *step)
+    elements.push_back(components[i].type());
+  return tuple_handler_->create_tuple_struct_type(elements);
+}
+
+typet python_converter::local_tuple_shape(
+  const nlohmann::json &name,
+  const nlohmann::json &method,
+  const param_annotationst &params)
+{
+  const std::string id = name["id"].get<std::string>();
+  std::vector<const nlohmann::json *> values;
+  json_utils::collect_plain_assigned_values(
+    method["body"], id, values, /*stop_at_nested_scopes=*/true);
+  // Only an earlier line, so that names bound to each other do not recurse.
+  return values.size() == 1 &&
+             json_utils::count_name_bindings(method, id) == 1 &&
+             values[0]->value("lineno", 0) < name.value("lineno", 0)
+           ? tuple_value_shape(*values[0], method, params)
+           : empty_typet();
+}
+
 typet python_converter::stored_tuple_type(
   const nlohmann::json &value,
   const nlohmann::json &method,
@@ -217,7 +262,7 @@ typet python_converter::tuple_value_shape(
     return attribute_tuple_shape(value, params);
   if (kind == "Subscript")
     return kind_of(value["slice"]) == "Slice"
-             ? empty_typet()
+             ? sliced_tuple_shape(value, method, params)
              : held_tuple_shape(value["value"], params);
   if (kind != "Name")
     return infer_tuple_struct_from_value(value, params);
@@ -227,6 +272,9 @@ typet python_converter::tuple_value_shape(
   const auto param = params.find(name);
   if (param != params.end())
     return annotated_tuple_shape(param->second, value);
+  const typet local = local_tuple_shape(value, method, params);
+  if (tuple_handler_->is_tuple_type(local))
+    return local;
   // A module constant: no other scope binds the name either.
   const nlohmann::json *constant = json_utils::top_level_value(*ast_json, name);
   return constant && json_utils::count_name_bindings(*ast_json, name) == 1

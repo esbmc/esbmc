@@ -8,3 +8,4 @@ fn main() {
     esbmc::assume(x < 100);
     assert!(add_one(x) == x + 1);
 }
+// esbmc-oracle: abstracted: the contract admits what the body does not do.

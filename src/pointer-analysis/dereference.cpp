@@ -482,7 +482,7 @@ bool dereferencet::address_in_one_object(expr2tc &expr, const expr2tc &base)
   if (!is_pointer_type(base))
     return false;
   value_setst::valuest targets;
-  dereference_callback.points_to(base, targets);
+  dereference_callback.get_value_set(base, targets);
   expr2tc object;
   bool may_be_null = false;
   for (const expr2tc &target : targets)
@@ -870,7 +870,7 @@ expr2tc dereferencet::dereference(
       value = if2tc(type, pointer_guard, new_value, value);
   }
 
-  if (!known_exhaustive && (is_write(mode) || is_free(mode)))
+  if (!known_exhaustive)
     deref_invalid_ptr(src, guard, mode, resolved);
   null_offset_check(src, points_to_set, guard, mode);
 
@@ -1522,13 +1522,25 @@ void dereferencet::deref_invalid_ptr(
   modet mode,
   const expr2tc &resolved)
 {
+  if (
+    !is_nil_expr(resolved) &&
+    (is_write(mode) ||
+     (is_internal(mode) && (!block_assertions || mode.havoc))))
+  {
+    guard2tc dropped(guard);
+    dropped.add(not2tc(resolved));
+    dropped.add(not2tc(same_object2tc(
+      deref_expr, symbol2tc(pointer_type2tc(get_empty_type()), "NULL"))));
+    dereference_callback.unresolved_write(dropped);
+  }
+
   if (is_internal(mode))
     // The caller just wants a list of references -- ensuring that the correct
     // assertions fire is a problem for something or someone else
     return;
 
-  // Per-target call: dereference() checks WRITE and FREE once, after the loop.
-  if (is_nil_expr(resolved) && (is_write(mode) || is_free(mode)))
+  // A READ is checked per target, a WRITE or FREE once, after the loop.
+  if (is_nil_expr(resolved) != is_read(mode))
     return;
 
   // constraint that it actually is an invalid pointer
