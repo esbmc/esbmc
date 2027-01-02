@@ -684,6 +684,29 @@ __ESBMC_HIDE:;
   return f;
 }
 
+/* What is written to the stream is not modelled, so the buffer holds any text.
+ * POSIX has the caller read *bufp and *sizep only once the stream is flushed or
+ * closed, and free the buffer. */
+FILE *open_memstream(char **bufp, size_t *sizep)
+{
+__ESBMC_HIDE:;
+  FILE *f = malloc(sizeof(FILE));
+  size_t size;
+  __ESBMC_assume(size < SIZE_MAX / 2);
+  char *buf = f == NULL ? NULL : malloc(size + 1);
+  if (buf == NULL)
+  {
+    free(f);
+    __ESBMC_fail_errno();
+    return NULL;
+  }
+  buf[size] = '\0';
+  *bufp = buf;
+  *sizep = size;
+  __esbmc_mem_stream[__ESBMC_POINTER_OBJECT(f)] = __ESBMC_MEM_WRITABLE;
+  return f;
+}
+
 size_t __fpending(FILE *stream)
 {
 __ESBMC_HIDE:;
