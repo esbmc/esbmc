@@ -4926,37 +4926,100 @@ fn holds_type_id<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
 fn type_id_data<'tcx>(tcx: TyCtxt<'tcx>) -> Ty<'tcx> {
     Ty::new_array(tcx, tcx.types.usize, 2)
 }
-// The bytes of the integers a type holds, if it is only integers, arrays,
-// tuples and structs of them with no padding. Every bit pattern of such a type
-// is valid, unless `niches` also admits `bool`, `char` and enums without fields.
-fn data_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, niches: bool) -> Option<u64> {
+// Where the integers of a type lie, as ranges of bytes in order, if it is only
+// integers, arrays, tuples and structs of them; the other bytes are padding.
+// Every bit pattern of such a type is valid, unless `niches` also admits
+// `bool`, `char` and enums without fields.
+fn data_ranges<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    t: Ty<'tcx>,
+    niches: bool,
+) -> Option<Vec<std::ops::Range<u64>>> {
     let env = ty::TypingEnv::fully_monomorphized();
-    let size = |t: Ty<'tcx>| Some(tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
-    let sum = |tys: Vec<Ty<'tcx>>| {
-        tys.into_iter()
-            .try_fold(0u64, |n, t| Some(n + data_bytes(tcx, t, niches)?))
-    };
-    let bytes = match t.kind() {
-        ty::Int(_) | ty::Uint(_) => size(t)?,
-        ty::Bool | ty::Char if niches => size(t)?,
+    let t = tcx
+        .try_normalize_erasing_regions(env, ty::Unnormalized::new(t))
+        .ok()?;
+    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
+    let size = layout.size.bytes();
+    if size == 0 || !(niches || layout.largest_niche.is_none()) || !rust_layout(tcx, t, 0) {
+        return None;
+    }
+    let mut parts = match t.kind() {
+        ty::Int(_) | ty::Uint(_) => return Some(vec![0..size]),
+        ty::Bool | ty::Char if niches => return Some(vec![0..size]),
         ty::Adt(def, _) if niches && def.is_enum() && def.all_fields().next().is_none() => {
-            size(enum_layout(tcx, t, 0)?.tag?)?
+            let tag = enum_layout(tcx, t, 0)?.tag?;
+            let tag = tcx.layout_of(env.as_query_input(tag)).ok()?.size.bytes();
+            return (tag == size).then(|| vec![0..size]);
         }
-        ty::Array(element, length) => {
-            data_bytes(tcx, *element, niches)?.checked_mul(length.try_to_target_usize(tcx)?)?
+        ty::Adt(..) if is_type_id(tcx, t) => {
+            return data_ranges(tcx, type_id_data(tcx), niches);
         }
-        ty::Tuple(ts) => sum(ts.iter().collect())?,
-        ty::Adt(..) if is_type_id(tcx, t) => data_bytes(tcx, type_id_data(tcx), niches)?,
-        ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => sum(def
-            .all_fields()
-            .map(|f| tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(f.ty(tcx, args))))
-            .collect::<Result<_, _>>()
-            .ok()?)?,
+        ty::Array(element, _) => {
+            let inner = data_ranges(tcx, *element, niches)?;
+            let stride = tcx
+                .layout_of(env.as_query_input(*element))
+                .ok()?
+                .size
+                .bytes();
+            if inner == [0..stride] {
+                return Some(vec![0..size]);
+            }
+            // The C++ side takes the array apart element by element.
+            if size / stride > 1 << 16 {
+                return None;
+            }
+            (0..size / stride)
+                .map(|i| (i * stride, inner.clone()))
+                .collect()
+        }
+        ty::Tuple(ts) => field_ranges(tcx, &layout, ts.iter(), niches)?,
+        ty::Adt(def, args) if def.is_struct() && !def.repr().simd() => field_ranges(
+            tcx,
+            &layout,
+            def.all_fields().map(|f| f.ty(tcx, args)),
+            niches,
+        )?,
         _ => return None,
     };
-    let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    let valid = niches || layout.largest_niche.is_none();
-    (bytes > 0 && layout.size.bytes() == bytes && valid && rust_layout(tcx, t, 0)).then_some(bytes)
+    parts.sort_by_key(|(offset, _)| *offset);
+    let mut result: Vec<std::ops::Range<u64>> = Vec::new();
+    for (offset, ranges) in parts {
+        for r in ranges {
+            match result.last_mut() {
+                Some(last) if last.end == offset + r.start => last.end = offset + r.end,
+                _ => result.push(offset + r.start..offset + r.end),
+            }
+        }
+    }
+    Some(result)
+}
+// The offset of each field and the ranges of its integers.
+fn field_ranges<'tcx>(
+    tcx: TyCtxt<'tcx>,
+    layout: &ty::layout::TyAndLayout<'tcx>,
+    fields: impl Iterator<Item = Ty<'tcx>>,
+    niches: bool,
+) -> Option<Vec<(u64, Vec<std::ops::Range<u64>>)>> {
+    fields
+        .enumerate()
+        .map(|(i, t)| {
+            Some((
+                layout.fields.offset(i).bytes(),
+                data_ranges(tcx, t, niches)?,
+            ))
+        })
+        .collect()
+}
+// The size of a type of integers as above without padding.
+fn data_bytes<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, niches: bool) -> Option<u64> {
+    match data_ranges(tcx, t, niches)?[..] {
+        [std::ops::Range { start: 0, end }] => {
+            let env = ty::TypingEnv::fully_monomorphized();
+            (tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes() == end).then_some(end)
+        }
+        _ => None,
+    }
 }
 // An enum of one byte whose tag is a niche of its one `bool` or `u8` payload
 // (`ControlFlow<bool>`, `Option<bool>`), transmuted to a `u8`: the index of
@@ -5020,9 +5083,15 @@ fn pointer_array<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool 
 fn plain_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     same_bytes(tcx, from, to, false)
 }
+// Whether every byte of an integer in `to` is one of an integer in `from`: the
+// padding of `from` has no value, so reading an integer from it is undefined.
 fn same_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>, niches: bool) -> bool {
+    let ranges = |t| data_ranges(tcx, t, niches);
     from != to
-        && data_bytes(tcx, from, niches).is_some_and(|n| data_bytes(tcx, to, niches) == Some(n))
+        && ranges(from).zip(ranges(to)).is_some_and(|(from, to)| {
+            to.iter()
+                .all(|t| from.iter().any(|f| f.start <= t.start && t.end <= f.end))
+        })
 }
 // A float and the unsigned integer of its width.
 fn float_bits<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> bool {

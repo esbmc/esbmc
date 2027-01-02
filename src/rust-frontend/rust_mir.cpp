@@ -1851,8 +1851,8 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
   return padded_value(types[type], members);
 }
 
-// The bytes of plain integer data in memory order. The host is little-endian,
-// and the driver admits only types without padding.
+// The bytes of plain integer data in memory order, nil for those of padding.
+// The host is little-endian.
 void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   const
 {
@@ -1874,7 +1874,10 @@ void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   {
     const struct_type2t &object = to_struct_type(t);
     for (size_t i = 0; i < object.members.size(); ++i)
-      if (!is_padding_name(object.member_names[i].as_string()))
+      if (is_padding_name(object.member_names[i].as_string()))
+        bytes.resize(
+          bytes.size() + type_byte_size(object.members[i]).to_uint64());
+      else
         bytes_of(
           member2tc(object.members[i], value, object.member_names[i]), bytes);
     return;
@@ -1897,22 +1900,34 @@ expr2tc convertert::from_bytes(
   size_t &next) const
 {
   const auto &info = mir.types.data[type];
-  const bool array = info.kind == rust_typet::array;
-  // The variants of an enum without fields take no bytes.
-  if (array || is_aggregate(info.kind) || info.kind == rust_typet::enum_)
+  if (info.kind == rust_typet::array)
   {
-    const size_t length = array ? info.length : info.fields.size;
+    std::vector<expr2tc> elements(info.length);
+    for (expr2tc &element : elements)
+      element = from_bytes(info.pointee, bytes, next);
+    return constant_array2tc(types[type], elements);
+  }
+  // The variants of an enum without fields take no bytes.
+  if (is_aggregate(info.kind) || info.kind == rust_typet::enum_)
+  {
+    const struct_type2t &object = to_struct_type(types[type]);
     const auto order = field_order.find("tag-" + text(info.name));
-    std::vector<expr2tc> members(length);
-    for (size_t i = 0; i < length; ++i)
+    std::vector<expr2tc> fields(info.fields.size);
+    size_t field = 0;
+    for (size_t i = 0; i < object.members.size(); ++i)
     {
-      const size_t at =
-        array || order == field_order.end() ? i : order->second[i];
-      members[at] =
-        from_bytes(array ? info.pointee : info.fields.data[at], bytes, next);
+      if (is_padding_name(object.member_names[i].as_string()))
+      {
+        next += type_byte_size(object.members[i]).to_uint64();
+        continue;
+      }
+      const size_t at = index(
+        order == field_order.end() ? field : order->second[field],
+        fields.size());
+      fields[at] = from_bytes(info.fields.data[at], bytes, next);
+      ++field;
     }
-    return array ? constant_array2tc(types[type], members)
-                 : padded_value(types[type], members);
+    return padded_value(types[type], fields);
   }
   if (!is_integer(info.kind) && info.kind != rust_typet::boolean)
     invalid("transmute of data that is not plain integers");
@@ -1923,6 +1938,8 @@ expr2tc convertert::from_bytes(
   {
     if (next >= bytes.size())
       invalid("transmute between types of different sizes");
+    if (!bytes[next])
+      invalid("transmute of padding to data");
     result = bitor2tc(
       bits,
       result,
