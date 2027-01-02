@@ -5385,6 +5385,13 @@ fn holds_union<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
         _ => t.is_union(),
     })
 }
+// Whether `t` is or holds an array of structs, tuples or enums.
+fn struct_array<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let inside = || components(tcx, t).into_iter();
+    let is_struct = |t: Ty<'tcx>| matches!(t.kind(), ty::Adt(..) | ty::Tuple(_)) && !t.is_union();
+    (t.is_array() && inside().any(is_struct))
+        || ((t.is_array() || is_struct(t)) && inside().any(|t| struct_array(tcx, t)))
+}
 // A transmute to or from a union, or data that holds one.
 fn union_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     let accepted = |t: Ty<'tcx>| match t.kind() {
@@ -7495,17 +7502,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         } else {
             return None;
         };
-        let operands: Box<[FfiOperand]> = Box::new([operand]);
-        let temp = self.build(t, 0, Op::UnionAggregate, FfiOperand::default())?;
+        self.build_union(t, usize::from(!uninit), operand)
+    }
+    // A union `t` whose field number `field` was written.
+    fn build_union(&self, t: Ty<'tcx>, field: usize, value: FfiOperand) -> Option<FfiOperand> {
+        let temp = self.build_aggregate(t, [value].into())?;
         let mut pending = self.pending.borrow_mut();
-        let statement = pending.last_mut().unwrap();
-        statement.operands = Slice::from_slice(&operands);
-        statement.variant = usize::from(!uninit);
-        self.arena.borrow_mut().operands.push(operands);
+        let statement = pending.last_mut()?;
+        (statement.op, statement.variant) = (Op::UnionAggregate, field);
         Some(temp)
     }
-    // The bytes of a union constant do not say which field was written. Those
-    // it leaves uninitialised are `MaybeUninit`s without a value.
+    // The bytes of a union constant do not say which field was written. One whose
+    // data are the initialised bytes leaves the same ones uninitialised, and symex
+    // folds it. Without one, the bytes are copied if all are initialised.
     fn union_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
         let ConstValue::Indirect { alloc_id, offset } = value else {
             return None;
@@ -7514,23 +7523,65 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             return None;
         };
         let env = ty::TypingEnv::fully_monomorphized();
-        let size = self.tcx.layout_of(env.as_query_input(t)).ok()?.size;
-        let initialised = interpret::alloc_range(offset, size);
-        let mask = memory.inner().init_mask();
-        let byte = self.tcx.types.u8;
-        let element = match mask.is_range_initialized(initialised) {
-            Ok(()) => byte,
-            Err(_) => Ty::new_maybe_uninit(self.tcx, byte),
+        let size_of = |t| Some(self.tcx.layout_of(env.as_query_input(t)).ok()?.size.bytes());
+        let size = size_of(t)?;
+        let range = interpret::alloc_range(offset, rustc_abi::Size::from_bytes(size));
+        let chunks = memory.inner().init_mask().range_as_init_chunks(range);
+        let written: Vec<_> = chunks
+            .filter(|chunk| chunk.is_init())
+            .map(|chunk| chunk.range())
+            .map(|r| (r.start - offset).bytes()..(r.end - offset).bytes())
+            .collect();
+        let full = written == [0..size];
+        for (i, f) in components(self.tcx, t).into_iter().enumerate() {
+            let end = size_of(f)?;
+            let matches = match f.kind() {
+                ty::Tuple(ts) if ts.is_empty() => written.is_empty(),
+                // A NaN would lose its bits.
+                ty::Float(_) => !full && written == [0..end],
+                ty::Adt(def, _) if def.is_union() => written.iter().all(|r| r.end <= end),
+                _ => data_ranges(self.tcx, f, false).is_some_and(|data| data == written),
+            };
+            if matches {
+                if let Some(field) = self.materialize(value, f) {
+                    return self.build_union(t, i, field);
+                }
+            }
+        }
+        if !full {
+            return None;
+        }
+        let bytes = Ty::new_array(self.tcx, self.tcx.types.u8, size);
+        let value = self.materialize(value, bytes)?;
+        self.reinterpret(value, bytes, t)
+    }
+    // A transmute between `from` and `to`, one of which is or holds a union. An
+    // array of structs is taken apart or put together by value, as symex reads
+    // none through a pointer to scalars.
+    fn transmute_union(
+        &self,
+        value: FfiOperand,
+        from: Ty<'tcx>,
+        to: Ty<'tcx>,
+    ) -> Option<FfiOperand> {
+        let viewed = |t| match struct_array(self.tcx, t) {
+            true => Some(Ty::new_array(
+                self.tcx,
+                self.tcx.types.u8,
+                data_bytes(self.tcx, t, true)?,
+            )),
+            false => Some(t),
         };
-        let bytes = (0..size.bytes())
-            .map(|i| {
-                let offset = offset + rustc_abi::Size::from_bytes(i);
-                self.materialize(ConstValue::Indirect { alloc_id, offset }, element)
-            })
-            .collect::<Option<Vec<_>>>()?;
-        let from = Ty::new_array(self.tcx, element, size.bytes());
-        let bytes = self.build_aggregate(from, bytes.into())?;
-        self.reinterpret(bytes, from, t)
+        let (source, target) = (viewed(from)?, viewed(to)?);
+        let mut value = value;
+        if source != from {
+            value = self.build(source, 0, Op::Transmute, value)?;
+        }
+        value = self.reinterpret(value, source, target)?;
+        if target != to {
+            value = self.build(to, 0, Op::Transmute, value)?;
+        }
+        Some(value)
     }
     // `value`, of type `from`, as a `to` of the same size: a copy through a
     // pointer into the one of the two that has the greater alignment.
@@ -9117,7 +9168,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     && union_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
             {
                 let from = o.ty(&self.body.local_decls, self.tcx);
-                let Some(value) = self.reinterpret(self.operand(o)?, from, *to) else {
+                let Some(value) = self.transmute_union(self.operand(o)?, from, *to) else {
                     return self.fail(span, "transmute in the crate");
                 };
                 self.push_validity(value, *to, false)?;
