@@ -100,7 +100,11 @@ protected:
   namespacet ns;
   const goto_functionst &program;
 
-  std::unique_ptr<smt_convt> runtime_solver;
+  /// The solver all interleavings share under --smt-during-symex, or null.
+  /// Symex encodes into it, so it must outlive symex.
+  std::shared_ptr<smt_convt> symex_solver;
+  /// The solver that answered last for the current interleaving.
+  std::shared_ptr<smt_convt> runtime_solver;
   std::unique_ptr<reachability_treet> symex;
   pytest_generator pytest_gen; // For Python pytest test case generation
   ctest_generator ctest_gen;   // For C/C++ CTest test case generation
@@ -338,9 +342,11 @@ private:
   /// A model that refutes only the loop-invariant abstraction can hide a real
   /// violation of another claim. After a satisfiable \p result, set its claims
   /// aside and solve again until a model refutes the program or none is left;
-  /// runtime_solver then holds the last satisfying model.
-  void
-  solve_past_the_abstraction(smt_resultt result, symex_target_equationt &eq);
+  /// runtime_solver then holds the last satisfying model, and \p eq the
+  /// equation that it solves.
+  void solve_past_the_abstraction(
+    smt_resultt result,
+    std::shared_ptr<symex_target_equationt> &eq);
   void set_aside_abstraction_violations(symex_target_equationt &eq);
 
   /// Print goto_functionst::reported_verdicts in a section of their own.
@@ -397,7 +403,7 @@ private:
 
   /// When the run goes on past a failing interleaving, a later one replaces the
   /// solver, so the first one's solver and equation are kept for its trace.
-  std::unique_ptr<smt_convt> failed_solver;
+  std::shared_ptr<smt_convt> failed_solver;
   std::shared_ptr<symex_target_equationt> failed_eq;
   void keep_failed_interleaving(
     std::shared_ptr<symex_target_equationt> &eq,

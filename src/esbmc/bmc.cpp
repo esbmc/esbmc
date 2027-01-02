@@ -313,7 +313,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
 
   if (options.get_bool_option("smt-during-symex"))
   {
-    runtime_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
+    symex_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
     // Every smtlib solver reads its answers through one global lexer input,
     // which a scratch solver would take over and then close (#12668).
     runtime_encoded_equationt::scratch_solver_factoryt scratch;
@@ -323,7 +323,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
           create_solver(effective_solver_name(opts), n, opts));
       };
     auto equation = std::make_shared<runtime_encoded_equationt>(
-      ns, *runtime_solver, std::move(scratch));
+      ns, *symex_solver, std::move(scratch));
     equation->pre_register_addresses(funcs);
 
     symex = std::make_unique<reachability_treet>(
@@ -544,7 +544,7 @@ void bmct::record_violated_properties(
 
 void bmct::solve_past_the_abstraction(
   smt_resultt result,
-  symex_target_equationt &eq)
+  std::shared_ptr<symex_target_equationt> &eq)
 {
   // Inductive-step and forward-condition models witness no violation.
   if (
@@ -553,20 +553,23 @@ void bmct::solve_past_the_abstraction(
     !runtime_solver->has_model())
     return;
 
-  record_violated_properties(*runtime_solver, eq);
-  // The interleavings share one --smt-during-symex solver, so it stays.
-  if (
-    !violates_only_the_abstraction() ||
-    options.get_bool_option("smt-during-symex"))
+  record_violated_properties(*runtime_solver, *eq);
+  if (!violates_only_the_abstraction())
     return;
 
-  if (auto entry_model = solve_from_loop_entry(eq))
+  // Under --smt-during-symex, eq encodes into the solver that symex needs.
+  auto solved =
+    symex_solver ? std::make_shared<symex_target_equationt>(*eq) : eq;
+  if (auto entry_model = solve_from_loop_entry(*solved))
   {
     runtime_solver = std::move(entry_model);
-    record_violated_properties(*runtime_solver, eq, true);
-    return;
+    record_violated_properties(*runtime_solver, *solved, true);
   }
-  set_aside_abstraction_violations(eq);
+  else
+    set_aside_abstraction_violations(*solved);
+
+  if (runtime_solver != symex_solver)
+    eq = std::move(solved);
 }
 
 void bmct::set_aside_abstraction_violations(symex_target_equationt &eq)
@@ -2957,8 +2960,7 @@ void bmct::keep_failed_interleaving(
   ++interleaving_failed;
   if (
     interleaving_failed == 1 && !options.get_bool_option("multi-property") &&
-    (options.get_bool_option("all-runs") ||
-     !options.get_bool_option("smt-during-symex")))
+    runtime_solver != symex_solver)
   {
     failed_solver = std::move(runtime_solver);
     failed_eq = eq;
@@ -3258,11 +3260,10 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
       return P_UNSATISFIABLE;
     }
 
-    if (!options.get_bool_option("smt-during-symex"))
-    {
+    runtime_solver = symex_solver;
+    if (!runtime_solver)
       runtime_solver =
         std::unique_ptr<smt_convt>(create_solver("", ns, options));
-    }
 
     if (solves_claims_separately(options))
       return multi_property_check(
@@ -3272,7 +3273,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
         solver_result.bounded_loop_truncations);
 
     smt_resultt result = run_decision_procedure(*runtime_solver, *eq);
-    solve_past_the_abstraction(result, *eq);
+    solve_past_the_abstraction(result, eq);
 
     // Per-claim vacuity probe in single-property mode: a whole-equation
     // reachability check would silently miss a vacuous claim whenever some
