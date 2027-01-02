@@ -795,6 +795,35 @@ __ESBMC_HIDE:;
       __ESBMC_swap_elements(a + (j - 1) * size, a + j * size, size);
 }
 
+/* qsort() with an argument for the comparison, which the BSD function takes,
+ * and passes, before the others. */
+#ifdef __APPLE__
+#  define COMPARE(x, y) compar(arg, x, y)
+void qsort_r(
+  void *base,
+  size_t nmemb,
+  size_t size,
+  void *arg,
+  int (*compar)(void *, const void *, const void *))
+#else
+#  define COMPARE(x, y) compar(x, y, arg)
+void qsort_r(
+  void *base,
+  size_t nmemb,
+  size_t size,
+  int (*compar)(const void *, const void *, void *),
+  void *arg)
+#endif
+{
+__ESBMC_HIDE:;
+  char *a = base;
+  for (size_t i = 1; i < nmemb; ++i)
+    for (size_t j = i; j > 0 && COMPARE(a + (j - 1) * size, a + j * size) > 0;
+         --j)
+      __ESBMC_swap_elements(a + (j - 1) * size, a + j * size, size);
+}
+#undef COMPARE
+
 void *bsearch(
   const void *key,
   const void *base,
