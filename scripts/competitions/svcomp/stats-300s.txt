@@ -1,14 +1,18 @@
 Statistics:          41246 Files
-  correct:           31012
+  correct:           31006
     correct true:    20453
-    correct false:   10559
-  incorrect:             5
+    correct false:   10553
+  incorrect:             4
     incorrect true:      1
-    incorrect false:     4
-  unknown:           10229
-  Score:             51369 (max: 69051)
+    incorrect false:     3
+  unknown:           10236
+  Score:             51379 (max: 69051)
 
-C and Python tasks, v9.0.4 candidate (8825788251), 7 GB per task, AWS r7a.16xlarge.
+C and Python tasks, v9.0.4, 7 GB per task, AWS r7a.16xlarge.
+Two runs are combined. The release code (6c25ad262d) ran 7272 tasks: every
+valid-memsafety and valid-memcleanup set, and the BusyBox, coreutils, Other and
+uthash sets of SoftwareSystems. The other 33974 tasks ran on 8825788251, which
+lacks #14691 and #14706.
 sv-benchmarks 7d5d1ce458, which corrects tasks after svcomp27-freeze.
 On the same tasks, v9.0.3 scored 50371.
 
@@ -18,9 +22,9 @@ FalseOverall leaves out the true answers and TrueOverall the false ones.
 
 Set                                                       Tasks   Safe/Buggy  Correct true  Correct false  Wrong true  Wrong false  Unknown  Timeout  Out of memory  Error  Score  CPU h
 
-C Overall                                                 39201  26027/13174         19180          10349           1            4        2     7939           1726      0  37281  813.0
-C FalseOverall                                            39201  26027/13174             -          10349           -            4        2     7939           1726      0  10236  813.0
-C TrueOverall                                             39201  26027/13174         19180              -           1            -        2     7939           1726      0  27045  813.0
+C Overall                                                 39201  26027/13174         19180          10343           1            3        2     7942           1730      0  37154  813.5
+C FalseOverall                                            39201  26027/13174             -          10343           -            3        2     7942           1730      0  10109  813.5
+C TrueOverall                                             39201  26027/13174         19180              -           1            -        2     7942           1730      0  27045  813.5
 
 C ReachSafety                                             14983   11621/3362          9017           2033           0            0        0     3245            688      0  15201  330.6
   unreach-call.Arrays                                       440      320/120            46             87           0            0        0      242             65      0    179   22.4
@@ -39,15 +43,15 @@ C ReachSafety                                             14983   11621/3362    
   unreach-call.Sequentialized                               585      185/400            42            161           0            0        0      240            142      0    245   25.6
   unreach-call.XCSP                                         119        60/59            52             53           0            0        0       14              0      0    157    1.4
 
-C MemSafety                                                5233    2493/2740          2237           2694           1            0        1      264             36      0   5435   29.6
+C MemSafety                                                5233    2493/2740          2237           2693           1            0        1      264             37      0   5432   29.6
   valid-memcleanup.Main                                      66         3/63             2             63           0            0        0        1              0      0     67    0.1
   valid-memsafety.Arrays                                    221       185/36            53             34           0            0        0      134              0      0    140   11.3
-  valid-memsafety.Heap                                      354      167/187           102            153           1            0        1       77             20      0    325    8.3
+  valid-memsafety.Heap                                      354      167/187           102            152           1            0        1       77             21      0    324    8.4
   valid-memsafety.Juliet                                   4411    2008/2403          2008           2403           0            0        0        0              0      0   6419    3.9
-  valid-memsafety.LinkedLists                               134       106/28            49             27           0            0        0       42             16      0    125    5.0
+  valid-memsafety.LinkedLists                               134       106/28            49             27           0            0        0       42             16      0    125    4.9
   valid-memsafety.Other                                      47        24/23            23             14           0            0        0       10              0      0     60    1.0
 
-C Concurrency                                              3174     2333/841          1116            690           0            0        1     1342             25      0   2659  127.0
+C Concurrency                                              3174     2333/841          1116            690           0            0        1     1342             25      0   2659  127.1
   no-data-race.Concurrency                                 1230      919/311           585            242           0            0        0      394              9      0   1412   35.9
   no-overflow.Concurrency                                   758       676/82           281             62           0            0        0      414              1      0    624   42.0
   unreach-call.Concurrency                                  791      407/384           170            341           0            0        1      278              1      0    681   25.1
@@ -66,26 +70,26 @@ C Termination                                              2238     1384/854    
   termination.MainHeap                                      218       198/20            45              8           0            0        0      164              1      0     98   13.7
   termination.Other                                        1659      942/717           790            644           0            0        0      209             16      0   2224   18.9
 
-C SoftwareSystems                                          5418    3657/1761          1572            664           0            4        0     2254            924      0   2083  234.3
-  no-overflow.SoftwareSystems-BusyBox                        67        37/30             0              0           0            0        0       46             21      0      0    4.9
+C SoftwareSystems                                          5418    3657/1761          1572            659           0            3        0     2257            927      0   1980  234.8
+  no-overflow.SoftwareSystems-BusyBox                        67        37/30             0              0           0            0        0       48             19      0      0    4.8
   no-overflow.SoftwareSystems-Hacl-Star                      87         87/0            46              0           0            0        0       38              3      0     92    3.5
   no-overflow.SoftwareSystems-Other                          28         22/6             4              3           0            0        0       15              6      0     11    1.5
-  no-overflow.SoftwareSystems-coreutils                      31         29/2             0              0           0            0        0       13             18      0      0    2.1
-  no-overflow.SoftwareSystems-uthash                        162        162/0             0              0           0            0        0      161              1      0      0   13.6
+  no-overflow.SoftwareSystems-coreutils                      31         29/2             0              0           0            1        0       17             13      0    -16    2.3
+  no-overflow.SoftwareSystems-uthash                        162        162/0             0              0           0            0        0      162              0      0      0   13.6
   termination.SoftwareSystems-DeviceDriversLinux64          204       28/176            24             59           0            0        0       91             30      0    107    8.7
   termination.SoftwareSystems-uthash                        192        192/0             0              0           0            0        0      192              0      0      0   16.1
   unreach-call.SoftwareSystems-AWS-C-Common                 345      181/164           157            164           0            0        0       24              0      0    478    2.5
   unreach-call.SoftwareSystems-DeviceDriversLinux64        2294     2102/192          1219             65           0            2        0      548            460      0   2471   67.7
   unreach-call.SoftwareSystems-DeviceDriversLinux64Large      8          8/0             0              0           0            0        0        2              6      0      0    0.4
   unreach-call.SoftwareSystems-Intel-TDX-Module             836      178/658            50            209           0            0        0      516             61      0    309   46.4
-  unreach-call.SoftwareSystems-Other                        107        61/46            23             36           0            0        0       33             15      0     82    3.6
-  unreach-call.SoftwareSystems-uthash                       192        192/0             0              0           0            0        0      180             12      0      0   15.8
-  valid-memcleanup.SoftwareSystems-uthash                   162        90/72             0              0           0            0        0      150             12      0      0   13.3
-  valid-memsafety.SoftwareSystems-DeviceDriversLinux64      165        5/160             0            102           0            0        0       22             41      0    102    4.6
-  valid-memsafety.SoftwareSystems-Hacl-Star                 103        75/28            28             12           0            0        0       53             10      0     68    5.4
-  valid-memsafety.SoftwareSystems-Other                      70        51/19            16              5           0            0        0       40              9      0     37    3.9
-  valid-memsafety.SoftwareSystems-coreutils                 173       67/106             5              9           0            2        0      118             39      0    -13   12.8
-  valid-memsafety.SoftwareSystems-uthash                    192       90/102             0              0           0            0        0       12            180      0      0    7.4
+  unreach-call.SoftwareSystems-Other                        107        61/46            23             36           0            0        0       28             20      0     82    3.4
+  unreach-call.SoftwareSystems-uthash                       192        192/0             0              0           0            0        0      180             12      0      0   15.7
+  valid-memcleanup.SoftwareSystems-uthash                   162        90/72             0              0           0            0        0      150             12      0      0   13.2
+  valid-memsafety.SoftwareSystems-DeviceDriversLinux64      165        5/160             0            102           0            0        0       22             41      0    102    4.7
+  valid-memsafety.SoftwareSystems-Hacl-Star                 103        75/28            28             12           0            0        0       52             11      0     68    5.3
+  valid-memsafety.SoftwareSystems-Other                      70        51/19            16              5           0            0        0       41              8      0     37    3.9
+  valid-memsafety.SoftwareSystems-coreutils                 173       67/106             5              4           0            0        0      119             45      0     14   13.0
+  valid-memsafety.SoftwareSystems-uthash                    192       90/102             0              0           0            0        0       12            180      0      0    7.8
 
 Python Overall                                             1972     1720/252          1273            206           0            0      284      131             78      0   2429   23.8
 
