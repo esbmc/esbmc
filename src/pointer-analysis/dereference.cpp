@@ -218,6 +218,41 @@ bool dereferencet::may_fold_index(const expr2tc &index) const
   return opaque_binders == 0 && !mentions_bound_var(index);
 }
 
+/// The address of a symbol, or of a part of one at a constant offset.
+static bool is_known_address(const expr2tc &pointer, const namespacet &ns)
+{
+  const expr2tc *e = &pointer;
+  while (is_typecast2t(*e) && is_pointer_type(to_typecast2t(*e).from))
+    e = &to_typecast2t(*e).from;
+  if (!is_address_of2t(*e))
+    return false;
+
+  const expr2tc &object = to_address_of2t(*e).ptr_obj;
+  if (!is_symbol2t(get_base_object(object)))
+    return false;
+  expr2tc offset = compute_pointer_offset(object, &ns);
+  simplify(offset);
+  return is_constant_int2t(offset);
+}
+
+void dereferencet::dereference_pointer(expr2tc &pointer, guard2tc &guard)
+{
+  if (!has_dereference(pointer))
+    return;
+  dereference_expr(pointer, guard, dereferencet::READ);
+
+  // The value set merges what every element of an array of structs points to,
+  // so p->next has an unknown offset even where symex knows its value. Each
+  // further step would multiply the cases of the one before (#14538).
+  if (!may_fold_index(pointer))
+    return;
+  expr2tc value = pointer;
+  dereference_callback.rename(value);
+  simplify(value);
+  if (is_known_address(value, ns))
+    pointer = value;
+}
+
 void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
 {
   if (!has_dereference(expr))
@@ -242,7 +277,7 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
     const expr2tc pointer = deref.value;
-    dereference_expr(deref.value, guard, dereferencet::READ);
+    dereference_pointer(deref.value, guard);
 
     source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
@@ -689,7 +724,7 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     simplify(offset_to_scalar);
 
     // first make sure there are no dereferences in there
-    dereference_expr(deref.value, guard, dereferencet::READ);
+    dereference_pointer(deref.value, guard);
 
     source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);

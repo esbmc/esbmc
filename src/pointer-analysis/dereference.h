@@ -108,11 +108,11 @@ public:
    *  symbolic-execution override substitutes the SSA names and recorded
    *  constants symex currently holds; the default does nothing.
    *
-   *  Called on the index operands of dereference chains once their inner
-   *  dereferences are resolved, so that an index whose value symex knows folds
-   *  to a constant and the access stays on the constant-offset path (see
-   *  dereference_expr_nonscalar, #7311). Indices mentioning a symbol bound by
-   *  an enclosing quantifier are excluded, as is the whole body of a quantifier
+   *  Called on the index operands and nested pointers of dereference chains
+   *  once their inner dereferences are resolved, so that one whose value symex
+   *  knows folds to a constant and the access stays on the constant-offset path
+   *  (see dereference_expr_nonscalar, #7311). One mentioning a symbol bound by
+   *  an enclosing quantifier is excluded, as is the whole body of a quantifier
    *  whose binder names no symbol: the callback has no quantifier context and
    *  would substitute the like-named program variable's value.
    */
@@ -769,6 +769,10 @@ private:
    *  that names no variable we can identify. */
   std::multiset<irep_idt> quantifier_bound_vars;
   unsigned opaque_binders = 0;
+
+  /** Resolve the dereferences in @p pointer, itself about to be dereferenced,
+   *  and replace it by the address symex knows it to hold, if any. */
+  void dereference_pointer(expr2tc &pointer, guard2tc &guard);
 
   /** True when @p expr mentions a symbol bound by an enclosing quantifier. */
   bool mentions_bound_var(const expr2tc &expr) const;

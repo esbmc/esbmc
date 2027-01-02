@@ -5806,7 +5806,63 @@ the table was measured with. Measured 2027-01-02 on this PR merged with master `
 Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
 verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.
 
+### Native Rust frontend: padding read through a pointer that was not cast (esbmc#14742)
+
+Status: done in this PR (`vrs/fix-14742-padding-without-cast`, esbmc#14790). Chosen by the rule that a wrong verdict outranks a missing feature, and named next by the entry of esbmc#14723.
+Challenges 6, 23, 26, 27 and 29 ask for the absence of reads of uninitialised memory in code that steps raw pointers, so a proof of theirs depends on this check.
+
+A read of padding was reported only in a crate that casts a pointer to or from the padded type. `(&raw const s.b).add(1)`, `s.bytes.as_ptr().add(3)` and `Rc::into_raw(r).add(1)` reach it without a cast and
+were verified: a false proof. A borrow of a part of a value now turns the check on for that value too. So does a cast of a `dyn` pointer for the types behind it, which was missed as well.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `445bb93d0` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776`
+(unchanged, nothing is copied). The crates of five generators whose source has `unsafe`, plain `esbmc main.rs`, 20 s, 7 GB, 4 jobs:
+
+| Expected verdict | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch6 `NonNull`, 226 crates | 226 | 226 | 226 |
+| Ch23 `Vec`, 80 crates | 62 | 62 | 62 |
+| Ch26 `Rc`, 131 crates | 131 | 131 | 131 |
+| Ch27 `Arc`, 131 crates | 131 | 131 | 131 |
+| Ch29 `Box`, 186 crates | 186 | 186 | 186 |
+| all, 754 crates | 736 (97.6%) | 736 (97.6%) | 736 (97.6%) |
+
+The other 18 have no verdict in 20 s in any column; none has a wrong one. So no earlier verdict on these crates rested on the missing check, and it costs them hardly any time (555 s and 564 s in all).
+CBMC was not run on them again. **Bounded evidence**, with the bounds of each crate. No challenge is solved.
+
+Next: esbmc#14390, the copy of a symbolic length through a pointer with several targets (32 crates of Ch17, Ch23, Ch24 and Ch25, by the entry of esbmc#14645), if no other PR claims it; else
+`Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates).
+
 ### Challenges 23, 25 and 27: copies of a symbolic length with several targets (PR vrs/copy-several-targets)
 
-Status: in progress (this PR). Ranked first by the entry above: 32 of the 180 crates of `scripts/vrs/any_length_vec_harnesses.py` stop at a copy whose destination may be one of several heap
-arrays (esbmc#14390), and the entry of esbmc#14739 names the same fallback for 18 `make_mut` crates of `Arc`.
+Status: done in this PR (`vrs/copy-several-targets`, esbmc#14797). Ranked first by the entry of esbmc#14645: 32 of the 180 crates of `scripts/vrs/any_length_vec_harnesses.py` stopped at a copy whose
+destination may be one of several heap arrays (esbmc#14390). The entry of esbmc#14739 names the same fallback for the 18 `make_mut` crates of `Arc`.
+
+**The obstacle fixed here, in shared code.** symex modelled a copy of a symbolic length only if each pointer had one target, and otherwise unwound a loop over the bytes. It now assigns each destination under
+its own guard, and the byte comes from the source that the pointer refers to. The buffer of a grown `Vec` was a dangling address first, so its value set also has a target without a name; a
+copy through such a pointer fails the bounds check unless it refers to one of the arrays.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `692975710` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged,
+nothing is copied). `esbmc main.rs --bitwuzla` or `--z3`, 7 GB, 4 jobs (2 for Z3):
+
+| Crates, limit | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| all 180 of Ch17, 23, 24, 25, 30 s: expected verdict | 132 (73.3%) | 158 (87.8%) | not run |
+| the 32 that stopped at the copy, 30 s: expected verdict | 0 | 25 (78.1%) | 2 (6.3%) |
+| `Arc::make_mut` of `u8` (Ch27), 6 crates, 120 s | not run | 6 (100%), at most 70.3 s | not run |
+| wrong verdict or rejected | 0 | 0 | 0 |
+
+The other crates have no verdict in the limit. No crate that had a verdict on master lost it. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates: its `memcpy` of a symbolic count
+loses elements that are not bytes (see the entry of esbmc#14614). The 12 `make_mut` crates of `Arc` for `u32` and `i64` have none in 25 s and were not run longer.
+
+**What stops the 22 under Bitwuzla.** `make_contiguous` of `VecDeque` (4) and `resize` to a shorter length (4) as in the entry of esbmc#14645. For the other 14 the copy is no longer the obstacle:
+`insert`, `remove` and `rotate_left` of `VecDeque`, `insert` and `remove` of `Vec`, `drain` of a middle range and `extend_from_within`. One of `extend_from_within` and one of `VecDeque::insert` were traced, and both reach the solver.
+
+**What is proved** (Bitwuzla), **with no bound on the loops and any length up to a quarter of the largest allocation**, for slices of zeros and one arbitrary value: `append` and `extend_from_slice` of `Vec`, and
+`append`, `push_back` and `push_front` of `VecDeque`, for `u8` and `u32`; `Vec::insert` and `Arc::make_mut` for `u8`. They keep the length and the elements and have no undefined behaviour that ESBMC checks.
+**What is not.** A `Vec` with more than one value that is not zero, a generic `T`, elements with drop glue, and the 22. The functions have no contract annotations. No challenge is solved: a submission needs
+contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+**Found on the way.** A `memcpy` through a pointer with one named target, or of a constant length, is proved wrongly where the pointer refers to an object that the value set does not name (esbmc#14800, on master
+too, and in C). Still open from esbmc#14390: a struct as the destination, and `memset` with two targets.
+
+Next: esbmc#14800, a wrong verdict. Then the copy out of the struct buffer in `ptr_rotate_memmove` (`make_contiguous`, 4 crates), which is the struct case of esbmc#14390, and the loop of `extend_with` (`resize`, 4).
