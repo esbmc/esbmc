@@ -408,6 +408,8 @@ private:
   /// The SMT probes share one solver between all interleavings, so there the
   /// model of a failing interleaving is gone once a later one is solved.
   bool failed_model_lost = false;
+  /// Under --all-runs they therefore report its trace at once.
+  bool trace_reported = false;
 
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.

@@ -2693,7 +2693,7 @@ smt_resultt bmct::start_bmc()
 
   // multi-property traces are output during the run(eq); the verdicts are
   // held back until every interleaving has been explored
-  if (!options.get_bool_option("multi-property"))
+  if (!options.get_bool_option("multi-property") && !trace_reported)
     report_trace(res, *eq);
 
   // A phase that died before its per-claim loop, or only emitted a formula,
@@ -2955,14 +2955,21 @@ void bmct::keep_failed_interleaving(
   if (result != P_SATISFIABLE)
     return;
   ++interleaving_failed;
-  if (
-    interleaving_failed == 1 && !options.get_bool_option("multi-property") &&
-    (options.get_bool_option("all-runs") ||
-     !options.get_bool_option("smt-during-symex")))
+  if (interleaving_failed != 1 || options.get_bool_option("multi-property"))
+    return;
+
+  if (options.get_bool_option("smt-during-symex"))
   {
-    failed_solver = std::move(runtime_solver);
-    failed_eq = eq;
+    if (options.get_bool_option("all-runs"))
+    {
+      smt_resultt violated = P_SATISFIABLE;
+      report_trace(violated, *eq);
+      trace_reported = true;
+    }
+    return;
   }
+  failed_solver = std::move(runtime_solver);
+  failed_eq = eq;
 }
 
 void bmct::restore_failed_interleaving(

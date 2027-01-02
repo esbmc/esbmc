@@ -1,0 +1,7 @@
+CORE
+main.c
+--all-runs --smt-symex-guard
+^Number of failed interleavings: [1-9]
+^  x = 5 
+^  FAILED .* line +16  x is not 5$
+^VERIFICATION FAILED$
