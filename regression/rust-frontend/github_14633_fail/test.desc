@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: !c \|\| a\[3\] != 3.0
+^VERIFICATION FAILED$

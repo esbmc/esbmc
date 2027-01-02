@@ -1,0 +1,7 @@
+CORE
+main.c
+--gcse --multi-property
+^VERIFICATION FAILED$
+^  FAILED .* line 12 .*$
+^  FAILED .* line 17 .*$
+^  FAILED .* line 23 .*$
