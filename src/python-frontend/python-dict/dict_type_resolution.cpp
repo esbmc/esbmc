@@ -336,8 +336,74 @@ static std::string stored_literal_kind(
   return kind == "?" && !by_key ? stored_value_kind(ast, rhs) : kind;
 }
 
+/// The assignments `d[k] = v` of literals that the call statement `stmt`,
+/// `d.setdefault(k, v)`, `d.update({k: v})` or `d.update(k=v)`, amounts to.
+/// None when it is another statement or stores a value that is no literal.
+static nlohmann::json called_stores(const nlohmann::json &stmt)
+{
+  nlohmann::json stores = nlohmann::json::array();
+  const nlohmann::json &call = stmt["value"];
+  if (
+    call.value("_type", "") != "Call" ||
+    call["func"].value("_type", "") != "Attribute")
+    return stores;
+  const auto store = [&](const nlohmann::json &key, const nlohmann::json &v) {
+    const std::string kind = v.value("_type", "");
+    if (kind != "List" && (kind != "Constant" || v["value"].is_null()))
+      return;
+    nlohmann::json target;
+    target["_type"] = "Subscript";
+    target["value"] = call["func"]["value"];
+    target["slice"] = key;
+    nlohmann::json assign;
+    assign["_type"] = "Assign";
+    assign["targets"] = nlohmann::json::array({target});
+    assign["value"] = v;
+    stores.push_back(assign);
+  };
+  const nlohmann::json &args = call["args"];
+  const std::string method = call["func"].value("attr", "");
+  if (method == "setdefault" && args.size() == 2)
+    store(args[0], args[1]);
+  if (method != "update")
+    return stores;
+  if (args.size() == 1 && args[0].value("_type", "") == "Dict")
+    for (size_t i = 0; i < args[0]["values"].size(); ++i)
+      if (!args[0]["keys"][i].is_null())
+        store(args[0]["keys"][i], args[0]["values"][i]);
+  for (const auto &kw : call["keywords"])
+    if (!kw["arg"].is_null())
+    {
+      nlohmann::json key;
+      key["_type"] = "Constant";
+      key["value"] = kw["arg"];
+      store(key, kw["value"]);
+    }
+  return stores;
+}
+
+/// Calls @p visit on each list of statements that runs as part of `stmt`, in
+/// document order, and on the stores a call statement amounts to. The body of
+/// a nested function or class belongs to another scope and is left out.
+static void for_each_nested_body(
+  const nlohmann::json &stmt,
+  const std::function<void(const nlohmann::json &)> &visit)
+{
+  static const std::set<std::string> scopes = {
+    "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda"};
+  const std::string kind = stmt.value("_type", "");
+  if (scopes.contains(kind))
+    return;
+  if (kind == "Expr")
+    visit(called_stores(stmt));
+  for (const char *key : {"body", "orelse", "finalbody", "handlers"})
+    if (stmt.contains(key))
+      visit(stmt[key]);
+}
+
 /// Whether every statement of `body` that stores into the dict `name` by
-/// subscript stores a literal of one kind, so the last store names the type.
+/// subscript, or by a call (see called_stores), stores a literal of one kind,
+/// so the last store names the type.
 static bool stores_one_literal_kind(
   const nlohmann::json &ast,
   const nlohmann::json &body,
@@ -351,19 +417,18 @@ static bool stores_one_literal_kind(
   {
     if (!stmt.is_object())
       continue;
-    const std::string type = stmt.value("_type", "");
-    if (type == "FunctionDef" || type == "ClassDef" || type == "Lambda")
-      continue;
     const std::string stored = stored_literal_kind(ast, stmt, name, by_key);
     if (stored == "?" || (!stored.empty() && !kind.empty() && stored != kind))
       return false;
     if (!stored.empty())
       kind = stored;
-    for (const char *key : {"body", "orelse", "finalbody", "handlers"})
-      if (
-        stmt.contains(key) &&
-        !stores_one_literal_kind(ast, stmt[key], name, kind, by_key))
-        return false;
+    bool one_kind = true;
+    for_each_nested_body(stmt, [&](const nlohmann::json &nested) {
+      one_kind =
+        one_kind && stores_one_literal_kind(ast, nested, name, kind, by_key);
+    });
+    if (!one_kind)
+      return false;
   }
   return true;
 }
@@ -944,46 +1009,8 @@ typet python_dict_handler::resolve_expected_type_for_dict_subscript(
           visit_stmt = [&](const nlohmann::json &stmt) {
             if (!stmt.is_object() || !stmt.contains("_type"))
               return;
-            const std::string &kind = stmt["_type"].get<std::string>();
-            if (kind == "For" || kind == "AsyncFor" || kind == "While")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              return;
-            }
-            if (kind == "If")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              return;
-            }
-            if (kind == "With" || kind == "AsyncWith")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              return;
-            }
-            if (kind == "Try" || kind == "TryStar")
-            {
-              if (stmt.contains("body"))
-                visit_body(stmt["body"]);
-              if (stmt.contains("orelse"))
-                visit_body(stmt["orelse"]);
-              if (stmt.contains("finalbody"))
-                visit_body(stmt["finalbody"]);
-              if (stmt.contains("handlers") && stmt["handlers"].is_array())
-                for (const auto &h : stmt["handlers"])
-                  if (h.is_object() && h.contains("body"))
-                    visit_body(h["body"]);
-              return;
-            }
-            // Don't descend into nested FunctionDef/Lambda/ClassDef — their
-            // assignments belong to a different scope.
-            if (kind != "Assign")
+            for_each_nested_body(stmt, visit_body);
+            if (stmt["_type"] != "Assign")
               return;
             if (
               !stmt.contains("targets") || !stmt["targets"].is_array() ||
