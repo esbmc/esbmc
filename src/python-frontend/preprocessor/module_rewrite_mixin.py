@@ -6,6 +6,7 @@ from preprocessor.arm_names import name_variables_per_arm
 from preprocessor.binding_sites import binding_sites, has_yield, names_in
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
+from preprocessor.builtin_arity import raise_for_wrong_argument_counts
 from preprocessor.builtin_named_defs import rename_builtin_defs
 from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
@@ -48,6 +49,7 @@ from preprocessor.receiver_classes import _own_nodes, refuse_path_dependent_rece
 from preprocessor.receiver_split import split_path_dependent_receivers
 from preprocessor.class_hooks import lower_class_hooks
 from preprocessor.class_value_calls import dispatch_class_value_calls
+from preprocessor.pair_dicts import read_dicts_of_pairs
 from preprocessor.sibling_defs import define_read_siblings_first
 from preprocessor.skipped_base_init import flag_skipped_base_init
 from preprocessor.zip_lowering import inline_zip_names, lower_zip_builds
@@ -618,6 +620,7 @@ class ModuleRewriteMixin:
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
+        raise_for_wrong_argument_counts(node)
         lower_one_shot_iterators(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
@@ -640,6 +643,7 @@ class ModuleRewriteMixin:
         inline_zip_names(node)
         lower_iter_next(node)
         lower_zip_builds(node)
+        read_dicts_of_pairs(node)
         self._scan_fixed_receivers(node)
         if entry:
             lower_method_or_value_attributes(node)

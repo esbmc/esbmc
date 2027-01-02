@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 13 column \d+ function main$
+^  dereference failure: 
+^VERIFICATION FAILED$

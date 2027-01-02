@@ -1,8 +1,11 @@
 #include <goto-programs/goto_check_uninit_vars.h>
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
+#include <irep2/irep2_guard.h>
+#include <irep2/irep2_utils.h>
 #include <util/lang/c_types.h>
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
@@ -115,10 +118,14 @@ irep_idt lvalue_root(const expr2tc &e)
 /// Per-instruction collection of reads/writes against tracked shadows.
 struct collected
 {
-  std::set<irep_idt> scalar_reads; // shadow ids read as whole scalars
-  std::set<irep_idt> whole_flips;  // shadow ids whose whole shadow flips true
-  // (shadow id, index expression) pairs read; one ASSERT per entry.
-  std::vector<std::pair<irep_idt, expr2tc>> indexed_reads;
+  struct read
+  {
+    irep_idt sid;
+    expr2tc defined; // holds iff what is read has been written
+    guard2tc guard;  // condition under which the read is evaluated
+  };
+  std::vector<read> reads;        // one ASSERT per entry
+  std::set<irep_idt> whole_flips; // shadow ids whose whole shadow flips true
 };
 
 /// Look up the shadow id for `name`, or empty if `name` is not tracked.
@@ -134,9 +141,12 @@ irep_idt shadow_of(irep_idt name, const std::map<irep_idt, irep_idt> &shadows)
 /// `address_of2t`, or recursion through `member2t`/`index2t.source_value`
 /// rooted at an address-of). In that mode the root symbol is not a value-read;
 /// embedded sub-expressions (for example `i` in `a[i]`) still are.
+///
+/// `guard` is the condition under which `expr` is evaluated.
 void collect(
   const expr2tc &expr,
   bool lvalue_ctx,
+  const guard2tc &guard,
   const std::map<irep_idt, irep_idt> &shadows,
   const std::map<irep_idt, shadow_record> &by_sid,
   collected &out)
@@ -144,7 +154,9 @@ void collect(
   if (is_nil_expr(expr))
     return;
 
-  if (is_address_of2t(expr))
+  switch (expr->expr_id)
+  {
+  case expr2t::address_of_id:
   {
     const expr2tc &target = to_address_of2t(expr).ptr_obj;
     irep_idt sid = shadow_of(lvalue_root(target), shadows);
@@ -152,11 +164,11 @@ void collect(
       out.whole_flips.insert(sid);
     // Recurse into target as an l-value so embedded reads (e.g. `i` in
     // `&a[i]`) are still checked, but the base symbol itself is not.
-    collect(target, true, shadows, by_sid, out);
+    collect(target, true, guard, shadows, by_sid, out);
     return;
   }
 
-  if (is_symbol2t(expr))
+  case expr2t::symbol_id:
   {
     if (lvalue_ctx)
       return; // base symbol of an l-value chain; not a value-read
@@ -165,18 +177,25 @@ void collect(
       return;
     if (is_array_type(by_sid.at(sid).type))
       return; // bare array name as r-value (rare/degenerate); skip
-    out.scalar_reads.insert(sid);
+    // Two guards are not merged: `|=` reorders conjuncts, which would evaluate
+    // `*p` ahead of the `p &&` that protects it.
+    expr2tc defined = symbol2tc(get_bool_type(), sid);
+    if (std::none_of(out.reads.begin(), out.reads.end(), [&](const auto &r) {
+          return r.defined == defined &&
+                 (r.guard.is_true() || r.guard == guard);
+        }))
+      out.reads.push_back({sid, defined, guard});
     return;
   }
 
-  if (is_index2t(expr))
+  case expr2t::index_id:
   {
     const index2t &i = to_index2t(expr);
     if (lvalue_ctx)
     {
       // Inside an l-value chain: base remains lvalue, index is a read.
-      collect(i.source_value, true, shadows, by_sid, out);
-      collect(i.index, false, shadows, by_sid, out);
+      collect(i.source_value, true, guard, shadows, by_sid, out);
+      collect(i.index, false, guard, shadows, by_sid, out);
       return;
     }
     // R-value `a[i]`: if `a` resolves to a tracked array, record the
@@ -185,32 +204,93 @@ void collect(
     irep_idt sid = shadow_of(lvalue_root(i.source_value), shadows);
     if (!sid.empty() && is_array_type(by_sid.at(sid).type))
     {
-      out.indexed_reads.emplace_back(sid, i.index);
-      collect(i.index, false, shadows, by_sid, out);
+      collect(i.index, false, guard, shadows, by_sid, out);
+      // An out-of-range read is a bounds violation, and the shadow has no
+      // element to consult for it (#14662).
+      const type2tc &shadow_t = by_sid.at(sid).type;
+      const type2tc &index_t = i.index->type;
+      guard2tc in_range = guard;
+      in_range.add(greaterthanequal2tc(i.index, gen_zero(index_t)));
+      in_range.add(lessthan2tc(
+        i.index, typecast2tc(index_t, to_array_type(shadow_t).array_size)));
+      out.reads.push_back(
+        {sid,
+         index2tc(get_bool_type(), symbol2tc(shadow_t, sid), i.index),
+         in_range});
       return;
     }
-    // Not a tracked array: fall through to default operand walker.
+    break; // not a tracked array
   }
 
-  if (lvalue_ctx && is_member2t(expr))
-  {
-    collect(to_member2t(expr).source_value, true, shadows, by_sid, out);
-    return; // member name is a literal
-  }
-
-  // In l-value mode, a `dereference2t` exits the l-value context: the
-  // pointer operand is itself a value-read.
-  if (lvalue_ctx && is_dereference2t(expr))
-  {
-    collect(to_dereference2t(expr).value, false, shadows, by_sid, out);
+  case expr2t::dereference_id:
+    // A dereference exits the l-value context: the pointer operand is itself
+    // a value-read.
+    collect(to_dereference2t(expr).value, false, guard, shadows, by_sid, out);
     return;
+
+  // C evaluates the later operands of these only under the earlier ones.
+  case expr2t::and_id:
+  case expr2t::or_id:
+  case expr2t::implies_id:
+  {
+    guard2tc inner = guard;
+    expr->foreach_operand([&](const expr2tc &e) {
+      collect(e, lvalue_ctx, inner, shadows, by_sid, out);
+      inner.add(is_or2t(expr) ? not2tc(e) : e);
+    });
+    return;
+  }
+
+  case expr2t::if_id:
+  {
+    const if2t &i = to_if2t(expr);
+    guard2tc taken = guard;
+    taken.add(i.cond);
+    guard2tc not_taken = guard;
+    not_taken.add(not2tc(i.cond));
+    collect(i.cond, false, guard, shadows, by_sid, out);
+    collect(i.true_value, lvalue_ctx, taken, shadows, by_sid, out);
+    collect(i.false_value, lvalue_ctx, not_taken, shadows, by_sid, out);
+    return;
+  }
+
+  // The body is evaluated for every value of the bound variable, which is not
+  // the program variable of the same name. The body writes nothing, so an
+  // address taken there initialises nothing.
+  case expr2t::forall_id:
+  case expr2t::exists_id:
+  {
+    const expr2tc &binder = *expr->get_sub_expr(0);
+    std::map<irep_idt, irep_idt> free_shadows = shadows;
+    free_shadows.erase(quantifier_bound_name(binder));
+
+    collected body;
+    collect(
+      *expr->get_sub_expr(1),
+      lvalue_ctx,
+      guard2tc(),
+      free_shadows,
+      by_sid,
+      body);
+    for (auto &[sid, defined, inner] : body.reads)
+    {
+      inner.guard_expr(defined);
+      out.reads.push_back(
+        {sid, forall2tc(get_bool_type(), binder, defined), guard});
+    }
+    return;
+  }
+
+  default:
+    break;
   }
 
   // Default: preserve the current context for unknown wrappers and walk all
   // operands. Preserving avoids treating a base lvalue symbol as a value-read
   // — a false-positive risk we cannot tolerate as a formal verifier.
-  expr->foreach_operand(
-    [&](const expr2tc &e) { collect(e, lvalue_ctx, shadows, by_sid, out); });
+  expr->foreach_operand([&](const expr2tc &e) {
+    collect(e, lvalue_ctx, guard, shadows, by_sid, out);
+  });
 }
 
 /// Direct write target for ASSIGN/FUNCTION_CALL.ret: either a bare tracked
@@ -304,27 +384,27 @@ bool goto_check_uninit_vars::runOnFunction(
       const code_assign2t &a = to_code_assign2t(it->code);
       wt = direct_write_target(a.target, shadows, by_sid);
       if (wt.root.empty())
-        collect(a.target, false, shadows, by_sid, co);
+        collect(a.target, false, guard2tc(), shadows, by_sid, co);
       else if (!is_nil_expr(wt.index))
-        collect(wt.index, false, shadows, by_sid, co);
-      collect(a.source, false, shadows, by_sid, co);
+        collect(wt.index, false, guard2tc(), shadows, by_sid, co);
+      collect(a.source, false, guard2tc(), shadows, by_sid, co);
     }
     else if (it->is_function_call())
     {
       const code_function_call2t &fc = to_code_function_call2t(it->code);
       wt = direct_write_target(fc.ret, shadows, by_sid);
       if (wt.root.empty())
-        collect(fc.ret, false, shadows, by_sid, co);
+        collect(fc.ret, false, guard2tc(), shadows, by_sid, co);
       else if (!is_nil_expr(wt.index))
-        collect(wt.index, false, shadows, by_sid, co);
-      collect(fc.function, false, shadows, by_sid, co);
+        collect(wt.index, false, guard2tc(), shadows, by_sid, co);
+      collect(fc.function, false, guard2tc(), shadows, by_sid, co);
       for (const auto &arg : fc.operands)
-        collect(arg, false, shadows, by_sid, co);
+        collect(arg, false, guard2tc(), shadows, by_sid, co);
     }
     else
     {
-      collect(it->guard, false, shadows, by_sid, co);
-      collect(it->code, false, shadows, by_sid, co);
+      collect(it->guard, false, guard2tc(), shadows, by_sid, co);
+      collect(it->code, false, guard2tc(), shadows, by_sid, co);
     }
 
     // Build a prefix-program of instructions to splice in *before* `it`.
@@ -351,14 +431,10 @@ bool goto_check_uninit_vars::runOnFunction(
       t->function = it->function;
     };
 
-    for (const irep_idt &sid : co.scalar_reads)
-      emit_assert(symbol2tc(get_bool_type(), sid), by_sid.at(sid));
-
-    for (const auto &[sid, idx] : co.indexed_reads)
+    for (auto &[sid, defined, guard] : co.reads)
     {
-      const shadow_record &rec = by_sid.at(sid);
-      emit_assert(
-        index2tc(get_bool_type(), symbol2tc(rec.type, sid), idx), rec);
+      guard.guard_expr(defined);
+      emit_assert(defined, by_sid.at(sid));
     }
 
     while (!new_code.instructions.empty())
@@ -391,6 +467,7 @@ bool goto_check_uninit_vars::runOnFunction(
     auto t = body.instructions.insert(pos, ASSIGN);
     t->code = code_assign2tc(lhs, rhs);
     t->location = it->location;
+    t->location.property("uninitialised-variable");
     t->function = it->function;
     ++it;
   }

@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5 --smt-during-symex --smt-symex-guard
+^\s+UNKNOWN\s+\[main\.assertion\.3\]\s+line\s+25\s+s is 3 \(loop invariant too weak
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*(Vacuous discharge|\[Counterexample\]))[\s\S]*\Z

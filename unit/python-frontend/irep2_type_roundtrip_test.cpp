@@ -869,10 +869,17 @@ TEST_CASE(
     REQUIRE(
       type_utils::is_bytes_value(pointer_typet(c.type)) ==
       (c.type == long_long_int_type()));
+    // size_t and int are what len() and str.find() return.
+    const bool stored_as_int =
+      c.name == "int" || c.type == size_type() || c.type == int_type();
     REQUIRE(
       type_handler::int_storage_type(c.type) ==
-      (c.name == "int" ? long_long_int_type() : c.type));
+      (stored_as_int ? long_long_int_type() : c.type));
   }
+
+  typet declared_uint64 = unsignedbv_typet(64);
+  type_utils::set_cpp_type(declared_uint64, "fixed_width_unsigned");
+  REQUIRE(type_handler::int_storage_type(declared_uint64) == declared_uint64);
 
   config.options.set_option("int-encoding", false);
 }

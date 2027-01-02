@@ -1293,6 +1293,15 @@ function_call_builder::called_name_receiver(const std::string &name) const
   return returns_list ? "list" : name;
 }
 
+// Whether `call` is len(x), not `b.len()` or a len() that lacks its argument.
+static bool is_builtin_len(
+  const std::string &name,
+  const bool is_method_call,
+  const nlohmann::json &call)
+{
+  return name == "len" && !is_method_call && !call["args"].empty();
+}
+
 // The id of a callee that is no nested function. It starts out with the class
 // of the caller, but a bare name read in a method is never a method.
 static symbol_id callee_id(
@@ -1590,7 +1599,7 @@ symbol_id function_call_builder::build_function_id() const
   }
 
   // build symbol_id
-  if (func_name == "len")
+  if (is_builtin_len(func_name, is_member_function_call, call_))
   {
     const auto &arg = call_["args"][0];
     func_name = kStrlen;
