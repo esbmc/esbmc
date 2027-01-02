@@ -1669,18 +1669,16 @@ void goto_checkt::goto_check(goto_programt &goto_program)
           (enable_overflow_check || enable_unsigned_overflow_check) &&
           loc.get("#sol_unchecked") != "1")
         {
-          const std::string &file = loc.get_file().as_string();
           // Check if the target is a typecast wrapping a narrower variable
           if (
-            (file.size() >= 4 && file.substr(file.size() - 4) == ".sol") &&
-            (is_typecast2t(assign.target)))
+            loc.get_file().as_string().ends_with(".sol") &&
+            is_typecast2t(assign.target))
           {
             const typecast2t &tc = to_typecast2t(assign.target);
             const type2tc &inner_type = ns.follow(tc.from->type);
             const type2tc &outer_type = ns.follow(assign.target->type);
             if (
-              (is_unsignedbv_type(inner_type) ||
-               is_signedbv_type(inner_type)) &&
+              is_bv_type(inner_type) &&
               inner_type->get_width() < outer_type->get_width())
             {
               expr2tc cast_overflow =
@@ -1694,7 +1692,7 @@ void goto_checkt::goto_check(goto_programt &goto_program)
                 loc,
                 guard);
             }
-            }
+          }
         }
       }
     }
