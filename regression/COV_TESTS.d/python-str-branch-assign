@@ -1,3 +1,4 @@
 regression/python/str_copy_then_rebind_source
 regression/python/str_copy_then_rebind_source_fail
 regression/python/str_or_function_by_path_char_pointer_refused
+regression/python/str_branch_copy_in_loop
