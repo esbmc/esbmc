@@ -86,6 +86,11 @@ static void optimize_expression(expr2tc &expr, const interval_domaint &state)
   if (is_address_of2t(expr))
     return;
 
+  // The bound variable shares the symbol of a program variable, whose interval
+  // says nothing about the values the quantifier ranges over.
+  if (is_forall2t(expr) || is_exists2t(expr))
+    return;
+
   // We can't replace the target of an assignment.
   // int x = 3; x = 4; would become int x = 3; 3 = 4;
   if (is_code_assign2t(expr))
