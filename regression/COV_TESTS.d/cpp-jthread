@@ -1,0 +1,5 @@
+regression/esbmc-cpp20/cpp/jthread
+regression/esbmc-cpp20/cpp/jthread_fail
+regression/esbmc-cpp20/cpp/jthread_move
+regression/esbmc-cpp20/cpp/jthread_race_fail
+regression/esbmc-cpp20/cpp/jthread_stop

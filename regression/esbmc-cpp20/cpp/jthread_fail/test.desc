@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++20
+^  file .*main\.cpp line 9 column \d+ function main$
+^VERIFICATION FAILED$

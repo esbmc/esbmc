@@ -1,0 +1,5 @@
+CORE
+main.cpp
+--std c++20 --data-races-check --context-bound 1
+data race on
+^VERIFICATION FAILED$

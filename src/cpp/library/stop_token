@@ -11,8 +11,7 @@
 // [stopcallback.cons] says it may not; every other ordering [stoptoken.syn]
 // specifies is modelled.
 //
-// Not modelled: jthread, which lives in <thread> and has no stop_token
-// integration yet.
+// jthread, which stops and joins its thread, lives in <thread>.
 #if __cplusplus >= 202002L
 
 #  include <pthread.h>
