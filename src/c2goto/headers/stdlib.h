@@ -42,6 +42,16 @@ void * bsearch(const void * key, const void * base, size_t num, size_t size,
 void qsort(void * base, size_t num, size_t size,
 		int (*comparator)(const void *, const void *));
 
+#if !defined(_WIN32) && (!defined(__STRICT_ANSI__) || defined(_GNU_SOURCE))
+#ifdef __APPLE__
+void qsort_r(void *base, size_t num, size_t size, void *arg,
+		int (*comparator)(void *, const void *, const void *));
+#else
+void qsort_r(void *base, size_t num, size_t size,
+		int (*comparator)(const void *, const void *, void *), void *arg);
+#endif
+#endif
+
 int abs(int n);
 long labs(long n);
 long long llabs(long long n);
