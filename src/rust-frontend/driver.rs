@@ -426,6 +426,9 @@ struct Types<'tcx> {
     // which one could learn the address of the crate's memory or of a function.
     extern_calls: std::collections::HashSet<DefId>,
     exposed: Option<String>,
+    // The type that each `get_mut_unchecked` of the crate writes to, and the rejection
+    // if the program has a `shared_text` of another type.
+    shared_writes: Vec<(Ty<'tcx>, String)>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -3748,6 +3751,9 @@ fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
             .to_string_no_crate_verbose()
             .starts_with("::slice::sort::")
 }
+fn sized_or_slice<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    t.is_slice() || t.is_str() || t.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+}
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `rc::Weak::from_raw`, the same four of `Arc` and `sync::Weak` (`ArcInner`
 // has the layout of `RcInner`), and their forms that take an allocator, of a `T` that is
@@ -3774,15 +3780,12 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
                 | "std::sync::Weak::<T>::from_raw"
                 | "std::sync::Weak::<T, A>::from_raw_in"
         )
-        && {
-            let t = fn_args.type_at(0);
-            t.is_slice() || t.is_str() || t.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
-        }
+        && sized_or_slice(tcx, fn_args.type_at(0))
 }
-// `get_mut_unchecked` of an `Rc` or `Arc` of a sized `T`. alloc's body borrows the
-// value, so what it writes is seen through every other pointer to it. That no other
-// borrow is active is not checked, as for `&mut *p`. Of a slice or `str`, another
-// `Rc` can have a type with other valid values.
+// `get_mut_unchecked` of an `Rc` or `Arc` of a `T` that is sized, a slice or `str`.
+// alloc's body borrows the value, so what it writes is seen through every other
+// pointer to it. That no other borrow is active is not checked, as for `&mut *p`.
+// Another pointer may have a type with other valid values (`shared_text`).
 fn rc_get_mut_unchecked<'tcx>(
     tcx: TyCtxt<'tcx>,
     def: DefId,
@@ -3790,9 +3793,19 @@ fn rc_get_mut_unchecked<'tcx>(
 ) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.item_name(def).as_str() == "get_mut_unchecked"
-        && fn_args
-            .type_at(0)
-            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+        && sized_or_slice(tcx, fn_args.type_at(0))
+}
+// The `str`, or struct that ends in a slice or `str` (`CStr`), that an `Rc`, `Arc` or
+// `Weak` points to. Its value is more than bytes that were written, which no read checks.
+fn shared_text<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<Ty<'tcx>> {
+    use rustc_span::sym;
+    let ty::Adt(def, args) = t.kind() else {
+        return None;
+    };
+    let name = tcx.get_diagnostic_name(def.did())?;
+    let shared = matches!(name, sym::Rc | sym::RcWeak | sym::Arc | sym::ArcWeak);
+    let text = shared.then(|| args.type_at(0))?;
+    (text.is_str() || !text.is_trait() && !sized_or_slice(tcx, text)).then_some(text)
 }
 // `Box::into_raw`, `Box::from_raw` and the methods that use them or
 // `into_raw_with_allocator`, of a box with the global allocator: alloc's own
@@ -6866,6 +6879,17 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .borrow_mut()
             .exposed
             .get_or_insert(rejection.unwrap_err());
+    }
+    // Records a `get_mut_unchecked` of a `t`.
+    fn share_write(&self, t: Ty<'tcx>, span: rustc_span::Span) {
+        let rejection = self.fail::<()>(
+            span,
+            "get_mut_unchecked in a program with an Rc or Arc of a str or CStr",
+        );
+        self.types
+            .borrow_mut()
+            .shared_writes
+            .push((t, rejection.unwrap_err()));
     }
     // The operator of an `AssertKind` constant.
     fn assert_kind(&self, c: &ConstOperand<'tcx>) -> Option<&'static str> {
@@ -9945,6 +9969,15 @@ fn lower_functions<'tcx>(
     {
         return Err(rejection);
     }
+    let texts: Vec<_> = types
+        .ids
+        .keys()
+        .filter_map(|&t| shared_text(tcx, t))
+        .collect();
+    let mut writes = std::mem::take(&mut types.shared_writes).into_iter();
+    if let Some((_, rejection)) = writes.find(|(t, _)| texts.iter().any(|text| text != t)) {
+        return Err(rejection);
+    }
     let mut functions: Vec<Function> = functions.into_iter().map(Option::unwrap).collect();
     // def_path_str omits the disambiguator of same-named nested fns.
     for i in 1..functions.len() {
@@ -11506,6 +11539,10 @@ fn lower<'tcx>(
                         rhs: FfiOperand::bits(Type::U64, tag as u128),
                         ..Default::default()
                     });
+                }
+                // Every other pointer to the value must have its exact type.
+                if ctx.user_unsafe && rc_get_mut_unchecked(tcx, id, fn_args) {
+                    ctx.share_write(fn_args.type_at(0), term.source_info.span);
                 }
                 // `Rc::from_raw` and the other raw-pointer methods of `Rc` and `Arc` take
                 // the data pointer of an `RcInner<T>` (`repr(C)`: two counts,
