@@ -2136,25 +2136,9 @@ exprt python_converter::get_logical_operator_expr(const nlohmann::json &element)
   if (lowered.is_not_nil())
     return lowered;
 
-  // V.3: build the boolean `and`/`or` as the left-nested IREP2 and2t/or2t
-  // chain that migrate splices the legacy n-ary node into (cf.
-  // handle_chained_comparisons_logic), then back-migrate once. goto_convert's
-  // mandatory IREP2 body round-trip normalises both forms identically, so
-  // this is byte-identical. Operands are >= 2 here (the size()==1 degenerate
-  // case returned above), so the loop always yields a binary node.
-  auto build_boolean_chain = [](const exprt &e) -> exprt {
-    expr2tc acc;
-    migrate_expr(e.operands().front(), acc);
-    for (std::size_t i = 1; i < e.operands().size(); ++i)
-    {
-      expr2tc op2;
-      migrate_expr(e.operands()[i], op2);
-      if (e.is_and())
-        acc = and2tc(acc, op2);
-      else
-        acc = or2tc(acc, op2);
-    }
-    return migrate_expr_back(acc);
+  auto build_boolean_chain = [](const exprt &e) {
+    return e.is_and() ? python_expr::build_and(e.operands())
+                      : python_expr::build_or(e.operands());
   };
 
   take_dict_operand_truth(
@@ -2504,12 +2488,6 @@ exprt python_converter::handle_chained_comparisons_logic(
   exprt &bin_expr,
   exprt reuse)
 {
-  // Collect the per-pair comparisons (bin_expr is the first), then fold the
-  // conjunction in IREP2 and back-migrate once. V.3: the legacy n-ary "and"
-  // is spliced by migrate into exactly this left-nested and2t chain (and the
-  // mandatory --irep2-bodies round-trip normalises both forms identically),
-  // so building it directly is behaviour-preserving. The callers guarantee
-  // comparators.size() > 1, so there are always at least two conjuncts.
   std::vector<exprt> conjuncts;
   conjuncts.push_back(bin_expr); // bin_expr compares left and comparators[0]
 
@@ -2584,15 +2562,7 @@ exprt python_converter::handle_chained_comparisons_logic(
   in_lazy_operand_ = old_in_lazy_operand;
   in_operand_effects_block_ = old_own_block;
 
-  expr2tc acc;
-  migrate_expr(conjuncts.front(), acc);
-  for (size_t i = 1; i < conjuncts.size(); ++i)
-  {
-    expr2tc c2;
-    migrate_expr(conjuncts[i], c2);
-    acc = and2tc(acc, c2);
-  }
-  return migrate_expr_back(acc);
+  return python_expr::build_and(conjuncts);
 }
 
 static bool has_call_in_expression(const nlohmann::json &comparator);
@@ -3427,16 +3397,15 @@ std::optional<exprt> python_converter::tagged_equals_any(
   const std::string kind = right.value("_type", "");
   if (kind != "Tuple" && kind != "List")
     return std::nullopt;
-  exprt any = false_exprt();
+  std::vector<exprt> matches = {false_exprt()};
   for (const auto &elt : right["elts"])
   {
     if (elt.value("_type", "") != "Constant")
       return std::nullopt;
-    any = python_expr::build_or(
-      any,
+    matches.push_back(
       dynamic_type_handler_.handle_comparison("Eq", tagged, get_expr(elt)));
   }
-  return any;
+  return python_expr::build_or(matches);
 }
 
 /// `x in c` for a tagged x and another container c: the membership test of x

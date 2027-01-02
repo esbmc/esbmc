@@ -1,0 +1,37 @@
+use std::mem::transmute;
+
+#[repr(C)]
+struct Entry {
+    key: u16,
+    live: bool,
+    value: u32,
+}
+
+#[repr(C)]
+struct Table {
+    entries: [Entry; 2],
+    last: u8,
+}
+
+fn main() {
+    let n = esbmc::any_u8();
+    esbmc::assume(n < 3);
+    let words = [[0x0001_0102, 0xA0B0_C0D0], [n as u32 * 0x1_0000, 7], [9, 0]];
+    let t = unsafe { transmute::<[[u32; 2]; 3], [Entry; 3]>(words) };
+    let [e, f, _] = t;
+    let table = unsafe {
+        transmute::<Table, Table2>(Table {
+            entries: [e, f],
+            last: 5,
+        })
+    };
+    assert!(table.last == 5);
+}
+
+#[repr(C)]
+struct Table2 {
+    first: Entry,
+    second: (u16, bool),
+    value: u32,
+    last: u8,
+}

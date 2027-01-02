@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 12\b
+read of uninitialised memory
+^VERIFICATION FAILED$

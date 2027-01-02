@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 14\b
+assertion failed: p\.b != 0x0300_0702
+^VERIFICATION FAILED$
