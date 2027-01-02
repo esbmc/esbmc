@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::sort
+FAILED .*assertion failed: p.low <= a && p.low <= b && p.high.0 > a
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  unsafe precondition\(s\) violated: ptr::copy_nonoverlapping requires
+^VERIFICATION FAILED$

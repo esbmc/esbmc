@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::even
+in a crate with unsafe code, a bool
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

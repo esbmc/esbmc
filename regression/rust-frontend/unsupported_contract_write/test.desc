@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::f
+unsupported Rust contract clause that may write memory at line 3
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
