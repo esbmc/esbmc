@@ -21,7 +21,7 @@ module-level assignment to a name after the dict's binding.
 
 import ast
 
-from preprocessor.binding_sites import binding_sites
+from preprocessor.binding_sites import binding_sites, name_loads
 from preprocessor.function_value_types import _reflective
 
 _PREFIX = "_esbmc_dict_key_"
@@ -95,9 +95,7 @@ def _only_subscripted(module, name):
         id(n.value)
         for n in ast.walk(module) if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load)
     }
-    return all(
-        id(n) in subscripted for n in ast.walk(module)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+    return all(id(n) in subscripted for n in name_loads(module, name))
 
 
 def _dispatch(stmt, binding, fresh):

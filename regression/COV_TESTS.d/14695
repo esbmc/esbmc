@@ -1,0 +1,7 @@
+regression/k-induction/github_14695_asprintf_fail
+regression/k-induction/github_14695_callee_fail
+regression/k-induction/github_14695_fail
+regression/k-induction/github_14695_global_fail
+regression/k-induction/github_14695_member_fail
+regression/loop-invariants/github_14695_fail
+regression/termination/github_14695
