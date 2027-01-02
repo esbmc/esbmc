@@ -78,6 +78,12 @@ jobs:
           ESBMC_REGRESS_TIMEOUT_MAX=900 \
           ctest -j2 --output-on-failure -L '^(esbmc|floats|floats-regression)/$'
 
+      - name: Check C++ models across all libc++ language modes
+        if: github.event_name == 'schedule'
+        run: |
+          cmake -DENABLE_LIBCXX_TESTS=ON build
+          ctest --test-dir build -j4 -L '^libcxx$' --no-tests=error --output-on-failure
+
   sanitizer:
     name: ${{ matrix.sanitizer }}
     if: github.event.schedule == '41 3 * * 0'
