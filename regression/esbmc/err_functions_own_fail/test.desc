@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  any value$
+^VERIFICATION FAILED$

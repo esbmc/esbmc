@@ -11,6 +11,7 @@
 #include <util/message/message.h>
 #include <util/base/time_stopping.h>
 #include <util/irep/migrate.h>
+#include <util/irep/std_types.h>
 #include <util/lang/c_link.h>
 #include <util/config/config.h>
 #include <util/lang/language.h>
@@ -454,6 +455,30 @@ std::unordered_set<irep_idt, irep_id_hash> library_ids;
 std::unordered_set<irep_idt, irep_id_hash> pruned_ids;
 } // namespace
 
+/// Whether the program's declaration @p declared may name the library function
+/// @p model. The names in <err.h> and <error.h> are not reserved, so a program
+/// may declare `void error(void)` for a function of its own.
+static bool may_declare(const symbolt &declared, const symbolt &model)
+{
+  static const std::unordered_set<std::string> common_names{
+    "err",
+    "errx",
+    "verr",
+    "verrx",
+    "warn",
+    "warnx",
+    "vwarn",
+    "vwarnx",
+    "error",
+    "error_at_line"};
+  if (!common_names.contains(id2string(model.name)))
+    return true;
+  const code_typet &own = to_code_type(declared.get_type());
+  const code_typet &type = to_code_type(model.get_type());
+  return own.has_ellipsis() == type.has_ellipsis() &&
+         own.arguments().size() == type.arguments().size();
+}
+
 /// Whether a library symbol belongs in the context handed to the rest of the
 /// run. `bundled_wholesale` frontends (Python, Solidity) filter upstream, so
 /// everything their blob carries is kept; for the rest a symbol is one the
@@ -471,7 +496,9 @@ static bool store_library_symbol(
     return true;
 
   const symbolt *symbol = context.find_symbol(s.id);
-  if (symbol == nullptr || !symbol->get_value().is_nil())
+  if (
+    symbol == nullptr || !symbol->get_value().is_nil() ||
+    !may_declare(*symbol, s))
     return false;
 
   if (
