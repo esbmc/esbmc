@@ -9199,7 +9199,7 @@ Named next by the increment above. No irep2 extension, no FFI change, no C++ cha
 - The driver writes the same MIR as master's, or the same rejection, for the other 4724 fixtures.
 - Oracles: the native run agrees with 31 of 41, the 20 passing ones (on every input, but those with wider inputs on boundary and 10000 random ones) and the 11 `_fail` ones that panic, these also with the counterexamples of Z3.
   The other 10 have undefined behaviour and no panic; Miri (nightly-2026-05-02, one to four inputs each) reports all 10 for the reason ESBMC gives, and nothing in the 20.
-  Kani 0.69.0 agrees with the same 31 of 41: `union_transmute_enum_invalid_fail` fails at the same check, which Kani words differently, and `union_transmute_struct_pass` needs an unwinding bound of 14.
+  Kani 0.69.0 agrees with the same 31 of 41: `union_transmute_enum_invalid_fail` fails at the same check, which Kani words differently.
 - Mutation (Bitwuzla): master's driver fails the 41. Each of these fails at least 2: no check of validity after a `transmute`, the source always the object whatever the alignments, the first field of integers constructed
   whatever its data, a field constructed whatever bytes are initialised, no field constructed, uninitialised bytes copied as any others, an array of structs read through the pointer.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `5dce05b`, 809 harnesses): 360 (44.5%) lower against 358 (44.3%) on master, the frontend rejects 16 (2.0%) against 18 (2.2%) and rustc 433 (53.5%). Conversion only, but
