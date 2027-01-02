@@ -618,6 +618,9 @@ static const char *untracked_change(
 static const char *const uncovered_write =
   "the loop writes through a pointer the havoc cannot cover";
 
+static const char *const lost_write =
+  "the havoc may lose what a pointer points to, which needs pointer checks";
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -679,13 +682,15 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   // A loop whose clause was lifted havocs what the clause names, and the
   // containment check holds its writes to that.
   const bool declared =
-    config.options.get_bool_option("loop-declared-assigns") &&
+    writes_checked && config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
   std::optional<std::vector<expr2tc>> targets{std::in_place};
   if (!declared)
     targets = written_targets(loop);
   if (!targets)
     uncovered = uncovered_write;
+  else if (loses_writes(loop, targets))
+    uncovered = lost_write;
   else if (past_head_entry)
     uncovered =
       "a jump from outside the loop enters it past its head, "
@@ -1447,7 +1452,9 @@ private:
   /// can be loaded at the loop head.
   bool is_stable(const expr2tc &load) const
   {
-    bool changes = pointer_stores.named || pointer_stores.reached;
+    // An allocation gives each iteration an object of its own.
+    bool changes = contains_sideeffect(load) || pointer_stores.named ||
+                   pointer_stores.reached;
     for_each_subexpr(load, [&](const expr2tc &e) {
       changes |= is_symbol2t(e) && (loop.get_modified_loop_vars().contains(e) ||
                                     in_callee(to_symbol2t(e).thename));
@@ -1528,6 +1535,35 @@ goto_loop_invariantt::written_targets(const loopst &loop)
     if (is_nil_type(havoc_pointee_type(target, ns)))
       return std::nullopt;
   return targets;
+}
+
+bool goto_loop_invariantt::loses_writes(
+  const loopst &loop,
+  const std::optional<std::vector<expr2tc>> &targets) const
+{
+  if (pointers_checked)
+    return false;
+
+  std::unordered_set<irep_idt, irep_id_hash> declared;
+  for (auto it = loop.get_original_loop_head();
+       it != loop.get_original_loop_exit();
+       ++it)
+    if (it->is_decl())
+      declared.insert(to_code_decl2t(it->code).value);
+
+  const namespacet ns(context);
+  const auto &vars = loop.get_modified_loop_vars();
+  return std::any_of(
+           vars.begin(),
+           vars.end(),
+           [&](const expr2tc &var) {
+             return holds_pointer(ns.follow(var->type)) &&
+                    !(is_symbol2t(var) &&
+                      declared.contains(to_symbol2t(var).thename));
+           }) ||
+         std::any_of(targets->begin(), targets->end(), [&](const expr2tc &ptr) {
+           return holds_pointer(havoc_pointee_type(ptr, ns));
+         });
 }
 
 /// Symex answers a havoc by name, but goto_loopst resolves every call through
@@ -2262,6 +2298,8 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   const std::optional<std::vector<expr2tc>> targets = written_targets(loop);
   if (!targets)
     uncovered = uncovered_write;
+  else if (loses_writes(loop, targets))
+    uncovered = lost_write;
   if (uncovered)
   {
     log_warning(

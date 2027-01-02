@@ -1,0 +1,6 @@
+CORE
+main.c
+--branch-coverage --incremental-context-bound --max-context-bound 1
+^COVERAGE ANALYSIS INCOMPLETE: the percentages above are lower bounds$
+^  reason: the run ended at --max-context-bound with thread schedules left
+\A(?![\s\S]*VERIFICATION (SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

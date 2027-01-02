@@ -1,0 +1,5 @@
+CORE
+main.c
+--partial-order --spin-loop-reduction --deadlock-check
+^ERROR: --spin-loop-reduction cannot be combined with --deadlock-check$
+\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

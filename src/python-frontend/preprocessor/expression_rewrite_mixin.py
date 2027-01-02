@@ -741,6 +741,7 @@ for {i} in range(0, len({seq})):
 
             self.preprocessor.wrap_range_arg_in_list(node)
             node = self.preprocessor._pack_min_max_key_args(node)
+            node = self.preprocessor._spread_min_max_tuples(node)
             # Ordered: each constant fold gets first refusal, then the scan
             # that handles what it could not fold.
             for lower in (

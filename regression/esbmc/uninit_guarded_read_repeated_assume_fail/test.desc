@@ -1,0 +1,5 @@
+CORE
+main.c
+--uninitialised-vars-check --conv-assert-to-assume
+^VERIFICATION FAILED$
+^  q is zero$
