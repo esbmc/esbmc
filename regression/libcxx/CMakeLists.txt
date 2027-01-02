@@ -17,6 +17,7 @@ fetchcontent_makeavailable(libcxx_tests)
 set(LIBCXX_TEST_STANDARDS "11;14;17;20;23;26" CACHE STRING
     "C++ language modes for libc++ tests")
 set(test_root "${libcxx_tests_SOURCE_DIR}/test")
+set(LIBCXX_TEST_ROOT "${test_root}" CACHE INTERNAL "libc++ test sources for CI bundles")
 set(discovery "${CMAKE_CURRENT_SOURCE_DIR}/discover.py")
 option(LIBCXX_RUN_EXCLUDED "Also register excluded libc++ test cases" OFF)
 if(NOT LIBCXX_RUN_EXCLUDED)
