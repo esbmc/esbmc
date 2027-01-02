@@ -1,11 +1,10 @@
-#include <goto-programs/goto_function_serialization.h>
 #include <goto-programs/goto_program_irep.h>
 #include <goto-programs/read_bin_goto_object.h>
 #include <langapi/mode.h>
 #include <util/expr/base_type.h>
+#include <util/irep/irep_input.h>
 #include <util/irep/irep_serialization.h>
 #include <util/symtab/namespace.h>
-#include <util/symtab/symbol_serialization.h>
 
 #define BINARY_VERSION 1
 
@@ -27,7 +26,7 @@ declare_empty_function(goto_functionst *goto_functions, const symbolt &symbol)
 }
 
 bool read_bin_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   contextt &ignored,
@@ -64,8 +63,6 @@ bool read_bin_goto_object(
 
   irep_serializationt::ireps_containert ic;
   irep_serializationt irepconverter(ic);
-  symbol_serializationt symbolconverter(ic);
-  goto_function_serializationt gfconverter(ic);
 
   {
     unsigned version = irepconverter.read_long(in);
@@ -84,7 +81,7 @@ bool read_bin_goto_object(
   for (unsigned i = 0; i < count; i++)
   {
     irept t;
-    symbolconverter.convert(in, t);
+    irepconverter.reference_convert(in, t);
     symbolt symbol;
     symbol.from_irep(t);
 
@@ -126,7 +123,7 @@ bool read_bin_goto_object(
   {
     irept t;
     irep_idt fname = irepconverter.read_string(in);
-    gfconverter.convert(in, t);
+    irepconverter.reference_convert(in, t);
     auto it = goto_functions->function_map.find(fname);
     if (it == goto_functions->function_map.end())
       goto_functions->function_map.emplace(fname, goto_functiont());
@@ -139,7 +136,7 @@ bool read_bin_goto_object(
 }
 
 bool read_bin_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   goto_functionst &goto_functions)

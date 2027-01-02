@@ -1,3 +1,5 @@
+#include <boost/endian/conversion.hpp>
+#include <util/irep/irep_input.h>
 #include <new>
 #include <stdexcept>
 #include <sstream>
@@ -31,7 +33,7 @@ void irep_serializationt::write_irep(std::ostream &out, const irept &irep)
   out.put(0); // terminator
 }
 
-void irep_serializationt::reference_convert(std::istream &in, irept &irep)
+void irep_serializationt::reference_convert(irep_inputt &in, irept &irep)
 {
   unsigned id = read_long(in);
   auto &ireps_on_read = ireps_container.ireps_on_read;
@@ -58,7 +60,7 @@ void irep_serializationt::reference_convert(std::istream &in, irept &irep)
   ireps_on_read[id] = irep;
 }
 
-void irep_serializationt::read_irep(std::istream &in, irept &irep)
+void irep_serializationt::read_irep(irep_inputt &in, irept &irep)
 {
   irep.id(read_string_ref(in));
 
@@ -107,25 +109,11 @@ void write_long(std::ostream &out, unsigned u)
   out.put(u & 0x000000FF);
 }
 
-unsigned irep_serializationt::read_long(std::istream &in)
+unsigned irep_serializationt::read_long(irep_inputt &in)
 {
-  unsigned res = 0;
-
-  for (unsigned i = 0; i < 4; i++)
-  {
-    const int c = in.get();
-    if (c == EOF)
-    {
-      // Leave the stream failed so the caller stops rather than building ireps
-      // out of a partial word; returning the partial value silently produced
-      // counts and ids that no longer describe the file.
-      in.setstate(std::ios::failbit);
-      return 0;
-    }
-    res = (res << 8) | static_cast<unsigned>(c);
-  }
-
-  return res;
+  const auto word = in.read(4);
+  return boost::endian::load_big_u32(
+    reinterpret_cast<const unsigned char *>(word.data()));
 }
 
 void write_string(std::ostream &out, const std::string &s)
@@ -140,31 +128,24 @@ void write_string(std::ostream &out, const std::string &s)
   out.put(0);
 }
 
-irep_idt irep_serializationt::read_string(std::istream &in)
+irep_idt irep_serializationt::read_string(irep_inputt &in)
 {
   unsigned i = 0;
 
-  // int, not char: get() signals end-of-input with EOF (-1), which narrows to
-  // a perfectly ordinary char and never compares equal to the terminator. On a
-  // truncated stream the loop therefore never ended, doubling read_buffer until
-  // the process died -- a hang, not a diagnostic, on any short goto-binary.
-  for (int c; (c = in.get()) != 0 && c != EOF;)
+  while (!in.empty())
   {
+    auto c = in.get();
+    if (c == 0)
+      break;
+    if (c == '\\')
+    {
+      if (in.empty())
+        break;
+      c = in.get();
+    }
     if (i >= read_buffer.size())
       read_buffer.resize(read_buffer.size() * 2, 0);
-    if (c == '\\') // escaped chars
-    {
-      const int escaped = in.get();
-      // A stream that ends mid-escape has no character to store: narrowing EOF
-      // would intern a 0xff the file never contained. get() has already set
-      // failbit, so stopping here is all that is needed.
-      if (escaped == EOF)
-        break;
-      read_buffer[i] = static_cast<char>(escaped);
-    }
-    else
-      read_buffer[i] = static_cast<char>(c);
-    i++;
+    read_buffer[i++] = static_cast<char>(c);
   }
 
   if (i >= read_buffer.size())
@@ -190,7 +171,7 @@ void irep_serializationt::write_string_ref(std::ostream &out, const irep_idt &s)
   }
 }
 
-irep_idt irep_serializationt::read_string_ref(std::istream &in)
+irep_idt irep_serializationt::read_string_ref(irep_inputt &in)
 {
   unsigned id = read_long(in);
 

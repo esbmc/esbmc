@@ -4,6 +4,8 @@
 #include <vector>
 #include <util/irep/irep.h>
 
+class irep_inputt;
+
 void write_long(std::ostream &, unsigned);
 void write_string(std::ostream &, const std::string &);
 
@@ -81,10 +83,10 @@ public:
     clear();
   };
 
-  void reference_convert(std::istream &, irept &irep);
+  void reference_convert(irep_inputt &, irept &irep);
   void reference_convert(const irept &irep, std::ostream &);
 
-  irep_idt read_string_ref(std::istream &);
+  irep_idt read_string_ref(irep_inputt &);
   void write_string_ref(std::ostream &, const irep_idt &);
 
   void clear()
@@ -92,15 +94,15 @@ public:
     ireps_container.clear();
   }
 
-  static unsigned read_long(std::istream &);
-  irep_idt read_string(std::istream &);
+  static unsigned read_long(irep_inputt &);
+  irep_idt read_string(irep_inputt &);
 
 private:
   ireps_containert &ireps_container;
   std::vector<char> read_buffer;
 
   void write_irep(std::ostream &, const irept &irep);
-  void read_irep(std::istream &, irept &irep);
+  void read_irep(irep_inputt &, irept &irep);
 };
 
 #endif /*IREP_SERIALIZATION_H_*/

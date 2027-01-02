@@ -16,10 +16,10 @@
 #include <cstdlib>
 #include <utility>
 
-bool is_cbmc_goto_magic(const unsigned char header[4])
+bool is_cbmc_goto_magic(std::span<const char> bytes)
 {
-  return header[0] == 0x7f && header[1] == 'G' && header[2] == 'B' &&
-         header[3] == 'F';
+  return bytes.size() >= 4 && static_cast<unsigned char>(bytes[0]) == 0x7f &&
+         bytes[1] == 'G' && bytes[2] == 'B' && bytes[3] == 'F';
 }
 
 unsigned cbmc_irep_readert::read_word()
@@ -28,11 +28,10 @@ unsigned cbmc_irep_readert::read_word()
     return 0;
 
   unsigned shift_distance = 0;
-  // Accumulate in 64 bits so that bits shifted past bit 31 stay visible and an
-  // over-wide varint is detectable rather than silently truncated.
+  // Keep shifted bits visible so over-wide varints are rejected, not truncated.
   uint64_t res = 0;
 
-  while (in.good())
+  while (!in.empty())
   {
     if (shift_distance >= 64)
     {
@@ -41,7 +40,7 @@ unsigned cbmc_irep_readert::read_word()
       return 0;
     }
 
-    unsigned byte = static_cast<unsigned char>(in.get());
+    const unsigned byte = in.get();
     res |= static_cast<uint64_t>(byte & 0x7f) << shift_distance;
     shift_distance += 7;
 
@@ -56,11 +55,8 @@ unsigned cbmc_irep_readert::read_word()
       return static_cast<unsigned>(res);
   }
 
-  // Falling out of the loop means the stream ended mid-varint: `in.get()` past
-  // EOF yields 0xff, whose continuation bit keeps the loop going until the
-  // stream goes bad. Returning the partial value silently produced ireps with
-  // no id, which migrate_expr then abort()ed on ("migrate expr failed") --
-  // reachable from any truncated goto-binary.
+  // A continuation byte at end of input used to become 0xff through stream
+  // EOF handling, eventually reaching migration with an invalid empty IRep.
   log_error("CBMC goto-binary: truncated varint (end of input)");
   failed_ = true;
   return 0;
@@ -72,23 +68,22 @@ std::string cbmc_irep_readert::read_string()
     return {};
 
   std::string result;
-
-  while (in.good())
+  while (!in.empty())
   {
-    int c = in.get();
-    if (c == 0 || c == EOF)
-      break;
-    if (c == '\\') // escaped char
+    unsigned char c = in.get();
+    if (c == 0)
+      return result;
+    if (c == '\\') // escaped character
     {
-      int e = in.get();
-      if (e == EOF)
+      if (in.empty())
         break;
-      result.push_back(static_cast<char>(e));
+      c = in.get();
     }
-    else
-      result.push_back(static_cast<char>(c));
+    result.push_back(static_cast<char>(c));
   }
 
+  log_error("CBMC goto-binary: truncated string (end of input)");
+  failed_ = true;
   return result;
 }
 
@@ -130,21 +125,21 @@ void cbmc_irep_readert::read_irep(irept &irep)
 
   // Guard each loop on failed_ so a malformed child (which sets the flag deep
   // in read_reference) stops the walk instead of spinning on garbage bytes.
-  while (!failed_ && in.peek() == 'S')
+  while (!failed_ && !in.empty() && in.peek() == 'S')
   {
     in.get();
     irep.get_sub().emplace_back();
     read_reference(irep.get_sub().back());
   }
 
-  while (!failed_ && in.peek() == 'N')
+  while (!failed_ && !in.empty() && in.peek() == 'N')
   {
     in.get();
     irep_idt name = read_string_ref();
     read_reference(irep.add(name));
   }
 
-  while (!failed_ && in.peek() == 'C')
+  while (!failed_ && !in.empty() && in.peek() == 'C')
   {
     in.get();
     irep_idt name = read_string_ref();
@@ -154,34 +149,19 @@ void cbmc_irep_readert::read_irep(irept &irep)
   if (failed_)
     return;
 
-  if (in.get() != 0)
+  if (in.empty() || in.get() != 0)
   {
     log_error("CBMC goto-binary: irep not terminated");
     failed_ = true;
   }
 }
 
-// A declared table count can never exceed the number of bytes left in the
-// stream, since each element occupies at least one byte. A larger value is
-// corrupt (or hostile) input: reject it before reserve()/the read loop so it
-// cannot drive a multi-gigabyte allocation or a multi-billion-iteration spin
-// (roadmap §4.7). A stream that cannot report its length (a non-seekable pipe)
-// is left unchecked -- the reader's per-read EOF handling still bounds it, just
-// less promptly.
+// Every table entry requires at least one byte, so a larger count is corrupt
+// and must be rejected before reserve() to avoid an oversized allocation.
 static bool
-implausible_count(std::istream &in, unsigned count, const char *what)
+implausible_count(const irep_inputt &in, unsigned count, const char *what)
 {
-  const std::streampos pos = in.tellg();
-  if (pos == std::streampos(-1))
-    return false;
-
-  in.seekg(0, std::ios::end);
-  const std::streampos end = in.tellg();
-  in.seekg(pos);
-  if (in.tellg() != pos) // couldn't restore the read position; don't guess
-    return false;
-
-  if (static_cast<std::streamoff>(count) <= end - pos)
+  if (count <= in.remaining())
     return false;
 
   log_error("CBMC goto-binary: {} count {} exceeds input size", what, count);
@@ -189,16 +169,17 @@ implausible_count(std::istream &in, unsigned count, const char *what)
 }
 
 bool parse_cbmc_goto(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   cbmc_parse_resultt &result)
 {
   // Header: 0x7f 'G' 'B' 'F'
-  unsigned char hdr[4];
-  for (unsigned char &b : hdr)
-    b = static_cast<unsigned char>(in.get());
-
-  if (!is_cbmc_goto_magic(hdr))
+  if (in.remaining() < 4)
+  {
+    log_error("CBMC goto-binary: truncated header");
+    return true;
+  }
+  if (!is_cbmc_goto_magic(in.read(4)))
   {
     log_error("`{}' is not a CBMC goto-binary", filename);
     return true;
@@ -486,7 +467,7 @@ static void add_loop_invariants(const irept &function_irep, goto_programt &body)
 }
 
 bool read_cbmc_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   goto_functionst &goto_functions)

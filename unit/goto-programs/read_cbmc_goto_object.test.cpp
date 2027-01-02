@@ -57,7 +57,8 @@ TEST_CASE("varint word decoding round-trips", "[cbmc-reader]")
   for (unsigned v :
        {0u, 1u, 0x7fu, 0x80u, 0x81u, 0x3fffu, 0x4000u, 12345u, 0xffffffffu})
   {
-    std::istringstream in(encode_varint(v), std::ios::binary);
+    const std::string bytes = encode_varint(v);
+    irep_inputt in(bytes);
     cbmc_irep_readert reader(in);
     REQUIRE(reader.read_word() == v);
   }
@@ -84,7 +85,7 @@ TEST_CASE("string reading unescapes backslash-escaped bytes", "[cbmc-reader]")
   raw.push_back('c');
   raw.push_back('\0'); // terminator
 
-  std::istringstream in(raw, std::ios::binary);
+  irep_inputt in(raw);
   cbmc_irep_readert reader(in);
   std::string s = reader.read_string();
 
@@ -102,7 +103,7 @@ TEST_CASE("rejects a non-CBMC header", "[cbmc-reader]")
   // ESBMC's own format starts with 'G' 'B' 'F' (no 0x7f prefix).
   std::string bytes = "GBF";
   bytes.push_back('\0');
-  std::istringstream in(bytes, std::ios::binary);
+  irep_inputt in(bytes);
   cbmc_parse_resultt result;
   REQUIRE(parse_cbmc_goto(in, "fake.goto", result) == true);
 }
@@ -113,8 +114,8 @@ TEST_CASE(
 {
   // 0x80 0x80 0x80 0x80 0x10 decodes to 0x10 << 28 == 2^32, one past
   // UINT32_MAX.
-  std::istringstream in(
-    std::string("\x80\x80\x80\x80\x10", 5), std::ios::binary);
+  const std::string bytes = std::string("\x80\x80\x80\x80\x10", 5);
+  irep_inputt in(bytes);
   cbmc_irep_readert reader(in);
 
   reader.read_word();
@@ -127,7 +128,8 @@ TEST_CASE(
 {
   // Eleven continuation bytes (all value bits zero) push the shift past 64 bits
   // without ever exceeding UINT32_MAX, so this exercises the length guard.
-  std::istringstream in(std::string(11, '\x80'), std::ios::binary);
+  const std::string bytes(11, '\x80');
+  irep_inputt in(bytes);
   cbmc_irep_readert reader(in);
 
   reader.read_word();
@@ -149,7 +151,7 @@ TEST_CASE(
   bytes += encode_varint(1); // one symbol announced...
   // ...but no symbol body follows.
 
-  std::istringstream in(bytes, std::ios::binary);
+  irep_inputt in(bytes);
   cbmc_parse_resultt result;
   REQUIRE(parse_cbmc_goto(in, "truncated.goto", result) == true);
 }
@@ -159,8 +161,8 @@ TEST_CASE("reads no-op after the reader has failed", "[cbmc-reader]")
   // Trip the failure with an over-wide varint, then confirm the higher-level
   // readers short-circuit cleanly (no consuming, no throw) instead of acting on
   // the corrupt stream.
-  std::istringstream in(
-    std::string("\x80\x80\x80\x80\x10", 5), std::ios::binary);
+  const std::string bytes = std::string("\x80\x80\x80\x80\x10", 5);
+  irep_inputt in(bytes);
   cbmc_irep_readert reader(in);
 
   REQUIRE(reader.read_word() == 0);
@@ -187,7 +189,7 @@ TEST_CASE(
   bytes += encode_varint(6);           // version
   bytes += encode_varint(0xffffffffu); // absurd symbol count
 
-  std::istringstream in(bytes, std::ios::binary);
+  irep_inputt in(bytes);
   cbmc_parse_resultt result;
   REQUIRE(parse_cbmc_goto(in, "huge-count.goto", result) == true);
   REQUIRE(result.symbols.empty());
@@ -196,8 +198,11 @@ TEST_CASE(
 TEST_CASE("parses a real CBMC v6 goto-binary", "[cbmc-reader]")
 {
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
-  std::ifstream in(path, std::ios::in | std::ios::binary);
-  REQUIRE(in.good());
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes(
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+  REQUIRE_FALSE(bytes.empty());
+  irep_inputt in(bytes);
 
   cbmc_parse_resultt result;
   bool failed = parse_cbmc_goto(in, path, result);
@@ -261,8 +266,11 @@ TEST_CASE(
   set_fixture_data_model();
 
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
-  std::ifstream in(path, std::ios::in | std::ios::binary);
-  REQUIRE(in.good());
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes(
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+  REQUIRE_FALSE(bytes.empty());
+  irep_inputt in(bytes);
 
   contextt context;
   goto_functionst goto_functions;
@@ -311,8 +319,11 @@ TEST_CASE(
   set_fixture_data_model();
 
   const std::string path = std::string(CBMC_TEST_DATA_DIR) + "/cbmc_hello.goto";
-  std::ifstream in(path, std::ios::in | std::ios::binary);
-  REQUIRE(in.good());
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes(
+    std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+  REQUIRE_FALSE(bytes.empty());
+  irep_inputt in(bytes);
 
   contextt context;
   goto_functionst goto_functions;

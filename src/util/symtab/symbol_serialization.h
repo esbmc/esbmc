@@ -15,7 +15,6 @@ public:
     : irepconverter(ic) {};
 
   void convert(const symbolt &, std::ostream &);
-  void convert(std::istream &, irept &);
 };
 
 #endif /*SYMBOL_SERIALIZATION_H_*/

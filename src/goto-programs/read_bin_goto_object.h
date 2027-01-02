@@ -7,10 +7,12 @@
 #include <vector>
 #include <string>
 
+class irep_inputt;
+
 /** Parses `in`. On failure an error is logged via log_error.
  *  @return true on error, false on success */
 bool read_bin_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   goto_functionst &goto_functions);
@@ -19,7 +21,7 @@ bool read_bin_goto_object(
  *  out. `goto_functions` may be null to read the symbol table alone, which
  *  requires the stream's function-body section to be empty. */
 bool read_bin_goto_object(
-  std::istream &in,
+  irep_inputt &in,
   const std::string &filename,
   contextt &context,
   contextt &ignored,

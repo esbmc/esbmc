@@ -26,6 +26,7 @@ public:
     function_set.insert(funcs.begin(), funcs.end());
   }
 
+  /// Returns true on error and false on success.
   bool read_goto_binary(
     const std::string &path,
     contextt &context,

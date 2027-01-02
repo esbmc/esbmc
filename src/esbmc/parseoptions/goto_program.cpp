@@ -1,6 +1,7 @@
 #include <ac_config.h>
 
 #include <algorithm>
+#include <array>
 #include <esbmc/bmc.h>
 #include <esbmc/esbmc_parseoptions.h>
 #include <goto-symex/engine/goto_symex.h>
@@ -614,6 +615,12 @@ bool esbmc_parseoptionst::create_goto_program(
     return true;
   }
 
+  catch (const std::exception &e)
+  {
+    log_error("{}", e.what());
+    return true;
+  }
+
   return false;
 }
 
@@ -636,6 +643,13 @@ bool esbmc_parseoptionst::read_goto_binary(goto_functionst &goto_functions)
   return false;
 }
 
+static std::array<char, 4> read_header(std::istream &in)
+{
+  std::array<char, 4> header{};
+  in.read(header.data(), header.size());
+  return header;
+}
+
 // True if any --binary input is a CBMC goto-binary. CBMC's format starts with
 // the magic 0x7f 'G' 'B' 'F'; ESBMC's own format starts with 'G' 'B' 'F'.
 bool esbmc_parseoptionst::has_cbmc_binary_input()
@@ -643,14 +657,8 @@ bool esbmc_parseoptionst::has_cbmc_binary_input()
   for (const auto &arg : cmdline.args)
   {
     std::ifstream in(arg, std::ios::in | std::ios::binary);
-    unsigned char hdr[4] = {0, 0, 0, 0};
-    // Bounded read: capped at sizeof(hdr) into the fixed-size buffer, and the
-    // gcount() check confirms a full header before any byte is inspected
-    // (CWE-120/CWE-20).
-    in.read(reinterpret_cast<char *>(hdr), sizeof(hdr)); // Flawfinder: ignore
-    if (
-      in.gcount() >= static_cast<std::streamsize>(sizeof(hdr)) &&
-      is_cbmc_goto_magic(hdr))
+    const auto header = read_header(in);
+    if (is_cbmc_goto_magic(header))
       return true;
   }
   return false;
@@ -665,11 +673,8 @@ static bool
 cbmc_binary_mentions(const std::string &path, std::string_view marker)
 {
   std::ifstream in(path, std::ios::in | std::ios::binary);
-  unsigned char hdr[4] = {0, 0, 0, 0};
-  in.read(reinterpret_cast<char *>(hdr), sizeof(hdr)); // Flawfinder: ignore
-  if (
-    in.gcount() < static_cast<std::streamsize>(sizeof(hdr)) ||
-    !is_cbmc_goto_magic(hdr))
+  const auto header = read_header(in);
+  if (!is_cbmc_goto_magic(header))
     return false;
   std::string window;
   char buf[1 << 16];

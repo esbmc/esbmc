@@ -7,9 +7,3 @@ void symbol_serializationt::convert(const symbolt &sym, std::ostream &out)
   sym.to_irep(irepcache.back());
   irepconverter.reference_convert(irepcache.back(), out);
 }
-
-void symbol_serializationt::convert(std::istream &in, irept &symrep)
-{
-  irepconverter.reference_convert(in, symrep);
-  // reference is not resolved here!
-}

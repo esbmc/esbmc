@@ -15,7 +15,6 @@ public:
     : irepconverter(ic) {};
 
   void convert(const goto_programt &, std::ostream &);
-  void convert(std::istream &, irept &);
 };
 
 #endif /*GOTO_PROGRAM_SERIALIZATION_H_*/

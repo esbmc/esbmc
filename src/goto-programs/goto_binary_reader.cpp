@@ -3,9 +3,10 @@
 #include <goto-programs/read_cbmc_goto_object.h>
 #include <goto-programs/goto_functions.h>
 #include <util/message/message.h>
-#include <fstream>
-#include <boost/iostreams/device/array.hpp>
+#include <boost/iostreams/device/mapped_file.hpp>
 #include <boost/iostreams/stream.hpp>
+#include <exception>
+#include <util/irep/irep_input.h>
 
 bool goto_binary_reader::read_goto_binary_array(
   const void *data,
@@ -14,8 +15,7 @@ bool goto_binary_reader::read_goto_binary_array(
   contextt &ignored,
   goto_functionst *goto_functions)
 {
-  using namespace boost::iostreams;
-  stream<array_source> src(static_cast<const char *>(data), size);
+  irep_inputt src({static_cast<const char *>(data), size});
   return read_bin_goto_object(
     src, "", context, ignored, function_set, goto_functions);
 }
@@ -25,24 +25,26 @@ bool goto_binary_reader::read_goto_binary(
   contextt &context,
   goto_functionst &dest)
 {
-  std::ifstream in(path, std::ios::in | std::ios::binary);
+  boost::iostreams::mapped_file_source file;
+  try
+  {
+    file.open(path);
+  }
+  catch (const std::exception &e)
+  {
+    log_error("Cannot map GOTO binary '{}': {}", path, e.what());
+    return true;
+  }
 
-  // Auto-detect the format from the magic header: a CBMC goto-binary starts
-  // with 0x7f 'G' 'B' 'F', whereas ESBMC's own format starts with 'G' 'B' 'F'.
-  char hdr[4] = {0, 0, 0, 0};
-  // Bounded read: never copies more than sizeof(hdr) bytes into the fixed-size
-  // buffer; the gcount() check below confirms a full header was read before
-  // any byte is inspected (CWE-120/CWE-20). Flawfinder: ignore
-  in.read(hdr, sizeof(hdr));
-  const std::streamsize got = in.gcount();
-  in.clear();
-  in.seekg(0, std::ios::beg);
-
-  const unsigned char *uhdr = reinterpret_cast<const unsigned char *>(hdr);
-  if (
-    got >= static_cast<std::streamsize>(sizeof(hdr)) &&
-    is_cbmc_goto_magic(uhdr))
+  // CBMC binaries start with 0x7f 'G' 'B' 'F'. ESBMC binaries start
+  // directly with 'G' 'B' 'F'.
+  const std::span bytes(file.data(), file.size());
+  if (is_cbmc_goto_magic(bytes))
+  {
+    irep_inputt in(bytes);
     return read_cbmc_goto_object(in, path, context, dest);
+  }
 
+  irep_inputt in(bytes);
   return read_bin_goto_object(in, path, context, dest);
 }

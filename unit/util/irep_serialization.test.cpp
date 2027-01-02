@@ -1,6 +1,7 @@
 #define CATCH_CONFIG_MAIN
 #include <catch2/catch.hpp>
 #include <sstream>
+#include <util/irep/irep_input.h>
 #include <util/irep/irep_serialization.h>
 
 namespace
@@ -14,7 +15,8 @@ irept round_trip(const irept &src)
 
   irep_serializationt::ireps_containert read_container;
   irep_serializationt reader(read_container);
-  std::istringstream in(out.str());
+  const auto bytes = out.str();
+  irep_inputt in(bytes);
   irept dst;
   reader.reference_convert(in, dst);
   return dst;
@@ -87,7 +89,7 @@ SCENARIO(
 
   GIVEN("a stream that ends where an escape sequence began")
   {
-    std::istringstream in("ab\\");
+    irep_inputt in({"ab\\", 3});
 
     THEN("the escaped character is not invented")
     {
@@ -97,7 +99,7 @@ SCENARIO(
 
   GIVEN("a stream that ends without the string's terminator")
   {
-    std::istringstream in("ab");
+    irep_inputt in({"ab", 2});
 
     THEN("what was read is returned")
     {
@@ -109,11 +111,36 @@ SCENARIO(
   {
     std::ostringstream out;
     write_string(out, std::string("a\\b"));
-    std::istringstream in(out.str());
+    const auto bytes = out.str();
+    irep_inputt in(bytes);
 
     THEN("the escape reads back as the character it protected")
     {
       REQUIRE(reader.read_string(in).as_string() == "a\\b");
     }
   }
+}
+
+TEST_CASE("GOTO words require four bytes", "[core][utils][irep_serialization]")
+{
+  const char bytes[] = {'\xff', '\0', '\x12', '\x34'};
+  for (size_t size = 0; size < sizeof(bytes); ++size)
+  {
+    irep_inputt in({bytes, size});
+    REQUIRE_THROWS_AS(irep_serializationt::read_long(in), std::runtime_error);
+  }
+
+  irep_inputt in(bytes);
+  REQUIRE(irep_serializationt::read_long(in) == 0xff001234u);
+  REQUIRE(in.empty());
+}
+
+TEST_CASE("GOTO words can start at an unaligned offset", "[irep_serialization]")
+{
+  alignas(4) const char data[] = {'a', '\x01', '\x02', '\x03', '\x04', 'b'};
+  irep_inputt in(data);
+  REQUIRE(in.get() == 'a');
+  REQUIRE(irep_serializationt::read_long(in) == 0x01020304u);
+  REQUIRE(in.get() == 'b');
+  REQUIRE(in.empty());
 }
