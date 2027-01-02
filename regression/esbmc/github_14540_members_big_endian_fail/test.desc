@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3 --big-endian
+^  FAILED .*assertion b\[offsetof\(struct outer, word\) \+ 1\] == 0xc3$
+^VERIFICATION FAILED$

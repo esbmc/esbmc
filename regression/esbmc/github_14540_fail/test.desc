@@ -1,0 +1,5 @@
+CORE
+main.c
+--unwind 3
+^  FAILED .* line +22  assertion count == 2$
+^VERIFICATION FAILED$

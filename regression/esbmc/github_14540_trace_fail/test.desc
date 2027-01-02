@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 22 column \d+ function main$
+^  no byte is 3$
+^VERIFICATION FAILED$
