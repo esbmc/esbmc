@@ -1102,14 +1102,17 @@ void add_race_assertions(contextt &context, goto_functionst &goto_functions)
   // global atomic lock, so its accesses can never race and must be instrumented
   // as atomic (issues #5133-#5135). This is an interprocedural property, so it
   // is computed once over the whole call graph before any body is instrumented.
-  std::set<irep_idt> always_atomic =
+  const std::set<irep_idt> always_atomic =
     compute_always_atomic_functions(goto_functions);
-  for (const irep_idt &f : compute_pre_thread_functions(goto_functions))
-    always_atomic.insert(f);
+  // No other thread sees what these access. A write flag they set would stay
+  // set, and the first write after them would look like a race.
+  const std::set<irep_idt> pre_thread =
+    compute_pre_thread_functions(goto_functions);
 
   Forall_goto_functions (f_it, goto_functions)
     if (
       f_it->first != goto_functions.main_id() &&
+      !pre_thread.contains(f_it->first) &&
       !is_memory_function_fallback(f_it->first))
       add_race_assertions(
         context,

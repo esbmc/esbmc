@@ -106,6 +106,10 @@ public:
   }
 
 protected:
+  /// Whether accesses to the object \p name, or through it when it is the
+  /// pointer to the object of a member function, are not checked.
+  bool is_untracked(const irep_idt &name) const;
+
   /// The entry of \p object accessed as \p access under \p guard.
   entryt &find_or_add_entry(
     const irep_idt &object,
