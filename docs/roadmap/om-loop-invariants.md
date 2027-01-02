@@ -561,6 +561,63 @@ tests pass under both solvers. The work stopped there for step 0m (#14820).
   changes, then the other suites, the unit tests and an assertions build. Count the
   candidates in OM loops with `--verbosity lockstep:9`.
 
+*Measured on 2027-01-02*, on a local merge of master `4c2ed1295`, this branch, #14809,
+#14820 and #14824. The count of candidates left to do above is done:
+
+- *C: none in a library loop.* 62 small programs, each with one call to a string,
+  `wchar`, `stdlib`, `stdio` or `math` function, ran the check. `qsort` and `bsearch`
+  did not, as their step is disabled.
+- *C++: 22, all dropped.* They are in `_ostream_utoa_base`, `_ostream_general` and
+  `_ostream_fixed`, in every 12th test of `regression/esbmc-cpp/cpp`. The first is
+  true and is proved in a C copy of the function. 13 of the 14 tests report the
+  step as disabled, so nothing can be proved there; the last one, `ch2_21`, finds its
+  bug before the step starts.
+- *Python: 2, both proved*, in `__python_str_concat` (every 160th test).
+- *Suites.* `k-induction*`, `loop-invariants`, `synth_loop_invariant_*` and the unit
+  tests pass under Bitwuzla. Under Z3 (without `k-induction-parallel`)
+  `cpp_priority_queue_size_bug` exceeds 200 s; §9 has it over 100 s.
+- *Sweep.* `scripts/loop_invariant_sweep.py` over `regression/k-induction`
+  (Bitwuzla, 10 s): the three proofs above gained, no wrong proof.
+
+Two limits of the step come before any invariant, and decide whether steps 2 and 3
+can gain anything for OMs:
+
+1. *An indirect call disables the step for the whole program.* One `std::cout << 1u`
+   after a loop is enough, as `ostream` calls its virtual `_discard`, and so is one
+   virtual call in user code. In the C++ sample, run with `--max-k-step 2`, the step
+   is disabled in 54 of 140 tests: 26 for an indirect call, and 26 because the havoc
+   cannot cover a write through a pointer (a test can have both).
+2. *A loop that writes through a pointer does not exit at the bound.* `havoc_loop`
+   sets `exits_at_bound` only when the loop writes named variables alone. Otherwise
+   the step goes on after the loop from a state that has not left it, and no claim
+   that needs the exit condition can be proved. This is `UNKNOWN` with its
+   equality proved:
+
+   ```c
+   #include <assert.h>
+   unsigned nondet_uint(void);
+   int main(void)
+   {
+     char b[70], *s = b;
+     int n = nondet_uint() % 66, n0 = n, i = 0;
+     while (n > 0)
+     {
+       s[i++] = 1;
+       --n;
+     }
+     assert(i == n0);
+   }
+   ```
+
+   With `exits_at_bound` forced on, in an experiment that is not sound in general,
+   it is proved at both solvers, also with the loop in a callee. It is not proved
+   without the equality, nor when the callee is called more than once.
+
+So the order should change: first find when a loop that writes through a pointer may
+exit at the bound, which needs a havoc that covers the write exactly. Copy and fill
+loops, the largest named class of §2 after bounded counters, depend on it. Step 2
+alone gains nothing measurable for C models.
+
 **Step 3. Pointers and callees.** `buf` against `n`, `s1` against `s2`, `p` against
 `count`. Offsets are compared only within one object. Acceptance: `memchr` and
 `strcmp(s, s)` from §2 are proved through the library functions; overlapping and
