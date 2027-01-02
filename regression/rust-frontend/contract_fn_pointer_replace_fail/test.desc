@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::f
+FAILED .*assertion failed: p\(3\) == 3
+^VERIFICATION FAILED$
