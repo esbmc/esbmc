@@ -138,6 +138,11 @@ exprt build_or(const exprt &a, const exprt &b);
 // byte-identical round-trip.
 exprt build_and(const exprt &a, const exprt &b);
 
+// The left-nested `((a || b) || c) ...` and `((a && b) && c) ...` over one or
+// more bool-typed operands.
+exprt build_or(const std::vector<exprt> &ops);
+exprt build_and(const std::vector<exprt> &ops);
+
 // Boolean exclusive-or `a ^ b`, both operands bool-typed. migrate lowers a
 // legacy binary "xor" node to xor2tc(migrate(a), migrate(b)), so this is the
 // byte-identical round-trip. Not to be confused with `bitxor` -- a bool-typed
