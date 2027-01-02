@@ -3747,9 +3747,9 @@ fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 }
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `rc::Weak::from_raw`, the same four of `Arc` and `sync::Weak` (`ArcInner`
-// has the layout of `RcInner`), and their forms that take an allocator, of a sized `T`
-// with the global allocator: alloc's own bodies run, so the offset back to the
-// allocation and the count updates are checked by the pointer checks.
+// has the layout of `RcInner`), and their forms that take an allocator, of a `T` that is
+// sized, a slice or `str`, with the global allocator: alloc's own bodies run, so the offset
+// back to the allocation and the count updates are checked by the pointer checks.
 fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && matches!(
@@ -3771,9 +3771,10 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
                 | "std::sync::Weak::<T>::from_raw"
                 | "std::sync::Weak::<T, A>::from_raw_in"
         )
-        && fn_args
-            .type_at(0)
-            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+        && {
+            let t = fn_args.type_at(0);
+            t.is_slice() || t.is_str() || t.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+        }
 }
 // `get_mut_unchecked` of an `Rc` or `Arc` of a sized `T`. alloc's body borrows the
 // value, so what it writes is seen through every other pointer to it. That no other
@@ -7754,6 +7755,12 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         });
         Some(self.slot(temp, vec![]))
     }
+    // `op` of the usize `lhs` and a constant.
+    fn build_binary(&self, op: Op, lhs: FfiOperand, rhs: u64) -> Option<FfiOperand> {
+        let temp = self.build(self.tcx.types.usize, 0, op, lhs)?;
+        self.pending.borrow_mut().last_mut()?.rhs = FfiOperand::bits(Type::U64, rhs.into());
+        Some(temp)
+    }
     fn build_aggregate(&self, t: Ty<'tcx>, operands: Box<[FfiOperand]>) -> Option<FfiOperand> {
         let temp = self.build(t, 0, Op::Aggregate, FfiOperand::default())?;
         self.pending.borrow_mut().last_mut()?.operands = Slice::from_slice(&operands);
@@ -8093,25 +8100,30 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     fn slice_tail_size(&self, t: Ty<'tcx>, pointer: FfiOperand) -> Option<FfiOperand> {
         let env = ty::TypingEnv::fully_monomorphized();
         let usize = self.tcx.types.usize;
-        let bits = |value: u64| FfiOperand::bits(Type::U64, value.into());
-        let binary = |op, lhs, rhs| {
-            let temp = self.build(usize, 0, op, lhs)?;
-            self.pending.borrow_mut().last_mut()?.rhs = rhs;
-            Some(temp)
-        };
         if slice_tail(self.tcx, t).is_none() {
             let slice = slice_newtype(self.tcx, t).unwrap_or(t);
             let element = slice_element(self.tcx, slice);
             let element = self.tcx.layout_of(env.as_query_input(element)).ok()?;
             let length = self.build(usize, 0, Op::Length, pointer)?;
-            return binary(Op::UncheckedMul, length, bits(element.size.bytes()));
+            return self.build_binary(Op::UncheckedMul, length, element.size.bytes());
         }
         let layout = self.tcx.layout_of(env.as_query_input(t)).ok()?;
         let offset = layout.fields.offset(layout.fields.count().checked_sub(1)?);
-        let align = layout.align.abi.bytes();
-        let tail = self.slice_tail_size(last_field(self.tcx, t)?, pointer)?;
-        let end = binary(Op::UncheckedAdd, tail, bits(offset.bytes() + align - 1))?;
-        binary(Op::BitAnd, end, bits(!(align - 1)))
+        let tail = last_field(self.tcx, t)?;
+        self.size_with_tail(tail, pointer, offset.bytes(), layout.align.abi.bytes())
+    }
+    // The size of a struct of alignment `align` that ends, `offset` bytes in, in the
+    // value of type `tail`, a `slice_like`, that the wide pointer points to.
+    fn size_with_tail(
+        &self,
+        tail: Ty<'tcx>,
+        pointer: FfiOperand,
+        offset: u64,
+        align: u64,
+    ) -> Option<FfiOperand> {
+        let size = self.slice_tail_size(tail, pointer)?;
+        let end = self.build_binary(Op::UncheckedAdd, size, offset + align - 1)?;
+        self.build_binary(Op::BitAnd, end, !(align - 1))
     }
     // The checks that `q`, a `slice_like` reached through a raw pointer, is valid:
     // its size is at most `isize::MAX`, and a read of the ends of a slice, or of
@@ -11455,21 +11467,34 @@ fn lower<'tcx>(
                         let layout = element_layout(fn_args)?;
                         let align = layout.align.abi.bytes().max(8);
                         let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
-                        let size = (offset + layout.size.bytes()).next_multiple_of(align);
-                        let pointer = ctx.operand(&pointer.node)?;
+                        let mut pointer = ctx.operand(&pointer.node)?;
+                        let size = if layout.is_sized() {
+                            let size = (offset + layout.size.bytes()).next_multiple_of(align);
+                            FfiOperand::bits(Type::U64, size.into())
+                        } else {
+                            let slice = fn_args.type_at(0);
+                            let size = ctx.size_with_tail(slice, pointer, offset, align);
+                            let bytes = Ty::new_imm_ptr(tcx, tcx.types.u8);
+                            let thin = ctx.build(bytes, 0, Op::Cast, pointer);
+                            let (Some(size), Some(thin)) = (size, thin) else {
+                                return ctx.fail(term.source_info.span, "call");
+                            };
+                            pointer = thin;
+                            size
+                        };
                         let shared = ctx.empty_arc(id, layout.size.bytes(), offset);
+                        let operands = [&[size], &shared[..]].concat().into_boxed_slice();
                         ctx.flush(&mut stmts, line);
                         stmts.push(Statement {
                             op: Op::RcRaw,
                             line,
                             lhs: pointer,
                             rhs: FfiOperand::bits(Type::U64, align.into()),
-                            overflow: size as usize,
                             variant: offset as usize,
-                            operands: Slice::from_slice(&shared),
+                            operands: Slice::from_slice(&operands),
                             ..Default::default()
                         });
-                        ctx.arena.borrow_mut().operands.push(shared);
+                        ctx.arena.borrow_mut().operands.push(operands);
                         if !tcx.def_path_str(id).contains("::Weak::") {
                             stmts.push(Statement {
                                 op: Op::RcStrong,
