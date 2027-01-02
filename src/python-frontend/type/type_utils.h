@@ -128,6 +128,24 @@ public:
     return str_only_methods.contains(name);
   }
 
+  /// Whether a list has a method (or dunder) named @p name.
+  static bool is_list_method(const std::string &name)
+  {
+    static const std::set<std::string> names = {
+      "append",
+      "extend",
+      "insert",
+      "remove",
+      "pop",
+      "clear",
+      "index",
+      "count",
+      "sort",
+      "reverse",
+      "copy"};
+    return names.contains(name) || name.starts_with("__");
+  }
+
   static bool is_consensus_type(const std::string &name)
   {
     return (
