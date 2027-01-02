@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ u\.whole \} <= 0x7fff_ffff$
+^VERIFICATION FAILED$
