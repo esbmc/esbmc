@@ -1,0 +1,8 @@
+regression/k-induction/kind_single_iteration
+regression/k-induction/kind_single_iteration_fail
+regression/k-induction/kind_single_iteration_parallel
+regression/k-induction/kind_single_iteration_past_head
+regression/k-induction/kind_single_iteration_step_only
+regression/k-induction/kind_single_iteration_ts_fail
+regression/k-induction/kind_single_iteration_unroll
+regression/k-induction/kind_two_iterations

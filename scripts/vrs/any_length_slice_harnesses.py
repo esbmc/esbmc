@@ -4,7 +4,8 @@ slices have any length, for the native Rust frontend, one directory per harness,
 each with a main.rs.
 
 `*_from_*` makes an `Rc`, `Arc` or `Box` of a slice of each primitive type,
-`*_vec_*` of a `Vec`, and `*_uninit_*` calls `new_uninit_slice`. The length is
+`*_vec_*` of a `Vec`, and `*_uninit_*` calls `new_uninit_slice`. `*_raw_*` passes the
+pointer of an `Rc` or `Arc` to one of the functions that take one. The length is
 nondeterministic, from 1 to the largest one that fits in an allocation. The
 source holds zeros and one nondeterministic value at a nondeterministic index,
 and the assertions are on a nondeterministic index, so there is no loop and no
@@ -59,6 +60,30 @@ fn main() {LENGTH
     assert!(r.len() == n && unsafe { r[i].assume_init_read() } OP x);
 }
 """
+RAW = """use PATH;
+use WEAK;
+
+fn main() {LENGTH
+    let mut v = vec![0TYPE; n];
+    v[j] = x;
+    let r: OWNER<[TYPE]> = OWNER::from(v);
+    CALL
+    assert!(r.len() == n && r[i] == if i == j { x } else { 0 });
+    assert!((OWNER::strong_count(&r), OWNER::weak_count(&r)) OP COUNTS);
+}
+"""
+RAW_CALLS = {
+    "from_raw": ("let r = unsafe { OWNER::from_raw(OWNER::into_raw(r)) };", "(1, 0)"),
+    "increment": ("unsafe { OWNER::increment_strong_count(OWNER::as_ptr(&r)) };", "(2, 0)"),
+    "decrement": (
+        "unsafe { OWNER::decrement_strong_count(OWNER::into_raw(r.clone())) };",
+        "(1, 0)",
+    ),
+    "weak": (
+        "let _w = unsafe { Weak::from_raw(Weak::into_raw(OWNER::downgrade(&r))) };",
+        "(1, 1)",
+    ),
+}
 
 # A borrowed slice `v` of any length, zero but for one value, for the crates below.
 SOURCE = FROM[:FROM.index("    let r: ")].replace("use PATH;",
@@ -157,6 +182,10 @@ def crates():
         shared = f"{owner}::get_mut(&mut r).unwrap()"
         templates = [(f"from_{t}", FROM, t) for t in TYPES]
         templates += [("vec_u32", VEC, "u32"), ("uninit_u32", UNINIT, "u32")]
+        if owner != "Box":
+            for name, (call, counts) in RAW_CALLS.items():
+                template = RAW.replace("CALL", call).replace("COUNTS", counts)
+                templates += [(f"raw_{name}_{t}", template, t) for t in TYPES[:5]]
         for name, template, rust_type in templates:
             equal = FLOATS_EQUAL if rust_type[0] == "f" else "r[i] == v[i]"
             for suffix, op, condition in (("", "==", f"({equal})"), ("_fail", "!=", f"!({equal})")):
@@ -165,6 +194,7 @@ def crates():
                     ("LENGTH", LENGTH),
                     ("SLICE", "&mut r[..]" if owner == "Box" else shared),
                     ("PATH", path),
+                    ("WEAK", path.replace(owner, "Weak")),
                     ("OWNER", owner),
                     ("TYPE", rust_type),
                     ("EQUAL", condition),
