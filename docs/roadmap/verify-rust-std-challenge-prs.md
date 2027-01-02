@@ -5698,10 +5698,10 @@ Measured 2027-01-02 on ESBMC 9.0.3, master `dde356d02` with this PR, Linux x86_6
 
 | Expected verdict (80 new crates) | Master | This PR, Bitwuzla, 120 s | This PR, Z3, 20 s |
 |---|---|---|---|
-| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 28.8 s | 0, out of time |
-| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 47.8 s | 0, out of time |
+| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 22.2 s | 0, out of time |
+| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 37.2 s | 0, out of time |
 
-None has a wrong verdict. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates; on the 30 new fixtures Kani 0.69.0 gives the expected verdict for 23 (see
+None has a wrong verdict. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates; on 30 of the 34 new fixtures Kani 0.69.0 gives the expected verdict for 23 (see
 `COVERAGE.md`).
 
 **What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and a pointer that `into_raw` or `as_ptr` returned: these functions keep the length, the
@@ -5709,6 +5709,7 @@ elements and the counts, and have no undefined behaviour that ESBMC checks. The 
 structs with a slice tail), the strong count overflowing, a source with more than one value that is not zero, and `get_mut_unchecked` of a slice, which stays rejected. The functions have no
 contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
-Found on the way: `vec_sort_by_cached_key_string_fail` has no verdict under Z3 4.8.12 on master too (esbmc#14740).
+Found on the way: a false proof on master, fixed here. The padding after a value that `Rc::new` or `Arc::new` moved in counted as initialised, so a read of it through `from_raw` of a
+larger type verified. The same read through the raw pointer alone is still missed (esbmc#14742). `vec_sort_by_cached_key_string_fail` has no verdict under Z3 4.8.12 on master too (esbmc#14740).
 
-Next, by the survey: `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates), then `get_mut_unchecked` of a slice or `str` (4) and the `dyn` forms (24).
+Next: esbmc#14742, a wrong verdict. Then, by the survey: `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates), then `get_mut_unchecked` of a slice or `str` (4) and the `dyn` forms (24).
