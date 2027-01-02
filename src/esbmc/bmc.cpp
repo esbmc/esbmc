@@ -2457,8 +2457,66 @@ bool bmct::probe_vacuity(
   const claim_slicer &claim,
   bool warn)
 {
-  const smt_resultt result =
-    is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq);
+  return note_vacuity(
+    claim, is_dead_copy(claim) ? P_UNSATISFIABLE : check_vacuity(eq), warn);
+}
+
+/// The number of assumptions on the path to the one claim kept in \p eq.
+static size_t assumptions_before_claim(const symex_target_equationt &eq)
+{
+  size_t assumptions = 0;
+  for (const auto &step : eq.SSA_steps)
+  {
+    if (step.ignore)
+      continue;
+    if (step.is_assert())
+      break;
+    assumptions += step.is_assume();
+  }
+  return assumptions;
+}
+
+void bmct::probe_discharged_claims(
+  const symex_target_equationt &eq,
+  size_t claims)
+{
+  log_status("Probing {} claim(s) for vacuous discharge", claims);
+
+  symex_target_equationt local_eq = eq;
+  // What the probe of a later claim found, which assumes all that an earlier
+  // one does: if its path is feasible, so is theirs, and the answer is the same
+  // for the claims with no assumption in between.
+  smt_resultt result = P_ERROR;
+  size_t probed = 0;
+  for (size_t i = claims; i > 0; i--)
+  {
+    claim_slicer claim(i, /*show_slice_info=*/false, /*is_goto_cov=*/false, ns);
+    claim.run(local_eq.SSA_steps);
+    if (!is_vacuity_probe_candidate(claim.claim_property))
+      continue;
+    if (is_dead_copy(claim))
+    {
+      note_vacuity(claim, P_UNSATISFIABLE, /*warn=*/true);
+      continue;
+    }
+
+    const size_t assumptions = assumptions_before_claim(local_eq);
+    if (
+      result != P_SATISFIABLE &&
+      !(result == P_UNSATISFIABLE && assumptions == probed))
+    {
+      result = check_vacuity(local_eq);
+      probed = assumptions;
+    }
+    note_vacuity(claim, result, /*warn=*/true);
+  }
+}
+
+bool bmct::note_vacuity(
+  const claim_slicer &claim,
+  smt_resultt result,
+  bool warn)
+{
   const bool vacuous = result == P_UNSATISFIABLE;
 
   std::scoped_lock lock(vacuity_mutex);
@@ -3281,24 +3339,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
     if (
       result == P_UNSATISFIABLE && options.get_bool_option("check-vacuity") &&
       remaining_asserts > 0)
-    {
-      log_status(
-        "Probing {} claim(s) for vacuous discharge",
-        remaining_asserts.to_int64());
-
-      for (size_t i = 1; i <= remaining_asserts.to_uint64(); i++)
-      {
-        symex_target_equationt vac_eq = *eq;
-        claim_slicer keeper(
-          i, /*show_slice_info=*/false, /*is_goto_cov=*/false, ns);
-        keeper.run(vac_eq.SSA_steps);
-
-        if (!is_vacuity_probe_candidate(keeper.claim_property))
-          continue;
-
-        probe_vacuity(vac_eq, keeper, /*warn=*/true);
-      }
-    }
+      probe_discharged_claims(*eq, remaining_asserts.to_uint64());
 
     return result;
   }

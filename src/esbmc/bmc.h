@@ -162,6 +162,13 @@ protected:
     const claim_slicer &claim,
     bool warn);
 
+  /// Probes each of the \p claims of \p eq, which one formula discharged.
+  void probe_discharged_claims(const symex_target_equationt &eq, size_t claims);
+
+  /// Notes that the path to \p claim is feasible if \p result is satisfiable;
+  /// returns whether the claim is vacuous.
+  bool note_vacuity(const claim_slicer &claim, smt_resultt result, bool warn);
+
   /// Reports the claims with an execution no interleaving reached.
   void report_vacuous_claims();
 
