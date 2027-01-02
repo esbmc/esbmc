@@ -2305,6 +2305,16 @@ private:
     const nlohmann::json &binop,
     const nlohmann::json &method,
     const param_annotationst &params);
+  /// The struct of `t[lower:upper:step]` with literal bounds.
+  typet sliced_tuple_shape(
+    const nlohmann::json &subscript,
+    const nlohmann::json &method,
+    const param_annotationst &params);
+  /// The struct of the local @p name that one plain assignment binds.
+  typet local_tuple_shape(
+    const nlohmann::json &name,
+    const nlohmann::json &method,
+    const param_annotationst &params);
   /// The struct a function of the module, a method of self, or the `get` of a
   /// parameter returns.
   typet called_tuple_shape(
