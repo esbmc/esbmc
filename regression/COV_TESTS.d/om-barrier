@@ -1,0 +1,4 @@
+regression/esbmc-cpp/cpp/barrier
+regression/esbmc-cpp/cpp/barrier_threads
+regression/esbmc-cpp/cpp/barrier_threads_fail
+regression/esbmc-cpp/cpp/barrier_too_many_fail
