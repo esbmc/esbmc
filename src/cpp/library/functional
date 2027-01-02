@@ -1516,6 +1516,77 @@ typename __bind_type<F, Bound...>::type bind(F &&f, Bound &&...bound)
 }
 #endif
 
+#if __cplusplus >= 202002L
+/* [func.bind.partial]: a call passes the bound arguments on with the constness
+ * and the value category of the object it is made on. */
+template <class F, class Slots, class... Bound>
+class __bind_front;
+
+template <class F, int... Is, class... Bound>
+class __bind_front<F, __bind_slots<Is...>, Bound...> : __bind_slot<Is, Bound>...
+{
+  F __f;
+
+public:
+  template <class G, class... Us>
+  explicit __bind_front(int, G &&g, Us &&...us)
+    : __bind_slot<Is, Bound>(::std::forward<Us>(us), 0)...,
+      __f(::std::forward<G>(g))
+  {
+  }
+
+  template <class... Args>
+    requires is_invocable_v<F &, Bound &..., Args...>
+  decltype(auto) operator()(Args &&...args) &
+  {
+    return ::std::__invoke(
+      __f,
+      static_cast<__bind_slot<Is, Bound> &>(*this).__v...,
+      ::std::forward<Args>(args)...);
+  }
+
+  template <class... Args>
+    requires is_invocable_v<const F &, const Bound &..., Args...>
+  decltype(auto) operator()(Args &&...args) const &
+  {
+    return ::std::__invoke(
+      __f,
+      static_cast<const __bind_slot<Is, Bound> &>(*this).__v...,
+      ::std::forward<Args>(args)...);
+  }
+
+  template <class... Args>
+    requires is_invocable_v<F, Bound..., Args...>
+  decltype(auto) operator()(Args &&...args) &&
+  {
+    return ::std::__invoke(
+      ::std::move(__f),
+      ::std::move(static_cast<__bind_slot<Is, Bound> &>(*this).__v)...,
+      ::std::forward<Args>(args)...);
+  }
+
+  template <class... Args>
+    requires is_invocable_v<const F, const Bound..., Args...>
+  decltype(auto) operator()(Args &&...args) const &&
+  {
+    return ::std::__invoke(
+      ::std::move(__f),
+      ::std::move(static_cast<const __bind_slot<Is, Bound> &>(*this).__v)...,
+      ::std::forward<Args>(args)...);
+  }
+};
+
+template <class F, class... Bound>
+auto bind_front(F &&f, Bound &&...bound)
+{
+  return __bind_front<
+    decay_t<F>,
+    typename __make_bind_slots<sizeof...(Bound)>::type,
+    decay_t<Bound>...>(
+    0, ::std::forward<F>(f), ::std::forward<Bound>(bound)...);
+}
+#endif
+
 } // namespace std
 
 #endif // STL_FUNCTIONAL
