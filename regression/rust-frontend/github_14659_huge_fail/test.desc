@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+the failure before the allocations
+^VERIFICATION FAILED$
