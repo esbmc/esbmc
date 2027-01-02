@@ -13,6 +13,24 @@ __extension__ typedef long long __int64_t;
 # endif
 #endif
 
+/* POSIX has <stdio.h> define off_t. Take it from where the C library does, for
+ * <sys/types.h> would also define names that the program may use. */
+#if defined(__APPLE__)
+#  include <sys/_types/_off_t.h>
+#elif defined(__GLIBC__) || __has_include(<bits/types.h>)
+#  include <bits/types.h>
+#  ifndef __off_t_defined
+#    ifdef __USE_FILE_OFFSET64
+typedef __off64_t off_t;
+#    else
+typedef __off_t off_t;
+#    endif
+#    define __off_t_defined
+#  endif
+#elif !defined(_WIN32)
+#  include <sys/types.h>
+#endif
+
 __ESBMC_C_CPP_BEGIN
 
 /*
@@ -202,6 +220,48 @@ int putchar_unlocked(int c);
 void flockfile(FILE *stream);
 int ftrylockfile(FILE *stream);
 void funlockfile(FILE *stream);
+int fseeko(FILE *stream, off_t offset, int whence);
+off_t ftello(FILE *stream);
+#endif
+
+/* glibc and macOS declare these unless only ISO C is asked for. */
+#if !defined(_WIN32) && (!defined(__STRICT_ANSI__) || defined(_GNU_SOURCE))
+#ifdef __APPLE__
+int setlinebuf(FILE *stream);
+void setbuffer(FILE *stream, char *buf, int size);
+#else
+void setlinebuf(FILE *stream);
+void setbuffer(
+  FILE *__ESBMC_restrict stream,
+  char *__ESBMC_restrict buf,
+  size_t size);
+int fgetc_unlocked(FILE *stream);
+int fputc_unlocked(int c, FILE *stream);
+int fflush_unlocked(FILE *stream);
+size_t fread_unlocked(
+  void *__ESBMC_restrict ptr,
+  size_t size,
+  size_t nmemb,
+  FILE *__ESBMC_restrict stream);
+size_t fwrite_unlocked(
+  const void *__ESBMC_restrict ptr,
+  size_t size,
+  size_t nmemb,
+  FILE *__ESBMC_restrict stream);
+#endif
+#endif
+
+/* glibc declares these for _GNU_SOURCE only, so that another program can
+ * define a function of the same name. */
+#if !defined(_WIN32) && (defined(_GNU_SOURCE) || defined(__APPLE__))
+int asprintf(
+  char **__ESBMC_restrict strp,
+  const char *__ESBMC_restrict format,
+  ...);
+int vasprintf(
+  char **__ESBMC_restrict strp,
+  const char *__ESBMC_restrict format,
+  va_list ap);
 #endif
 
 __ESBMC_C_CPP_END

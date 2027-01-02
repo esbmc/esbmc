@@ -1,0 +1,5 @@
+CORE
+main.c
+--std gnu23
+^  file .*main\.c line 10 column \d+ function main$
+^VERIFICATION FAILED$

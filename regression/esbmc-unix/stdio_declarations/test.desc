@@ -1,0 +1,4 @@
+CORE
+main.c
+--std gnu23
+^VERIFICATION SUCCESSFUL$

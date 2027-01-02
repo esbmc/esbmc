@@ -462,6 +462,67 @@ void funlockfile(FILE *stream)
 {
 __ESBMC_HIDE:;
 }
+
+#  ifdef __APPLE__
+int setlinebuf(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return setvbuf(stream, NULL, _IOLBF, 0);
+}
+
+void setbuffer(FILE *stream, char *buf, int size)
+{
+__ESBMC_HIDE:;
+}
+#  else
+void setlinebuf(FILE *stream)
+{
+__ESBMC_HIDE:;
+}
+
+void setbuffer(FILE *__restrict stream, char *__restrict buf, size_t size)
+{
+__ESBMC_HIDE:;
+}
+
+int fgetc_unlocked(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fgetc(stream);
+}
+
+int fputc_unlocked(int c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc(c, stream);
+}
+
+int fflush_unlocked(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fflush(stream);
+}
+
+size_t fread_unlocked(
+  void *__restrict ptr,
+  size_t size,
+  size_t nmemb,
+  FILE *__restrict stream)
+{
+__ESBMC_HIDE:;
+  return fread(ptr, size, nmemb, stream);
+}
+
+size_t fwrite_unlocked(
+  const void *__restrict ptr,
+  size_t size,
+  size_t nmemb,
+  FILE *__restrict stream)
+{
+__ESBMC_HIDE:;
+  return fwrite(ptr, size, nmemb, stream);
+}
+#  endif
 #endif
 
 int fflush(FILE *stream)
@@ -574,6 +635,12 @@ __ESBMC_HIDE:;
   if (position == -1)
     __ESBMC_fail_errno();
   return position;
+}
+
+off_t ftello(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return ftell(stream);
 }
 
 int fgetpos(FILE *__restrict stream, fpos_t *__restrict pos)
