@@ -4,19 +4,29 @@
 #include <util/message/format.h>
 #include <util/base/usr_utils.h>
 
+std::pair<std::string, unsigned> loop_name(
+  const goto_programt::instructiont &back_edge,
+  const irep_idt &function,
+  unsigned position)
+{
+  const auto &[id, index] =
+    back_edge.source_loop.value_or(std::make_pair(function, position));
+  return {usr_to_user_name(id.as_string()), index};
+}
+
 void show_loop_numbers(
   const goto_programt &goto_program,
   const std::string &function_name)
 {
-  unsigned loop_index = 0;
+  unsigned position = 0;
   for (const auto &instruction : goto_program.instructions)
   {
     if (instruction.is_backwards_goto())
     {
       unsigned loop_id = instruction.loop_number;
 
-      // Convert internal USR format to user-friendly --unwindsetname syntax
-      std::string display_name = usr_to_user_name(function_name);
+      const auto [display_name, loop_index] =
+        loop_name(instruction, function_name, position++);
 
       log_status(
         "goto-loop Loop {} ({}:{}):\n {}\n",
@@ -24,8 +34,6 @@ void show_loop_numbers(
         display_name,
         loop_index,
         instruction.location);
-
-      loop_index++;
     }
   }
 }
