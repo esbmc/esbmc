@@ -118,6 +118,10 @@ protected:
   /// is about to be deallocated
   void havoc_pointee(expr2tc ptr, const goto_programt::const_targett &);
 
+  /// Remove every expression that `code`, when it is a printf call, may change
+  /// through its destination or the argument of a %n
+  void havoc_printf(const expr2tc &code, const goto_programt::const_targett &);
+
   // Helper function to check whether `src` depends on `taint`
   bool should_remove_expr(const expr2tc &taint, const expr2tc &src) const;
   // Helper function to check whether `src` depends on symbol `sym`
