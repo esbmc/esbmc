@@ -65,6 +65,45 @@ void symex_dereference_statet::dereference_assume(const guard2tc &guard)
   goto_symex.assume(not2tc(g));
 }
 
+void symex_dereference_statet::unresolved_write(const guard2tc &guard)
+{
+  // The havoc of a loop can take the target from a pointer. Without pointer
+  // checks no claim reports the write, and the step would go on as if the
+  // object kept its value.
+  if (
+    !goto_symex.inductive_step || goto_symex.step_may_stay_unresolved ||
+    !goto_symex.options.get_bool_option("no-pointer-check") ||
+    state.guard.is_false())
+    return;
+
+  expr2tc kept = goto_symex.split_rewrite(guard.as_expr());
+  make_not(kept);
+  goto_symex.replace_dynamic_allocation(kept);
+  goto_symex.simplify_python_builtins(kept);
+  state.rename(kept);
+  goto_symex.do_simplify(kept);
+  if (is_true(kept))
+    return;
+
+  // With a verdict per claim, one that fails does not hold back the others. An
+  // extracted transition system would report it as a violation.
+  if (
+    is_false(kept) || goto_symex.options.get_bool_option("multi-property") ||
+    !goto_symex.no_unwinding_assertions)
+  {
+    log_warning(
+      "k-induction lost what a pointer written through at {} points to. "
+      "Disabling inductive step",
+      state.source.pc->location);
+    goto_symex.options.set_option("disable-inductive-step", true);
+    throw inductive_step_disabled_exceptiont("write through a havoced pointer");
+  }
+
+  // Not a claim: the base case does not check it, so the step must not take it
+  // as a hypothesis.
+  goto_symex.assertion(kept, "inductive step loses no write");
+}
+
 static bool is_pure_integer(const expr2tc &e)
 {
   if (!is_bv_type(e) || is_dereference2t(e))

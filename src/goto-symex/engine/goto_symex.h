@@ -2199,6 +2199,9 @@ protected:
   bool forward_condition;
   /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
+  /** may_stay_unresolved of the instruction symex_step runs; an intrinsic runs
+   *  with source.pc already past its call. */
+  bool step_may_stay_unresolved = false;
 
   /** The objects assigned so far, on any path, to the variable that says which
    *  object the Rust frontend's tracked byte is in. */
@@ -2286,6 +2289,8 @@ protected:
     const expr2tc &pointer) override;
 
   void dereference_assume(const guard2tc &guard) override;
+
+  void unresolved_write(const guard2tc &guard) override;
 
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;

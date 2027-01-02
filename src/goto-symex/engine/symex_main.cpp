@@ -448,6 +448,8 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
+  step_may_stay_unresolved = instruction.may_stay_unresolved;
+
   if (!cur_state->guard.is_false())
     cur_state->guard_assumed_false = false;
 
