@@ -5720,5 +5720,9 @@ The cause was traced 2027-01-02 in `memcpy_dynamic`, for the 34 crates without `
 lambda was a quantified axiom. Z3 now gets its own array lambda, which has no quantifier, and the test is FAILED in 3 s. With it all Rust fixtures have their verdict under Z3 4.8.12 (120 s, 300 s for
 `THOROUGH`, 4 jobs) but `rc_from_slice_float_symbolic_length_pass`, which has none with master's copy either. The table was measured before this change.
 
+**Z3 from 4.8.15.** It gives up on that lambda (`incomplete (theory array)`) when a violation exists and the lambda is under a condition: `vec_sort_by_fail` lost its verdict under Z3 4.13.3, and so did a conditional
+`memmove` in C. 4.8.15, 4.8.16, 4.8.17, 4.12.2, 4.13.3 and 4.15.3 give up on the formula of that fixture; 4.8.10, 4.8.12, 4.8.14, 4.9.1 and 4.11.2 do not. These versions get the quantified axiom again, which
+the table was measured with. Measured 2027-01-02 on this PR merged with master `55f391029`: the 4555 Rust fixtures have their expected verdict under Z3 4.13.3, but for the 31 pinned to Bitwuzla, which were not run with it.
+
 Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
 verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.

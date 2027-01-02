@@ -86,6 +86,16 @@ static z3::config &context_config(z3::config &&cfg, const optionst &options)
   return static_cast<z3::config &>(cfg);
 }
 
+static bool is_before_4_8_15()
+{
+  unsigned major;
+  unsigned minor;
+  unsigned build;
+  unsigned revision;
+  Z3_get_version(&major, &minor, &build, &revision);
+  return std::tie(major, minor, build) < std::make_tuple(4u, 8u, 15u);
+}
+
 /// How long `qfbv`, then `smt`, has to decide a bit-vector goal before the
 /// next tactic takes it. `qfbv` decides builtin_overflow_generic in under
 /// 0.1 s, and `smt` the loop invariant of github_12552 in about 2 s.
@@ -364,14 +374,7 @@ smt_astt z3_convt::overflow_arith(const expr2tc &expr)
 
   // Before 4.8.15, Z3 folds bvsmul_no_overflow on numerals as if they were
   // unsigned, so -3 * 5 overflows (Z3 commit 2551631, Z3 issue #5797).
-  static const bool z3_folds_smul_correctly = [] {
-    unsigned major;
-    unsigned minor;
-    unsigned build;
-    unsigned revision;
-    Z3_get_version(&major, &minor, &build, &revision);
-    return std::tie(major, minor, build) >= std::make_tuple(4u, 8u, 15u);
-  }();
+  static const bool z3_folds_smul_correctly = !is_before_4_8_15();
 
   // Z3's predicates avoid the generic check's double-width multiplier (#9222).
   if (
@@ -1990,6 +1993,14 @@ smt_astt z3_convt::mk_smt_fpbv_abs(smt_astt op)
     z3::to_expr(
       z3_ctx, Z3_mk_fpa_abs(z3_ctx, to_solver_smt_ast<z3_smt_ast>(op)->a)),
     op->sort);
+}
+
+// From 4.8.15 on, Z3 answers "incomplete (theory array)" instead of sat for a
+// lambda under an ite or an equality. 4.8.12 answers "incomplete" for a
+// quantified axiom instead.
+bool z3_convt::has_native_lambdas() const
+{
+  return is_before_4_8_15();
 }
 
 smt_astt
