@@ -91,6 +91,12 @@ public:
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
+  /** Called when a write may reach an object outside the value set of its
+   *  pointer. The write is dropped where \p guard holds. */
+  virtual void unresolved_write(const guard2tc &guard [[maybe_unused]])
+  {
+  }
+
   /** Fetch the set of values that the given pointer variable can point at.
    *  @param expr Pointer symbol to get the value set of.
    *  @param value_set A value set to store the output of this call into.
@@ -258,6 +264,8 @@ public:
   static const constexpr modet FREE = {modet::FREE, false, false};
   static const constexpr modet INTERNAL = {modet::INTERNAL, false, false};
   static const constexpr modet HAVOC = {modet::WRITE, false, true};
+  /// The caller havocs the objects it gets the internal value-set data of.
+  static const constexpr modet INTERNAL_HAVOC = {modet::INTERNAL, false, true};
 
   /** Resolve, in place, every dereference contained anywhere in \p expr. Does
    *  nothing if there is none.

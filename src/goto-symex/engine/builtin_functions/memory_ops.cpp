@@ -2541,7 +2541,7 @@ void goto_symext::intrinsic_havoc_object(
 
   internal_deref_items.clear();
   expr2tc deref = dereference2tc(get_empty_type(), call.operands[0]);
-  dereference(deref, dereferencet::INTERNAL, !checked);
+  dereference(deref, dereferencet::INTERNAL_HAVOC, !checked);
   for (const auto &item : internal_deref_items)
   {
     if (checked)
