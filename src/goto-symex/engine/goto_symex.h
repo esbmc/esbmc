@@ -2288,8 +2288,6 @@ protected:
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
 
-  void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
-
   void rename(expr2tc &expr) override;
 
   bool resolve_ptr_mem(expr2tc &expr) override;
