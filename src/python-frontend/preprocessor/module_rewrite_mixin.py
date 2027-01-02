@@ -6,6 +6,7 @@ from preprocessor.arm_names import name_variables_per_arm
 from preprocessor.binding_sites import binding_sites, has_yield, names_in
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
+from preprocessor.builtin_arity import raise_for_wrong_argument_counts
 from preprocessor.builtin_named_defs import rename_builtin_defs
 from preprocessor.check_type_lowering import lower_check_type
 from preprocessor.class_copies import copy_classes_per_argument_kinds
@@ -618,6 +619,7 @@ class ModuleRewriteMixin:
             copy_closure_factories_per_call_site(node)
         else:
             apply_imported_tags(node, self.module_name)
+        raise_for_wrong_argument_counts(node)
         lower_one_shot_iterators(node, self.module_name)
         inline_literal_eval(node)
         fill_none_lists_by_comprehension(node)
