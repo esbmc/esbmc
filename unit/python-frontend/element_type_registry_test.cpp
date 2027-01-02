@@ -413,7 +413,7 @@ TEST_CASE("pop-site memo", "[python-frontend][types]")
   {
     registry.memoize_pop("site", {"elem", int_type()});
     REQUIRE(registry.memoized_pop("site").first == "elem");
-    REQUIRE(registry.memoized_pop("site").second == long_long_int_type());
+    REQUIRE(registry.memoized_pop("site").second == int_type());
   }
 }
 
