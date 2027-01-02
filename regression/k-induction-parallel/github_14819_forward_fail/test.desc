@@ -1,0 +1,9 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 8 --smtlib --smtlib-solver-prog ../github_14570/pausing-solver.sh
+REQUIRES posix_host z3_binary
+\A(?![\s\S]*Results:[\s\S]*Results:)
+^Forward condition process finished \(safety proven\)\.$
+^  FAILED +\[main\.assertion\.\d\]  line 8  s is not 3$
+^Bug found by the base case \(k = 4\)$
+^VERIFICATION FAILED$

@@ -1993,25 +1993,26 @@ exprt python_list::guard_pop_index(
     index_value = build_symbol(tmp);
   }
 
-  const signedbv_typet ll_type(64);
-  const exprt list_expr = build_symbol(list);
-  const exprt size =
-    build_typecast(build_deref_member(list_expr, "size", size_type()), ll_type);
-  const exprt not_null = build_notequal(list_expr, gen_zero(list_expr.type()));
-  const exprt zero = gen_zero(ll_type);
+  const type2tc ll_type = get_int64_type();
+  const expr2tc list2 = symbol_expr2tc(list);
+  const expr2tc size = typecast2tc(
+    ll_type, build_deref_member2(build_symbol(list), "size", size_type2()));
+  const expr2tc not_null = notequal2tc(list2, gen_zero(list2->type));
+  const expr2tc zero = gen_zero(ll_type);
   converter_.emit_guarded_raise(
-    build_and(not_null, build_equal(size, zero)),
+    and2tc(not_null, equality2tc(size, zero)),
     "IndexError",
     "pop from empty list",
     location);
 
-  const exprt idx = build_typecast(index_value, ll_type);
-  const exprt out_of_range = build_if(
-    build_less_than(idx, zero),
-    build_less_than(build_add(size, idx, ll_type), zero),
-    build_greater_equal(idx, size));
+  const expr2tc idx = build_typecast2(index_value, ll_type);
+  const expr2tc out_of_range = if2tc(
+    get_bool_type(),
+    lessthan2tc(idx, zero),
+    lessthan2tc(add2tc(ll_type, size, idx), zero),
+    greaterthanequal2tc(idx, size));
   converter_.emit_guarded_raise(
-    build_and(not_null, out_of_range),
+    and2tc(not_null, out_of_range),
     "IndexError",
     "pop index out of range",
     location);

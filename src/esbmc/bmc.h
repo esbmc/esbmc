@@ -95,6 +95,12 @@ public:
   /// k-step strategy, every row of the run's table Passed.
   bool proves_the_program() const;
 
+  /// Report each of the program's properties once, with the verdict that
+  /// dominates across every thread interleaving explored, followed by a
+  /// summary. A phase that decided nothing and does not conclude the run stays
+  /// silent, leaving the report to the phase that does.
+  void report_property_verdicts(smt_resultt res) const;
+
 protected:
   const contextt &context;
   namespacet ns;
@@ -281,12 +287,6 @@ protected:
     const std::unordered_multiset<std::string> &reached_mul_claims);
 
 private:
-  /// Report each of the program's properties once, with the verdict that
-  /// dominates across every thread interleaving explored, followed by a
-  /// summary. A phase that decided nothing and does not conclude the run stays
-  /// silent, leaving the report to the phase that does.
-  void report_property_verdicts(smt_resultt res) const;
-
   /// Kani's #[kani::should_panic] verdict (kani-driver
   /// verification_outcome_from_properties): the harness holds when a panic is
   /// reachable and no other assertion fails.

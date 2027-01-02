@@ -1,0 +1,9 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 3 --smtlib --smtlib-solver-prog ../github_14570/pausing-solver.sh
+REQUIRES posix_host z3_binary
+\A(?![\s\S]*PASSED)
+^Inductive process finished \(safety proven\)\.$
+^  FAILED +\[main\.assertion\.1\]  line 8  x is 1$
+^Bug found by the base case \(k = 1\)$
+^VERIFICATION FAILED$

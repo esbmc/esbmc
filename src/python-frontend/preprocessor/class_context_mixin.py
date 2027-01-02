@@ -4,7 +4,7 @@ import copy
 import itertools
 from collections import Counter, defaultdict
 
-from preprocessor.binding_sites import names_in
+from preprocessor.binding_sites import names_in, read_counts
 from preprocessor.bound_method_dispatch import _scope_nodes
 from preprocessor.bound_method_values import constructions_in
 from preprocessor.char_strings import _single_target
@@ -954,8 +954,7 @@ class ClassContextMixin:
         passing a known class or function for each called parameter, so that
         the def is specialised. The converter types lambda parameters as
         numbers and cannot call them (#8485)."""
-        loads = Counter(n.id for n in ast.walk(module)
-                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+        loads = read_counts(module)
         for i, stmt in enumerate(module.body):
             func = self._lambda_as_def(stmt, counts)
             wanted = self._called_parameters(func) if func else None

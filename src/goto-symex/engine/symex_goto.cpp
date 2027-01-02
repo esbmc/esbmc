@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <goto-symex/engine/goto_symex.h>
 #include <goto-symex/scheduler/reachability_tree.h>
@@ -86,35 +87,43 @@ static bool is_choice_of_constants(const expr2tc &value)
          (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
 }
 
-/// @p op with its operand number @p at replaced by @p choice, as a `?:` over
-/// the results; nil if one of them does not fold to a constant.
-static expr2tc
-apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
+/// @p choice with each of its constants replaced by @p result of it, as a `?:`
+/// of @p type, or what that amounts to; nil if @p result gives nil for one.
+static expr2tc map_choice(
+  const type2tc &type,
+  const expr2tc &choice,
+  const std::function<expr2tc(const expr2tc &)> &result)
 {
   const bool held = is_typecast2t(choice);
-  if (held || is_if2t(choice))
-  {
-    const expr2tc &cond =
-      held ? to_typecast2t(choice).from : to_if2t(choice).cond;
-    const expr2tc a = apply_to_choice(
-      op, at, held ? gen_one(choice->type) : to_if2t(choice).true_value);
-    const expr2tc b = apply_to_choice(
-      op, at, held ? gen_zero(choice->type) : to_if2t(choice).false_value);
-    if (is_nil_expr(a) || is_nil_expr(b))
-      return expr2tc();
-    // The form the simplifier gives `c ? 1 : 0`.
-    if (held && a == gen_one(op->type) && b == gen_zero(op->type))
-      return typecast2tc(op->type, cond);
-    return if2tc(op->type, cond, a, b);
-  }
-  expr2tc applied = op;
+  if (!held && !is_if2t(choice))
+    return result(choice);
+  const expr2tc &cond =
+    held ? to_typecast2t(choice).from : to_if2t(choice).cond;
+  expr2tc a = map_choice(
+    type, held ? gen_one(choice->type) : to_if2t(choice).true_value, result);
+  const expr2tc b = map_choice(
+    type, held ? gen_zero(choice->type) : to_if2t(choice).false_value, result);
+  if (is_nil_expr(a) || is_nil_expr(b))
+    return expr2tc();
+  if (a == b)
+    return a;
+  // The form the simplifier gives `c ? 1 : 0`.
+  if (a == gen_one(type) && b == gen_zero(type))
+    return is_bool_type(type) ? cond : typecast2tc(type, cond);
+  return if2tc(type, cond, a, b);
+}
+
+/// The constant that @p op, whose other operands are constants, folds to with
+/// @p value as its operand number @p at; nil if it does not fold.
+static expr2tc fold_with_operand(expr2tc op, size_t at, const expr2tc &value)
+{
   size_t n = 0;
-  applied->Foreach_operand([&n, at, &choice](expr2tc &e) {
+  op->Foreach_operand([&n, at, &value](expr2tc &e) {
     if (n++ == at)
-      e = choice;
+      e = value;
   });
-  simplify(applied);
-  return is_constant_int2t(applied) ? applied : expr2tc();
+  simplify(op);
+  return is_constant_expr(op) ? op : expr2tc();
 }
 
 /// Whether @p type is a signed bit, whose true value is -1, but 1 under --ir.
@@ -123,21 +132,17 @@ static bool is_signed_bit(const type2tc &type)
   return is_signedbv_type(type) && type->get_width() == 1;
 }
 
-/// A cast of a choice of constants, or arithmetic on one and constants, as a
-/// choice of the results, which is what the simplifier reads bounds from; nil
-/// for anything else.
-static expr2tc fold_into_choice(const expr2tc &op)
+/// The operand of @p op that is a choice of constants, and its number @p at;
+/// null unless all the other operands are constants.
+static const expr2tc *choice_operand(const expr2tc &op, size_t &at)
 {
-  if (!is_bv_type(op) || is_if2t(op) || is_signed_bit(op->type))
-    return expr2tc();
   const expr2tc *choice = nullptr;
-  size_t at = 0;
   size_t n = 0;
   size_t variable = 0;
   op->foreach_operand([&](const expr2tc &e) {
     // The other operand of a cast is its rounding mode.
     const bool constant = !is_nil_expr(e) && is_constant_int2t(e);
-    if (!constant && !(is_typecast2t(op) && n > 0))
+    if (!constant && (!is_typecast2t(op) || n == 0))
     {
       choice = &e;
       at = n;
@@ -145,11 +150,132 @@ static expr2tc fold_into_choice(const expr2tc &op)
     }
     ++n;
   });
-  if (
-    variable != 1 || is_nil_expr(*choice) || !is_bv_type(*choice) ||
-    is_signed_bit((*choice)->type) || !is_choice_of_constants(*choice))
+  const bool found = variable == 1 && !is_nil_expr(*choice) &&
+                     is_bv_type(*choice) && !is_signed_bit((*choice)->type) &&
+                     is_choice_of_constants(*choice);
+  return found ? choice : nullptr;
+}
+
+/// A cast of a choice of constants, or arithmetic on one and constants, or an
+/// ordered comparison of one with a constant, as a choice of the results, which
+/// is what the simplifier reads bounds from; nil for anything else.
+static expr2tc fold_into_choice(const expr2tc &op)
+{
+  switch (op->expr_id)
+  {
+  case expr2t::lessthanequal_id:
+  case expr2t::greaterthanequal_id:
+  case expr2t::lessthan_id:
+  case expr2t::greaterthan_id:
+    break;
+  case expr2t::if_id:
     return expr2tc();
-  return apply_to_choice(op, at, *choice);
+  default:
+    if (!is_bv_type(op) || is_signed_bit(op->type))
+      return expr2tc();
+  }
+  size_t at = 0;
+  const expr2tc *choice = choice_operand(op, at);
+  if (!choice)
+    return expr2tc();
+  return map_choice(op->type, *choice, [&op, at](const expr2tc &value) {
+    return fold_with_operand(op, at, value);
+  });
+}
+
+/// The comparisons of one choice of constants with constants that hold
+/// together.
+struct choice_testst
+{
+  struct testt
+  {
+    expr2tc comparison;
+    size_t at;
+    bool holds;
+  };
+  expr2tc choice;
+  std::vector<testt> tests;
+};
+
+/// Add to @p all each test of a choice that follows from @p cond being
+/// @p holds.
+static void collect_choice_tests(
+  const expr2tc &cond,
+  bool holds,
+  std::vector<choice_testst> &all)
+{
+  if (is_not2t(cond))
+    collect_choice_tests(to_not2t(cond).value, !holds, all);
+  else if (holds ? is_and2t(cond) : is_or2t(cond))
+  {
+    collect_choice_tests(*cond->get_sub_expr(0), holds, all);
+    collect_choice_tests(*cond->get_sub_expr(1), holds, all);
+  }
+  if (!is_comparison_expr(cond))
+    return;
+  size_t at = 0;
+  const expr2tc *choice = choice_operand(cond, at);
+  if (!choice)
+    return;
+  auto same = std::ranges::find(all, *choice, &choice_testst::choice);
+  if (same == all.end())
+    same = all.insert(same, {*choice, {}});
+  same->tests.push_back({cond, at, holds});
+}
+
+/// The condition that all of @p tests hold; nil if one does not fold.
+static expr2tc join_choice_tests(const choice_testst &tests)
+{
+  return map_choice(
+    get_bool_type(), tests.choice, [&tests](const expr2tc &value) {
+      for (const auto &test : tests.tests)
+      {
+        const expr2tc result =
+          fold_with_operand(test.comparison, test.at, value);
+        if (is_nil_expr(result))
+          return expr2tc();
+        if (is_true(result) != test.holds)
+          return gen_false_expr();
+      }
+      return gen_true_expr();
+    });
+}
+
+simplify_assumptions::sourcet goto_symext::path_conditions() const
+{
+  return [this](const simplify_assumptions::visitort &visit) {
+    std::vector<choice_testst> tests;
+    for_each_path_condition([this, &visit, &tests](const expr2tc &cond) {
+      expr2tc canonical = cond;
+      chase_copies(canonical);
+      visit(canonical);
+      collect_choice_tests(canonical, true, tests);
+      if (fold_choice_tests(canonical))
+        visit(canonical);
+    });
+    // Two tests can bound an index that neither bounds alone.
+    for (const choice_testst &same : tests)
+      if (same.tests.size() > 1)
+        if (const expr2tc joined = join_choice_tests(same))
+          visit(joined);
+  };
+}
+
+bool goto_symext::fold_choice_tests(expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool changed = false;
+  expr->Foreach_operand(
+    [&changed](expr2tc &e) { changed |= fold_choice_tests(e); });
+  if (!is_bool_type(expr))
+    return changed;
+  if (const expr2tc folded = fold_into_choice(expr))
+  {
+    expr = folded;
+    return true;
+  }
+  return changed;
 }
 
 bool goto_symext::chase_copies(expr2tc &expr) const
@@ -172,6 +298,9 @@ bool goto_symext::chase_copies(expr2tc &expr) const
     if (chase_copies(e))
       changed = true;
   });
+  // A test of a choice stays: it also bounds what the choice is assigned to.
+  if (is_bool_type(expr))
+    return changed;
   if (const expr2tc folded = fold_into_choice(expr))
   {
     expr = folded;

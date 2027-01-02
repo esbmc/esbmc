@@ -56,6 +56,12 @@ def name_loads(tree, name):
     return [n for n in ast.walk(tree) if is_read(n, name)]
 
 
+def read_counts(tree):
+    """How many times `tree` reads each name, nested scopes included."""
+    return Counter(n.id for n in ast.walk(tree)
+                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+
+
 def has_star_import(module):
     return any(
         isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names)

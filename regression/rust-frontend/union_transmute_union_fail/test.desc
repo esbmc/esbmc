@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ v\.halves\[1\] \} != 511$
+^VERIFICATION FAILED$

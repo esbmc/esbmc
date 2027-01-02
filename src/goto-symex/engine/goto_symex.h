@@ -151,6 +151,14 @@ public:
   bool chase_copies(expr2tc &expr) const;
 
   /**
+   *  Replace each ordered comparison of a choice of constants with a constant
+   *  in @p expr, such as `(c ? 5 : -1) > 0`, by the condition it amounts to.
+   *  For comparison only, like chase_copies.
+   *  @return true if any was replaced.
+   */
+  static bool fold_choice_tests(expr2tc &expr);
+
+  /**
    *  Whether the accumulated path guard already decides a branch
    *  condition: TV_TRUE when a conjunct matches it, TV_FALSE when one
    *  matches its negation, TV_UNKNOWN otherwise. See symex_goto.cpp
@@ -185,17 +193,9 @@ public:
    *  path guard is a prefix of the path guard then. */
   void record_assumed_condition(const expr2tc &condition);
 
-  /** The branch conditions of the path guard as simplifier assumptions. */
-  simplify_assumptions::sourcet path_conditions() const
-  {
-    return [this](const simplify_assumptions::visitort &visit) {
-      for_each_path_condition([this, &visit](const expr2tc &cond) {
-        expr2tc canonical = cond;
-        chase_copies(canonical);
-        visit(canonical);
-      });
-    };
-  }
+  /** The branch conditions of the path guard as simplifier assumptions, and
+   *  what the tests of one choice of constants among them say together. */
+  simplify_assumptions::sourcet path_conditions() const;
 
   /** What path_conditions() states conditions over: copies resolved. */
   simplify_assumptions::canonicalt canonicaliser() const
@@ -935,6 +935,10 @@ protected:
     const expr2tc &src_arg,
     const expr2tc &n_arg);
 
+  /** Whether the value set of @p ptr holds an unknown or invalid target, which
+   *  an INTERNAL dereference drops. */
+  bool has_unnamed_target(const expr2tc &ptr);
+
   /** An INTERNAL dereference drops an unknown or invalid target without a
    *  claim, so the memory builtins claim it themselves when @p ptr's value
    *  set holds one and @p n is nonzero. */
@@ -955,13 +959,48 @@ protected:
   /** Models a symbolic-length memcpy/memmove between byte arrays when one of
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,
-   *  and the range is claimed to fit both objects (#11265). Returns false,
-   *  changing nothing, unless each pointer resolves to one byte array, besides
-   *  any zero-length objects (#14370), and the destination is writable. */
+   *  and the range is claimed to fit both objects (#11265). A pointer with
+   *  several targets selects one by its guard (#14390). Returns false,
+   *  changing nothing, unless each pointer resolves to byte arrays, besides
+   *  any zero-length objects (#14370), and the destinations are writable. */
   bool memcpy_dynamic(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
     const expr2tc &n);
+
+  /** The byte arrays a pointer may refer to, each with its renamed guard and
+   *  offset, and the offset and size of the one it does refer to. */
+  struct byte_arrayst
+  {
+    std::list<dereference_callbackt::internal_item> targets;
+    expr2tc offset;
+    expr2tc size;
+  };
+
+  /** Resolve @p ptr to distinct byte arrays of finite size. Where @p ptr
+   *  refers to a zero-length object beside them, or several of them do not
+   *  cover its value set, the size is 0; that takes @p check_bounds. Returns
+   *  false on any miss. */
+  bool resolve_byte_arrays(
+    const expr2tc &ptr,
+    bool check_bounds,
+    byte_arrayst &arrays);
+
+  /** The two assignments of memcpy_dynamic to one destination: a store for
+   *  each of @p nbytes bytes, or an array lambda. */
+  void copy_by_stores(
+    const dereference_callbackt::internal_item &dst,
+    const std::list<dereference_callbackt::internal_item> &sources,
+    const expr2tc &n,
+    uint64_t nbytes);
+  void copy_by_lambda(
+    const dereference_callbackt::internal_item &dst,
+    const std::list<dereference_callbackt::internal_item> &sources,
+    const expr2tc &n);
+
+  /** Whether an array lambda that later reads do not reduce can be encoded: it
+   *  takes a quantifier, and the array flattener cannot merge it. */
+  static bool encodes_array_lambdas(const optionst &options);
 
   /** Resolve @p ptr to a single fixed-size scalar or array object, giving
    *  the renamed, simplified byte @p offset into it (constant or not) and the
@@ -2292,8 +2331,10 @@ protected:
 
   void unresolved_write(const guard2tc &guard) override;
 
-  void
-  get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
+  void get_value_set(
+    const expr2tc &expr,
+    value_setst::valuest &value_set,
+    bool may_fold) override;
 
   void rename(expr2tc &expr) override;
 

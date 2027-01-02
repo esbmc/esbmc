@@ -25,6 +25,7 @@ extern "C"
 #include <solvers/smt/smt_result.h>
 #include <solvers/smtlib/smtlib_conv.h>
 #include <solvers/solve.h>
+#include <array>
 #include <cctype>
 #include <charconv>
 #include <clang-c-frontend/clang_c_language.h>
@@ -33,6 +34,7 @@ extern "C"
 #include <csignal>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 #include <util/expr/expr_util.h>
 #include <iostream>
 #include <fstream>
@@ -128,6 +130,39 @@ static void report_no_answer(int pipe_fd, resultt &r, uint64_t k)
   (void)len; // ndebug
 }
 
+/** Tell the parent that \p bmc proved the program at \p k. The property table
+ *  goes to \p report, for the parent to print if it accepts the proof. */
+static void
+report_proof(int pipe_fd, resultt &r, uint64_t k, const bmct &bmc, FILE *report)
+{
+  if (report)
+  {
+    FILE *const out = std::exchange(messaget::state.out, report);
+    bmc.report_property_verdicts(P_UNSATISFIABLE);
+    messaget::state.out = out;
+    fflush(report);
+  }
+
+  r.k = k;
+  auto const len = write(pipe_fd, &r, sizeof(r));
+  assert(len == sizeof(r) && "short write");
+  (void)len; // ndebug
+}
+
+/** Print the property table that report_proof() left in \p report. */
+static void print_proof_report(FILE *report)
+{
+  if (!report)
+  {
+    log_warning("No temporary file for the property table, so none is printed");
+    return;
+  }
+  fseek(report, 0, SEEK_SET);
+  std::array<char, 4096> text{};
+  while (const size_t n = fread(text.data(), 1, text.size(), report))
+    fwrite(text.data(), 1, n, messaget::state.out);
+}
+
 /** Whether a base-case run found a bug. Records \p k in \p r if the run refuted
  *  the base case. A run that the solver did not decide (#8044), that checked no
  *  LTL property (#14765), or that only refutes the loop-invariant abstraction
@@ -196,6 +231,13 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   // Pipes for communication between processes
   int forward_pipe[2];
   int backward_pipe[2];
+
+  // Only the forward condition and the inductive step use theirs.
+  // NOLINTBEGIN(clang-analyzer-unix.Stream): closed by unique_ptr or _exit
+  const std::unique_ptr<FILE, int (*)(FILE *)>
+    proof_report[NUM_CHILD_PROCESSES] = {
+      {nullptr, fclose}, {tmpfile(), fclose}, {tmpfile(), fclose}};
+  // NOLINTEND(clang-analyzer-unix.Stream)
 
   // Process type
   PROCESS_TYPE process_type = PARENT;
@@ -451,6 +493,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Check if a solution was found by the forward condition
     if (proved(FORWARD_CONDITION))
     {
+      print_proof_report(proof_report[FORWARD_CONDITION].get());
       log_success(
         "\nSolution found by the forward condition; "
         "all states are reachable (k = {:d})\n"
@@ -462,6 +505,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Check if a solution was found by the inductive step
     if (proved(INDUCTIVE_STEP))
     {
+      print_proof_report(proof_report[INDUCTIVE_STEP].get());
       log_success(
         "\nSolution found by the inductive step "
         "(k = {:d})\n"
@@ -629,14 +673,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       // LTL property finds none either (#14765).
       if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
-        r.k = k_step;
-
-        // Write result
-        auto const len = write(forward_pipe[1], &r, sizeof(r));
-        assert(len == sizeof(r) && "short write");
-        (void)len; // ndebug
-
         log_status("Forward condition process finished (safety proven).");
+        report_proof(
+          forward_pipe[1], r, k_step, bmc, proof_report[process_type].get());
         return false;
       }
     }
@@ -703,14 +742,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       // LTL property finds none either (#14765).
       if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
-        r.k = k_step;
-
-        // Write result
-        auto const len = write(forward_pipe[1], &r, sizeof(r));
-        assert(len == sizeof(r) && "short write");
-        (void)len; // ndebug
-
         log_status("Inductive process finished (safety proven).");
+        report_proof(
+          forward_pipe[1], r, k_step, bmc, proof_report[process_type].get());
         return false;
       }
     }

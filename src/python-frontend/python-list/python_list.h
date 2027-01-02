@@ -1538,6 +1538,12 @@ private:
     const exprt &array,
     const typet &resolved_array_type) const;
 
+  /// Emits `if (index < 0) index += length`.
+  void wrap_negative_index(
+    const symbolt &index,
+    const expr2tc &length,
+    const locationt &location);
+
   exprt guard_bytes_param_index(
     const exprt &array,
     const typet &resolved_array_type,

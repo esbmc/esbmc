@@ -2827,6 +2827,11 @@ exprt function_call_expr::handle_list_clear() const
   if (!list_symbol)
     throw std::runtime_error("List variable not found: " + list_display_name);
 
+  if (
+    std::optional<exprt> error = converter_.raise_extra_arguments(
+      call_, list_symbol->is_set ? "set" : "list", 0))
+    return *error;
+
   // Find the list_clear C function
   const symbolt *clear_func =
     converter_.symbol_table().find_symbol("c:@F@__ESBMC_list_clear");
@@ -2874,6 +2879,13 @@ exprt function_call_expr::handle_list_pop() const
     if (!list_symbol)
       throw std::runtime_error("List variable not found: " + list_display_name);
   }
+
+  // set.pop() takes no index.
+  if (list_symbol->is_set)
+    if (
+      std::optional<exprt> error =
+        converter_.raise_extra_arguments(call_, "set", 0))
+      return *error;
 
   // Determine the index (default is -1 for last element)
   exprt index_expr;
@@ -3145,6 +3157,13 @@ bool function_call_expr::receiver_is_non_dict_object() const
 exprt function_call_expr::handle_dict_method() const
 {
   const std::string &method_name = function_id_.get_function();
+  // The other methods count their arguments themselves.
+  if (
+    method_name == "get" || method_name == "setdefault" || method_name == "pop")
+    if (
+      std::optional<exprt> error =
+        converter_.raise_extra_arguments(call_, "dict", 2))
+      return *error;
 
   // Resolve the dict to a symbol.
   // Named receivers look up by name;
@@ -3500,21 +3519,86 @@ code_function_callt function_call_expr::tuple_sort_call(
   return sort_call;
 }
 
+exprt function_call_expr::end_of_sorted_list(
+  const exprt &sorted,
+  const typet &elem_type) const
+{
+  // Nothing is recorded for the elements of a list that a call returns.
+  element_type_registry &types = converter_.get_element_type_registry();
+  const std::string id = sorted.identifier().as_string();
+  if (tuple_handler::is_tuple_type(elem_type) && !types.find(id))
+    types.assign(id, elem_type);
+
+  // What sorted(x)[0] and sorted(x)[-1] read.
+  const auto node = [this](const char *type) {
+    nlohmann::json n = {{"_type", type}};
+    for (const char *key :
+         {"lineno", "col_offset", "end_lineno", "end_col_offset"})
+      if (call_.contains(key))
+        n[key] = call_[key];
+    return n;
+  };
+  const bool is_max = function_id_.get_function() == "max";
+  nlohmann::json position = node("Constant");
+  position["value"] = is_max ? 1 : 0;
+  if (is_max)
+  {
+    nlohmann::json negated = node("UnaryOp");
+    negated["op"] = {{"_type", "USub"}};
+    negated["operand"] = position;
+    position = negated;
+  }
+  nlohmann::json read = node("Subscript");
+  read["value"] = call_;
+  read["slice"] = position;
+  read["ctx"] = {{"_type", "Load"}};
+  return python_list(converter_, read).index(sorted, position);
+}
+
+void function_call_expr::raise_on_empty_list(const exprt &list) const
+{
+  codet raise("expression");
+  raise.operands().push_back(
+    converter_.get_exception_handler().gen_exception_raise(
+      "ValueError",
+      function_id_.get_function() + "() arg is an empty sequence"));
+  code_ifthenelset guard;
+  guard.cond() = build_equal(
+    build_deref_member(list, "size", size_type()), gen_zero(size_type()));
+  guard.then_case() = std::move(raise);
+  guard.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(guard);
+}
+
+static bool is_min_or_max(const std::string &function)
+{
+  return function == "min" || function == "max";
+}
+
+bool function_call_expr::may_reorder_by_copy(const typet &elem_type) const
+{
+  // The models read an int, float or str element; a list of other elements,
+  // such as tuples, is copied as it is and reordered.
+  if (
+    elem_type.is_nil() ||
+    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
+    type_utils::is_string_type(elem_type))
+    return false;
+  const std::string &func_name = function_id_.get_function();
+  if (is_min_or_max(func_name))
+    return call_.value("keywords", nlohmann::json::array()).empty();
+  return func_name == "reversed" || func_name == "sorted";
+}
+
 std::optional<exprt> function_call_expr::reorder_by_copy(
   const exprt &list_arg,
   const typet &elem_type,
   bool ordering_refused) const
 {
-  // The reversed() and sorted() models read an int, float or str element; a
-  // list of other elements, such as tuples, is copied as it is and reordered.
-  const std::string &func_name = function_id_.get_function();
-  if (
-    (func_name != "reversed" && func_name != "sorted") || elem_type.is_nil() ||
-    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
-    type_utils::is_string_type(elem_type))
+  if (!may_reorder_by_copy(elem_type))
     return std::nullopt;
 
-  if (func_name == "reversed")
+  if (function_id_.get_function() == "reversed")
     return python_list(converter_, call_)
       .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
@@ -3541,12 +3625,15 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  const bool extremum = is_min_or_max(function_id_.get_function());
+  if (extremum)
+    raise_on_empty_list(copy);
   if (lists)
     converter_.add_instruction(
       list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
   else
     converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
-  return copy;
+  return extremum ? end_of_sorted_list(copy, tuple_type) : copy;
 }
 
 exprt function_call_expr::handle_list_sort() const
@@ -3765,31 +3852,13 @@ static bool stores_list(
   return builds_list(value) || is_list_parameter(value, scope);
 }
 
-/// Whether a list has a method (or dunder) named @p name.
-static bool is_list_method(const std::string &name)
-{
-  static const std::set<std::string> names = {
-    "append",
-    "extend",
-    "insert",
-    "remove",
-    "pop",
-    "clear",
-    "index",
-    "count",
-    "sort",
-    "reverse",
-    "copy"};
-  return names.contains(name) || name.starts_with("__");
-}
-
 bool function_call_expr::is_unknown_method_on_list_attribute() const
 {
   const auto &func = call_["func"];
   if (
     func["_type"] != "Attribute" ||
     func["value"].value("_type", "") != "Attribute" ||
-    is_list_method(function_id_.get_function()))
+    type_utils::is_list_method(function_id_.get_function()))
     return false;
   // The AST test comes first: reading the receiver can emit code or fail for
   // an attribute of a module or an unknown object.
@@ -3851,7 +3920,7 @@ std::string function_call_expr::display_missing_method_type() const
   std::transform(type.begin(), type.end(), type.begin(), ::tolower);
   const std::string &name = function_id_.get_function();
   if (type == "list")
-    return is_list_method(name) ? "" : type;
+    return type_utils::is_list_method(name) ? "" : type;
   const auto display = methods.find(type);
   if (
     display == methods.end() || name.starts_with("__") ||
