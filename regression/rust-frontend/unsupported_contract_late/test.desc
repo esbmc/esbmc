@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract *
+unsupported Rust contract clause that is not at the start of its function at line 3
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

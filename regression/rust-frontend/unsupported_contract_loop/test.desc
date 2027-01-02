@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract *
+unsupported Rust contract clause that loops or has too many paths at line
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

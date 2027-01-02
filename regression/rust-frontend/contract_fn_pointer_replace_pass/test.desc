@@ -1,0 +1,4 @@
+CORE
+main.rs
+--replace-call-with-contract *
+^VERIFICATION SUCCESSFUL$

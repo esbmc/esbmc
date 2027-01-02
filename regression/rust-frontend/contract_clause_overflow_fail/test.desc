@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::next
+contract ensures
+^VERIFICATION FAILED$

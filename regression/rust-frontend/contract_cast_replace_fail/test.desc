@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::clear_low
+assertion failed: y == 0
+^VERIFICATION FAILED$

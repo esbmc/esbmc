@@ -204,6 +204,8 @@ enum Op {
     InitialisedSlice = 119,
     HasTag = 120,
     RcStrong = 121,
+    Requires = 122,
+    Ensures = 123,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -11317,6 +11319,30 @@ fn lower<'tcx>(
                         call_args.push(environment);
                         t.op = Op::LoopInvariant;
                         t.dst = ctx.slot(holds, vec![]);
+                        t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
+                        t.target = target.as_usize();
+                    }
+                    // As for a loop invariant, the environment is copied.
+                    ("esbmc", "esbmc::requires" | "esbmc::ensures", [clause], Some(target)) => {
+                        let span = term.source_info.span;
+                        let ensures = name == "esbmc::ensures";
+                        if ensures && receiver != body.return_ty() {
+                            return ctx.fail(span, "ensures clause of another type than the result");
+                        }
+                        let clause_ty = clause.node.ty(&body.local_decls, tcx);
+                        let &ty::Closure(def, args) = clause_ty.kind() else {
+                            return ctx.fail(span, "contract clause that is not a closure");
+                        };
+                        let reference = Ty::new_imm_ref(tcx, tcx.lifetimes.re_erased, clause_ty);
+                        let environment = ctx.operand(&clause.node)?;
+                        let Some(environment) = ctx
+                            .build(clause_ty, 0, Op::Use, environment)
+                            .and_then(|copy| ctx.build(reference, 0, Op::Ref, copy))
+                        else {
+                            return ctx.fail(span, "contract clause");
+                        };
+                        call_args.push(environment);
+                        t.op = if ensures { Op::Ensures } else { Op::Requires };
                         t.callee = ctx.function_index(ty::Instance::new_raw(def, args), span)?;
                         t.target = target.as_usize();
                     }

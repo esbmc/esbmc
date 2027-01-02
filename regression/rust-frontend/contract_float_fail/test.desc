@@ -1,0 +1,4 @@
+CORE
+main.rs
+--enforce-contract rust::clamp
+^VERIFICATION FAILED$

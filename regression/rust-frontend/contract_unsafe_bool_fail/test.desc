@@ -1,0 +1,4 @@
+CORE
+main.rs
+--enforce-contract rust::choose
+^VERIFICATION FAILED$

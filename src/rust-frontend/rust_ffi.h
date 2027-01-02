@@ -289,7 +289,12 @@ enum class rust_opt : uint32_t
   has_tag = 120,
   // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
   // strong count, which must not be zero. Asserted.
-  rc_strong = 121
+  rc_strong = 121,
+  // Clauses of the function's contract. callee is the closure and args[0] a
+  // reference to its environment; that of `ensures` also takes one to the
+  // result. They run nothing.
+  requires_ = 122,
+  ensures = 123
 };
 
 template <typename T>

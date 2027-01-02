@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::twice
+contract.ensures
+^VERIFICATION FAILED$

@@ -95,7 +95,9 @@ needed.
 | `esbmc::any_f32()`, `esbmc::any_f64()` | Any value of that float type |
 | `esbmc::assume(cond)` | Keep only the executions where `cond` holds |
 
-`esbmc::loop_invariant` is described under [Loop invariants](#loop-invariants).
+`esbmc::loop_invariant` is described under [Loop invariants](#loop-invariants),
+and `esbmc::requires` and `esbmc::ensures` under
+[Function contracts](#function-contracts).
 
 There is no `any` function for aggregates (structs, enums, arrays); build them
 from scalar inputs. A Kani harness can be adapted by renaming its
@@ -214,6 +216,45 @@ A loop whose bound is a constant, or that ends within the range of its counter
 type, needs no option. The frontend also rejects `--no-unwinding-assertions`
 and `--partial-loops`, so a Rust run never drops the executions beyond a
 bound.
+
+### Function contracts
+
+`esbmc::requires(|| condition)` and `esbmc::ensures(|result: &T| condition)`, at
+the start of a function that returns a `T`, state what its callers must ensure
+and what then holds of its result
+([#14656](https://github.com/esbmc/esbmc/issues/14656)):
+
+```rust
+fn add_one(x: u32) -> u32 {
+    esbmc::requires(|| x < 100);
+    esbmc::ensures(|result: &u32| *result == x + 1);
+    x + 1
+}
+
+fn main() {
+    let x = esbmc::any_u32();
+    esbmc::assume(x < 100);
+    assert!(add_one(x) == x + 1);
+}
+```
+
+```sh
+esbmc add_one.rs --enforce-contract rust::add_one             # checks the function
+esbmc add_one.rs --replace-call-with-contract rust::add_one   # uses its contract
+```
+
+The first checks the function where it is called, for the arguments that satisfy
+`requires`; as after `esbmc::assume`, an execution with other arguments ends
+there and nothing after the call is checked, so check the calls with the second
+command too. The second checks `requires` at each call and takes any result that
+satisfies `ensures`, without running the function. `"*"` names every function
+with a contract. Without these options the clauses have no effect.
+
+The function must take no references or pointers, use no static that can change,
+and return a scalar or `()`. In a crate with `unsafe` code, it must also write
+through no reference or pointer, which rules out a `for` loop. A clause is an expression over the parameters, as
+they were passed, and the result; it may call functions, but not loop. A clause
+that panics does not hold. Anything else is rejected.
 
 ## Properties checked
 

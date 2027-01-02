@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract *
+unsupported Rust contract clause with a raw pointer at line 4
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

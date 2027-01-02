@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract *
+contract.requires
+^VERIFICATION FAILED$
