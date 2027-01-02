@@ -1,0 +1,3 @@
+regression/esbmc/float_math_versions
+regression/esbmc/float_math_versions_fail
+regression/esbmc-cpp/cpp/cmath_float_overloads

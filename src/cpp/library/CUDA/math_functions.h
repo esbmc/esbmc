@@ -37,7 +37,6 @@ float __exp10f(float x)
 float __powf_gpu(float x, float y)
 {
   // Multiply small integral exponents out: the pow model is costly to solve.
-  // powf has no model.
   double n = __builtin_fabs(y);
   if (!(n <= 32) || n != (int)n)
     return __builtin_pow(x, y);
