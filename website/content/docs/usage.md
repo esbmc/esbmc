@@ -607,6 +607,8 @@ library models. Both runs verify:
 esbmc file.c --unwind 4 --unwindsetname main:1:11
 ```
 
+When ESBMC reads a CBMC goto-binary, `f:N` is the loop that CBMC calls `f.N`.
+
 Separate several entries with commas. `esbmc --help` lists the qualified
 forms of the function name, such as `N@ns@func` for a function in a namespace
 and `S@Class@method` for a method.
