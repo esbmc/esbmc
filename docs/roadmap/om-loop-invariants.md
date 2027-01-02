@@ -392,6 +392,16 @@ and a loop that calls its own function, which is now declined.
   --max-k-step 5`, three correct ones with a weak pointer invariant go from
   SUCCESSFUL to UNKNOWN. A list walk `p = p->next` with an exact invariant goes to
   FAILED, a false alarm that `--loop-invariant` alone already gave.
+- *Without pointer checks.* The havoc takes the target from every pointer it covers,
+  and symex drops a write through a pointer without one. A pointer check reports
+  that. Under `--no-pointer-check` or `--no-standard-checks` nothing did, so both
+  schemas accepted `a[3] == 0` over `*p = 1; p++`, and lost writes after a loop that
+  only moves a pointer. There, a loop is now declined when the havoc covers a pointer
+  that outlives the iteration, or an object that holds one (`unchecked_*`).
+- *Tried first.* Giving such a pointer its targets back keeps more invariants, but
+  misses a pointer that the loop moves and later code writes through, and the
+  snapshot of a `malloc` result aborts the encoding. Step 3 needs a complete version
+  of this, since SV-COMP runs reachability without pointer checks.
 - *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
   locals of a C++ function with a class parameter are not havocked (#9701).
 
