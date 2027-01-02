@@ -345,12 +345,11 @@ void rw_sett::compute(const expr2tc &expr)
     }
     // For function calls, we first check to see if the function has a body
     // available, and if so, we skip it because we also check inside the
-    // function. If not, we need to check these args.
+    // function, and the caller's reads are split off (split_shared_call).
+    // If not, we need to check these args.
     if (is_symbol2t(code.function))
     {
-      if (
-        !call_runs_body(expr, ns) ||
-        to_symbol2t(code.function).thename == "c:@F@__VERIFIER_assert")
+      if (!call_runs_body(expr, ns))
         for (const expr2tc &arg : code.operands)
         {
           if (is_address_of2t(arg))

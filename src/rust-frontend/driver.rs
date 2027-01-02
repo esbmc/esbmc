@@ -1398,9 +1398,10 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// integers, floats, `()` and arrays, tuples, structs and unions of integers
-// are accepted, and only when rustc's layout has that size. A float inside one
-// of these is not: the solver has one NaN, so its bits would not be kept.
+// scalars, `()`, enums without fields and arrays, tuples, structs and unions of
+// integers, `bool`s, `char`s and such enums are accepted, and only when rustc's
+// layout has that size. A float inside one of these is not: the solver has one
+// NaN, so its bits would not be kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1422,7 +1423,7 @@ fn union_fields<'tcx>(
         let accepted = match ty.kind() {
             ty::Float(ty::FloatTy::F32 | ty::FloatTy::F64) => true,
             ty::Tuple(ts) if ts.is_empty() => true,
-            _ => integer_data(tcx, ty, 0),
+            _ => discrete_data(tcx, ty, 0),
         };
         if !accepted {
             return None;
@@ -1432,22 +1433,25 @@ fn union_fields<'tcx>(
     }
     (!fields.is_empty() && size_of(t)? == size).then_some(fields)
 }
-// Whether `t` is an integer or an array, tuple, struct or union of integers
-// that the frontend lays out as rustc does, with or without padding.
-fn integer_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
+// Whether `t` is an integer (also one with a restricted range, as in `NonZero`
+// and `Duration`), a `bool`, a `char`, an enum without fields or an array, tuple,
+// struct or union of these that the frontend lays out as rustc does, with or
+// without padding.
+fn discrete_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
         return false;
     };
-    let inner = |t| depth < 32 && integer_data(tcx, t, depth + 1);
+    let inner = |t| depth < 32 && discrete_data(tcx, t, depth + 1);
     let sized = || {
         tcx.layout_of(env.as_query_input(t))
             .is_ok_and(|layout| !layout.is_zst())
     };
     match t.kind() {
-        ty::Int(_) | ty::Uint(_) => true,
-        ty::Array(element, _) => inner(*element),
+        ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Char => true,
+        ty::Pat(base, _) | ty::Array(base, _) => inner(*base),
         ty::Tuple(ts) => sized() && ts.iter().all(inner),
+        ty::Adt(def, _) if def.is_enum() => sized() && def.all_fields().next().is_none(),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
         ty::Adt(def, args) if def.is_union() => {
             def.all_fields()
@@ -2577,6 +2581,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::locks::",
         "::once::",
         "::ranges::",
+        "::utf8::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -4004,6 +4009,39 @@ fn vec_from_raw_parts(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
+// The function of `utf8` in `runtime.rs` that asserts the contract of `def`, an `unsafe`
+// function of `str` or `String` whose result must be UTF-8.
+fn utf8_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    let owner = tcx
+        .inherent_impl_of_assoc(def)
+        .map(|i| tcx.type_of(i).instantiate_identity().skip_normalization());
+    // Not by its printed path, which has the name that the crate gives to `core`.
+    let of_str = owner.map_or_else(
+        || {
+            tcx.crate_name(def.krate).as_str() == "core"
+                && tcx
+                    .def_path(def)
+                    .to_string_no_crate_verbose()
+                    .starts_with("::str::converts::")
+        },
+        |t| t.is_str(),
+    );
+    let of_string = owner
+        .and_then(|t| t.ty_adt_def())
+        .is_some_and(|adt| tcx.is_lang_item(adt.did(), LangItem::String));
+    let name = tcx.item_name(def);
+    let model = match name.as_str() {
+        "from_utf8_unchecked" if of_string => "string",
+        "from_utf8_unchecked" | "from_utf8_unchecked_mut" | "get_unchecked"
+        | "get_unchecked_mut"
+            if of_str =>
+        {
+            name.as_str()
+        }
+        _ => return None,
+    };
+    runtime_item(tcx, &["utf8", model])
 }
 // `ManuallyDrop::drop` and `ManuallyDrop::take`, whose bodies drop or read the value
 // through a reference to it.
@@ -6868,11 +6906,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                 && base.ty(self.body, self.tcx).ty.is_union()
         })
     }
+    // Whether `p` is in a field of a union that the crate can write as another.
+    fn in_union(&self, p: Place<'tcx>) -> bool {
+        p.iter_projections().any(|(base, _)| {
+            let t = base.ty(self.body, self.tcx).ty;
+            t.is_union() && !maybe_uninit(self.tcx, t) && !lazy_data(self.tcx, t)
+        })
+    }
     // Reading a value that is invalid for its type is undefined behaviour, and
     // `unsafe` code can write one through a pointer to the value or, whatever
-    // the layout of the value's type, to a field of it.
+    // the layout of the value's type, to a field of it. A write of another field
+    // of a union, which is safe, can do so as well.
     fn check_validity(&self, p: Place<'tcx>, tag_only: bool) -> Result<(), String> {
-        if p.is_indirect() || self.borrowed[p.local.as_usize()] {
+        if p.is_indirect() || self.borrowed[p.local.as_usize()] || self.in_union(p) {
             let t = p.ty(self.body, self.tcx).ty;
             self.push_validity(self.local(p)?, t, tag_only)?;
         }
@@ -11078,7 +11124,7 @@ fn lower<'tcx>(
                 target,
                 ..
             } => {
-                let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
+                let ty::FnDef(mut id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 ctx.check_pointer_methods(func.ty(&body.local_decls, tcx), term.source_info.span)?;
@@ -11092,16 +11138,18 @@ fn lower<'tcx>(
                 // allocation contract (`VecRaw` below), the atomic types'
                 // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
+                let in_external_macro = term
+                    .source_info
+                    .span
+                    .in_external_macro(tcx.sess.source_map());
                 if ctx.user_unsafe
-                    && !term
-                        .source_info
-                        .span
-                        .in_external_macro(tcx.sess.source_map())
+                    && !in_external_macro
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
                     && !manually_drop_method(tcx, id)
+                    && utf8_model(tcx, id).is_none()
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !rc_get_mut_unchecked(tcx, id, fn_args)
@@ -11190,6 +11238,9 @@ fn lower<'tcx>(
                         }))
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
+                }
+                if ctx.user_unsafe && !in_external_macro {
+                    id = utf8_model(tcx, id).unwrap_or(id);
                 }
                 // A trait method call resolves to the method of its impl, or
                 // to the trait's default method.
