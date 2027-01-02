@@ -10,7 +10,7 @@ module unchanged.
 import ast
 import copy
 
-from preprocessor.binding_sites import binding_sites, name_loads, parent_map
+from preprocessor.binding_sites import binding_sites, is_read, name_loads, parent_map
 from preprocessor.function_value_methods import (_binding_count, _has_plain_signature, _is_local_to,
                                                  _module_scope_walk)
 from preprocessor.function_value_types import _own_nodes
@@ -23,7 +23,7 @@ def _call_sites(module, name):
     parents = parent_map(module)
     calls = []
     for node in _module_scope_walk(module, name):
-        if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
+        if is_read(node, name):
             call = parents.get(id(node))
             if not (isinstance(call, ast.Call) and call.func is node):
                 return None

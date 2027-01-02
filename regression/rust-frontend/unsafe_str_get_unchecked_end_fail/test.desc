@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+str::get_unchecked requires a range between characters of the string$
+^VERIFICATION FAILED$
