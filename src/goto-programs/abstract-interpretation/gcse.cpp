@@ -13,6 +13,13 @@
 // TODO: Do an points-to abstract interpreter
 std::shared_ptr<value_setst> cse_domaint::vsa = nullptr;
 
+/// The body of a quantifier is never shared with the code around it: its bound
+/// variable has the symbol of a program variable, but not its value.
+static bool is_quantifier(const expr2tc &e)
+{
+  return is_forall2t(e) || is_exists2t(e);
+}
+
 static void collect_reallocs(const expr2tc &e, std::vector<expr2tc> &dest)
 {
   if (!e)
@@ -175,8 +182,7 @@ void cse_domaint::make_expression_available(const expr2tc &E)
   // So, only the first operand will be available
   if (is_and2t(E) || is_or2t(E))
   {
-    make_expression_available(
-      is_and2t(E) ? to_and2t(E).side_1 : to_or2t(E).side_1);
+    make_expression_available(*E->get_sub_expr(0));
     return;
   }
 
@@ -207,7 +213,7 @@ void cse_domaint::make_expression_available(const expr2tc &E)
 
   auto added = available_expressions.insert(E);
   // Did we check it already?
-  if (!added.second)
+  if (!added.second || is_quantifier(E))
     return;
   // Let's recursively make it available!
   E->foreach_operand(
@@ -460,6 +466,9 @@ goto_cse::obtain_max_sub_expr(const expr2tc &e, const cse_domaint &state) const
   if (state.available_expressions.contains(e))
     return e;
 
+  if (is_quantifier(e))
+    return expr2tc();
+
   expr2tc result = expr2tc();
   e->foreach_operand([this, &result, &state](const expr2tc &e_inner) {
     if (!result && e_inner)
@@ -499,6 +508,10 @@ void goto_cse::replace_max_sub_expr(
     e = common->second;
     return;
   }
+
+  if (is_quantifier(e))
+    return;
+
   e->Foreach_operand(
     [this, &expr2symbol, &to, &matched_expressions](expr2tc &e0) {
       replace_max_sub_expr(e0, expr2symbol, to, matched_expressions);
@@ -511,6 +524,10 @@ void goto_cse::replace_in_lvalue(
   const goto_programt::const_targett &to,
   std::unordered_set<expr2tc, irep2_hash> &matched_expressions) const
 {
+  // `(__ESBMC_forall(...) ? x : y) = v' is an lvalue in C++.
+  if (is_quantifier(lhs))
+    return;
+
   if (is_dereference2t(lhs))
   {
     replace_max_sub_expr(

@@ -100,9 +100,13 @@ public:
   /** Fetch the set of values that the given pointer variable can point at.
    *  @param expr Pointer symbol to get the value set of.
    *  @param value_set A value set to store the output of this call into.
+   *  @param may_fold False when \p expr mentions a quantified variable, whose
+   *         program value must not be substituted (see rename).
    */
-  virtual void
-  get_value_set(const expr2tc &expr, value_setst::valuest &value_set) = 0;
+  virtual void get_value_set(
+    const expr2tc &expr,
+    value_setst::valuest &value_set,
+    bool may_fold) = 0;
 
   /** Rename \p expr into the callback's current execution context. The
    *  symbolic-execution override substitutes the SSA names and recorded
