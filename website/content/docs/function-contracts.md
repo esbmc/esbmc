@@ -926,6 +926,11 @@ The umbrella issue for Python contracts,
 [#6938](https://github.com/esbmc/esbmc/issues/6938), is closed; the table above
 lists what remains unsupported.
 
+## Contracts in Rust
+
+Rust programs state contracts with `esbmc::requires` and `esbmc::ensures`; see
+[Function contracts](/docs/rust#function-contracts) in the Rust documentation.
+
 ## Known limitations
 
 The following cases are not yet fully supported. KNOWNBUG regression tests

@@ -143,8 +143,12 @@ public:
   ///   on, empty when there is none.
   std::string clause_call_callee(const goto_programt &body) const;
 
-  /// \brief Diagnostic for such a call, empty when there is none.
-  std::string clause_call_reason(const goto_programt &body) const;
+  /// \brief Why the contract of \p function, whose body is \p body, cannot be
+  ///   enforced or, if \p for_replace, replace calls; empty if it can.
+  std::string unusable_contract_reason(
+    const irep_idt &function,
+    const goto_programt &body,
+    bool for_replace) const;
 
   /// \brief Whether \p func_sym has a body carrying contract clauses, or the
   ///   __ESBMC_contract annotation. Used to pick the function the user
@@ -395,6 +399,20 @@ private:
   /// \return Ensures expression (conjunction of all ensures), or true_exprt()
   /// if none
   expr2tc extract_ensures_from_body(const goto_programt &function_body);
+
+  /// \brief For each clause of \p function_body tagged \p annotation that a
+  ///   frontend made a function, append to \p dest a call of it and an
+  ///   instruction of \p type on what it returns.
+  /// \param result What the annotated function returned, for an ensures; nil
+  ///   if it returns nothing
+  void emit_clause_functions(
+    const goto_programt &function_body,
+    const char *annotation,
+    const std::vector<expr2tc> &arguments,
+    const expr2tc &result,
+    goto_program_instruction_typet type,
+    const locationt &location,
+    goto_programt &dest) const;
 
   /// \brief Extract assigns clause from function body
   /// \param function_body Function goto program
