@@ -1,0 +1,4 @@
+CORE
+main.goto
+--binary --unwind 1 --unwindsetname f:1:5
+^VERIFICATION SUCCESSFUL$

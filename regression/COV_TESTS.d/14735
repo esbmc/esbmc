@@ -1,0 +1,7 @@
+regression/loop-invariants/github_14735
+regression/loop-invariants/github_14735_fail
+regression/loop-invariants/github_14735_guard
+regression/loop-invariants/github_14735_guard_fail
+regression/loop-invariants/github_14735_guard_unknown
+regression/loop-invariants/github_14735_kind_fail
+regression/loop-invariants/github_14735_unknown

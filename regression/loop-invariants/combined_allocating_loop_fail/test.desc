@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --k-induction --no-pointer-check
+  s == 4
+^VERIFICATION FAILED$

@@ -1,5 +1,5 @@
 regression/esbmc-unix/partial_order_reject_spin_loop_default
-regression/esbmc-unix/partial_order_reject_spin_loop_races
+regression/esbmc-unix/partial_order_reject_spin_loop_deadlock
 regression/esbmc-unix/partial_order_spin_loop
 regression/esbmc-unix/partial_order_spin_loop_do
 regression/esbmc-unix/partial_order_spin_loop_do_fail

@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --unlimited-k-steps --partial-order --spin-loop-reduction
+^--spin-loop-reduction replaced 3 loops$
+^VERIFICATION SUCCESSFUL$
