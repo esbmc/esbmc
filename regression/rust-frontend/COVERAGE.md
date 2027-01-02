@@ -8998,7 +8998,8 @@ No irep2 extension, no FFI change, no C++ change and no shared code.
 - GOTO (`unsafe_utf8_any_length_pass`, `utf8::check`): `ASSIGN i=NONDET(unsigned long int)`, `ASSIGN _3=(unsigned char)(i < _4)`, `FUNCTION_CALL: _5=rust::esbmc::utf8::valid_at(text, i)`,
   `ASSERT 0 // from_utf8_unchecked requires valid UTF-8`.
 - Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4566/4566, Z3 4.8.12 4537/4538; 28 are pinned to Bitwuzla. `vec_sort_by_cached_key_string_fail` runs out of time under
-  Z3 4.8.12, with master's driver too, which writes the same GOTO program. UNIT_TESTS Built with LLVM 18.1.3.
+  Z3 4.8.12, with master's driver too, which writes the same GOTO program. The suite ran before
+  `utf8_model` matched by definition; the 29 fixtures that name these functions pass after it. Unit tests: 1044/1044. Built with LLVM 18.1.3.
 - Oracles: the native run agrees with the 5 passing fixtures. std does not check the contract, so it cannot replay the 16 `_fail` ones; with `from_utf8` and `get` in place of the unchecked functions
   each of them panics for some input, and no passing one does. Kani 0.69.0 (unwind 6) agrees with the 5 passing ones. It does not check the contract either: it verifies 15 of the
   `_fail` ones and fails `unsafe_str_get_unchecked_oob_fail` at the pointer instead.
