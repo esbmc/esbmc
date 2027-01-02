@@ -15,6 +15,7 @@ times are indicative only.
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, #14694 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
+| 0k | writes the inductive step drops without pointer checks (soundness) | in review, branch `omi/kind-lost-write` |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
@@ -572,6 +573,30 @@ k-induction.
 `count`. Offsets are compared only within one object. Acceptance: `memchr` and
 `strcmp(s, s)` from §2 are proved through the library functions; overlapping and
 unequal strings are not.
+
+**Step 0k. Writes lost by the inductive step.** The havoc of a loop can leave a
+pointer without an object that symex resolves: one that may hold a heap address, or
+one kept in a union or array, gets none back (`pin_havoced_pointers`). Symex drops a
+write through it. A pointer check reports that; under `--no-pointer-check`, as in
+SV-COMP's reachability runs, nothing did, and `--k-induction` proved false claims at
+k = 2 (`kind_lost_write*`). Two heap pointers swapped in a loop are enough.
+
+- *Fix.* The step now checks, at the write, that the pointer is in an object it
+  resolves. The check sits there and not on later claims, because the lost value can
+  also close the branch that leads to a claim (`kind_lost_write_branch_fail`). It is
+  never a hypothesis, as the base case does not make it. With `--multi-property` the
+  step is disabled instead.
+- *Exempt.* A write that no address flows into, which the base case drops too, and a
+  write in a loop that the step traces to a pointer it resolves at the head. Being in
+  a loop that the havoc covers is not enough: an earlier loop may have lost the
+  pointer (`kind_lost_write_later_loop_fail`).
+- *Cost.* No verdict of an existing test changes in `regression/k-induction` or in 871
+  tests of other suites that induct, with a limit of 15 s, nor in `k-induction` with
+  `--no-pointer-check` added to every test (10 s).
+- *Still open.* `scanf` makes no claim on an unresolved destination (#14758), so
+  there the step proves too much with pointer checks on as well.
+- *For step 3.* A lockstep equality over pointers does not say which object they are
+  in, so the pin has to cover heap pointers before it can gain anything here.
 
 **Step 4. Nested loops.** Acceptance: `strspn` from §2. First find out why its
 true invariant fails in the combined mode.
