@@ -38,6 +38,12 @@ bool is_int_or_bool_type(const typet &t)
          is_bool_type(probe);
 }
 
+// The type_id of a tagged value.
+expr2tc type_id_of(const exprt &tagged)
+{
+  return build_member2(tagged, "type_id", size_type());
+}
+
 // A three-way compare result is -1/0/1, or 2 when a NaN leaves the operands
 // unordered, so every ordered comparison is then false.
 exprt decode_three_way(const std::string &op, const exprt &cmp)
@@ -1268,25 +1274,24 @@ exprt dynamic_type_handler::float_type_id() const
 
 exprt dynamic_type_handler::is_number_arg(const exprt &tagged) const
 {
-  return build_typecast(
-    type_handler_.tagged_scalar_is_number(
-      build_member(tagged, "type_id", size_type())),
-    int_type());
+  return migrate_expr_back(typecast2tc(
+    int_type2(), type_handler_.tagged_scalar_is_number(type_id_of(tagged))));
 }
 
-exprt dynamic_type_handler::tagged_is_zero(const exprt &tagged) const
+expr2tc dynamic_type_handler::tagged_is_zero(const exprt &tagged) const
 {
-  const exprt payload =
-    build_member(tagged, "value", pointer_typet(empty_typet()));
-  auto read_as = [&](const typet &type) {
-    return build_dereference(
-      build_typecast(payload, pointer_typet(type)), type);
+  const expr2tc payload =
+    build_member2(tagged, "value", pointer_typet(empty_typet()));
+  auto reads_zero = [&](const type2tc &type) {
+    return equality2tc(
+      dereference2tc(type, typecast2tc(pointer_type2tc(type), payload)),
+      gen_zero(type));
   };
-  const typet ll = signedbv_typet(config.ansi_c.long_long_int_width);
-  return if_exprt(
-    build_equal(build_member(tagged, "type_id", size_type()), float_type_id()),
-    build_equal(read_as(double_type()), from_double(0.0, double_type())),
-    build_equal(read_as(ll), from_integer(BigInt(0), ll)));
+  return if2tc(
+    get_bool_type(),
+    type_handler_.tagged_scalar_has_type(type_id_of(tagged), double_type()),
+    reads_zero(double_type2()),
+    reads_zero(get_int_type(config.ansi_c.long_long_int_width)));
 }
 
 exprt dynamic_type_handler::build_literal_compare_call(
@@ -1566,33 +1571,27 @@ bool dynamic_type_handler::is_tagged_arithmetic(const std::string &op)
 /// Where `*` or `%` on @p lhs and @p rhs is valid in CPython but not on
 /// numbers: a str repeated by an int, or a str formatted by `%`. Neither is
 /// modelled here. False for any other operator.
-exprt dynamic_type_handler::unmodelled_str_operand(
+expr2tc dynamic_type_handler::unmodelled_str_operand(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs) const
 {
   if (op != "Mult" && op != "Mod")
-    return false_exprt();
-  const exprt str_id =
-    type_handler_.tagged_scalar_type_id(pointer_typet(char_type()));
+    return gen_false_expr();
   // Whether @p operand holds a str, or else an int or a bool.
-  auto kind = [&](const exprt &operand, bool str) -> exprt {
+  auto kind = [&](const exprt &operand, bool str) -> expr2tc {
     const typet &type = operand.type();
     if (!type_handler_.is_tagged_scalar_type(type))
-    {
-      return gen_boolean(!str && is_int_or_bool_type(type));
-    }
-    const exprt type_id = build_member(operand, "type_id", size_type());
-    if (str)
-      return build_equal(type_id, str_id);
+      return constant_bool2tc(!str && is_int_or_bool_type(type));
     return type_handler_.tagged_scalar_type_matches(
-      type_id, long_long_int_type());
+      type_id_of(operand),
+      str ? typet(pointer_typet(char_type())) : long_long_int_type());
   };
   if (op == "Mod")
     return kind(lhs, true);
-  return build_or(
-    build_and(kind(lhs, true), kind(rhs, false)),
-    build_and(kind(lhs, false), kind(rhs, true)));
+  return or2tc(
+    and2tc(kind(lhs, true), kind(rhs, false)),
+    and2tc(kind(lhs, false), kind(rhs, true)));
 }
 
 /// Claims, as unsupported, that @p lhs `op` @p rhs is not a str repeated or
@@ -1603,20 +1602,21 @@ void dynamic_type_handler::claim_numeric_operands(
   const exprt &rhs,
   const locationt &location)
 {
-  const exprt unmodelled = unmodelled_str_operand(op, lhs, rhs);
-  if (unmodelled.is_false())
+  const expr2tc unmodelled = unmodelled_str_operand(op, lhs, rhs);
+  if (is_false(unmodelled))
     return;
   if (!converter_.can_emit_runtime_guard())
     throw std::runtime_error(
       "operator '" + op + "' on a dynamically-typed str is not yet supported");
-  code_assertt check(build_not(unmodelled));
+  const exprt modelled = migrate_expr_back(not2tc(unmodelled));
+  code_assertt check(modelled);
   check.location() = location;
   check.location().user_provided(true);
   check.location().comment(
     op == "Mod" ? "Unsupported: % formatting of a dynamically-typed str"
                 : "Unsupported: repeating a dynamically-typed str");
   converter_.add_instruction(check);
-  converter_.add_instruction(code_assumet(build_not(unmodelled)));
+  converter_.add_instruction(code_assumet(modelled));
 }
 
 exprt dynamic_type_handler::build_div_literal(
@@ -1637,18 +1637,16 @@ exprt dynamic_type_handler::build_div_literal(
   assert(div_func && "scalar division function not found in symbol table");
 
   exprt tagged_addr = build_address_of(tagged);
-  exprt lit_value =
-    build_typecast(literal, signedbv_typet(config.ansi_c.long_long_int_width));
+  const expr2tc lit_value =
+    build_typecast2(literal, get_int_type(config.ansi_c.long_long_int_width));
 
   // A catchable raise, not an assert, so it's guarded only when the tag
   // holds a number.
   if (op != "Mult")
     guard_zero_division(
-      tagged_is_left
-        ? build_equal(lit_value, from_integer(BigInt(0), lit_value.type()))
-        : tagged_is_zero(tagged),
-      type_handler_.tagged_scalar_is_number(
-        build_member(tagged, "type_id", size_type())),
+      tagged_is_left ? equality2tc(lit_value, gen_zero(lit_value->type))
+                     : tagged_is_zero(tagged),
+      type_handler_.tagged_scalar_is_number(type_id_of(tagged)),
       location);
 
   return build_call_expr(
@@ -1656,7 +1654,7 @@ exprt dynamic_type_handler::build_div_literal(
     div_type,
     {tagged_addr,
      is_number_arg(tagged),
-     lit_value,
+     migrate_expr_back(lit_value),
      from_integer(BigInt(tagged_is_left ? 1 : 0), int_type()),
      float_type_id()});
 }
@@ -1730,26 +1728,24 @@ exprt dynamic_type_handler::build_add_tagged(const exprt &lhs, const exprt &rhs)
     converter_.symbol_table().find_symbol("c:@F@__python_scalar_add_obj_dyn");
   assert(add_func && "__python_scalar_add_obj_dyn not found in symbol table");
 
-  exprt lhs_type_id = build_member(lhs, "type_id", size_type());
-  exprt rhs_type_id = build_member(rhs, "type_id", size_type());
-  exprt str_type_id =
-    type_handler_.tagged_scalar_type_id(pointer_typet(char_type()));
-  exprt lhs_is_str =
-    build_typecast(build_equal(lhs_type_id, str_type_id), int_type());
-  exprt rhs_is_str =
-    build_typecast(build_equal(rhs_type_id, str_type_id), int_type());
+  const typet str_type = pointer_typet(char_type());
+  const auto is_str_arg = [&](const exprt &tagged) {
+    return migrate_expr_back(typecast2tc(
+      int_type2(),
+      type_handler_.tagged_scalar_has_type(type_id_of(tagged), str_type)));
+  };
 
   return build_call_expr(
     *add_func,
     type_handler_.get_tagged_object_type(),
     {build_address_of(lhs),
      is_number_arg(lhs),
-     lhs_is_str,
+     is_str_arg(lhs),
      build_address_of(rhs),
      is_number_arg(rhs),
-     rhs_is_str,
+     is_str_arg(rhs),
      type_handler_.tagged_scalar_type_id(long_long_int_type()),
-     str_type_id,
+     type_handler_.tagged_scalar_type_id(str_type),
      float_type_id()});
 }
 
@@ -1801,11 +1797,9 @@ exprt dynamic_type_handler::build_div_tagged(
   if (op != "Mult")
     guard_zero_division(
       tagged_is_zero(rhs),
-      build_and(
-        type_handler_.tagged_scalar_is_number(
-          build_member(lhs, "type_id", size_type())),
-        type_handler_.tagged_scalar_is_number(
-          build_member(rhs, "type_id", size_type()))),
+      and2tc(
+        type_handler_.tagged_scalar_is_number(type_id_of(lhs)),
+        type_handler_.tagged_scalar_is_number(type_id_of(rhs))),
       location);
 
   return build_call_expr(
@@ -1818,7 +1812,7 @@ exprt dynamic_type_handler::build_div_tagged(
      float_type_id()});
 }
 
-exprt dynamic_type_handler::operands_type_ok(
+expr2tc dynamic_type_handler::operands_type_ok(
   const std::string &op,
   const exprt &lhs,
   const exprt &rhs) const
@@ -1829,8 +1823,8 @@ exprt dynamic_type_handler::operands_type_ok(
   {
     const exprt &tagged = lhs_tagged ? lhs : rhs;
     const typet &literal_type = (lhs_tagged ? rhs : lhs).type();
-    exprt tagged_type_id = build_member(tagged, "type_id", size_type());
-    return build_or(
+    const expr2tc tagged_type_id = type_id_of(tagged);
+    return or2tc(
       type_utils::is_number_type(literal_type)
         ? type_handler_.tagged_scalar_is_number(tagged_type_id)
         : type_handler_.tagged_scalar_type_matches(
@@ -1838,26 +1832,25 @@ exprt dynamic_type_handler::operands_type_ok(
       unmodelled_str_operand(op, lhs, rhs));
   }
 
-  exprt lhs_type_id = build_member(lhs, "type_id", size_type());
-  exprt rhs_type_id = build_member(rhs, "type_id", size_type());
-  exprt lhs_is_num = type_handler_.tagged_scalar_is_number(lhs_type_id);
-  exprt rhs_is_num = type_handler_.tagged_scalar_is_number(rhs_type_id);
-  exprt both_num = build_and(lhs_is_num, rhs_is_num);
+  const expr2tc lhs_type_id = type_id_of(lhs);
+  const expr2tc rhs_type_id = type_id_of(rhs);
+  const expr2tc lhs_is_num = type_handler_.tagged_scalar_is_number(lhs_type_id);
+  const expr2tc rhs_is_num = type_handler_.tagged_scalar_is_number(rhs_type_id);
+  const expr2tc both_num = and2tc(lhs_is_num, rhs_is_num);
   if (op != "Add" && is_tagged_arithmetic(op))
-    return build_or(both_num, unmodelled_str_operand(op, lhs, rhs));
+    return or2tc(both_num, unmodelled_str_operand(op, lhs, rhs));
   if (op == "Add")
   {
-    exprt str_type_id =
-      type_handler_.tagged_scalar_type_id(pointer_typet(char_type()));
-    return build_or(
+    const typet str_type = pointer_typet(char_type());
+    return or2tc(
       both_num,
-      build_and(
-        build_equal(lhs_type_id, str_type_id),
-        build_equal(rhs_type_id, str_type_id)));
+      and2tc(
+        type_handler_.tagged_scalar_has_type(lhs_type_id, str_type),
+        type_handler_.tagged_scalar_has_type(rhs_type_id, str_type)));
   }
-  return build_and(
-    build_equal(lhs_is_num, rhs_is_num),
-    build_or(lhs_is_num, build_equal(lhs_type_id, rhs_type_id)));
+  return and2tc(
+    equality2tc(lhs_is_num, rhs_is_num),
+    or2tc(lhs_is_num, equality2tc(lhs_type_id, rhs_type_id)));
 }
 
 void dynamic_type_handler::guard_type_error(
@@ -1882,12 +1875,12 @@ void dynamic_type_handler::guard_type_error(
       ? "comparison not supported between these types"
       : "unsupported operand type(s) for " + symbol->second;
   converter_.emit_guarded_raise(
-    build_not(operands_type_ok(op, lhs, rhs)), "TypeError", message, location);
+    not2tc(operands_type_ok(op, lhs, rhs)), "TypeError", message, location);
 }
 
 void dynamic_type_handler::guard_zero_division(
-  const exprt &is_zero,
-  const exprt &type_ok,
+  const expr2tc &is_zero,
+  const expr2tc &type_ok,
   const locationt &location)
 {
   exprt raise = converter_.get_exception_handler().gen_exception_raise(
@@ -1895,7 +1888,7 @@ void dynamic_type_handler::guard_zero_division(
   code_expressiont throw_code(raise);
 
   code_ifthenelset guard;
-  guard.cond() = build_and(type_ok, is_zero);
+  guard.cond() = migrate_expr_back(and2tc(type_ok, is_zero));
   guard.then_case() = std::move(throw_code);
   guard.location() = location;
   guard.location().property("skipped");
@@ -1907,28 +1900,25 @@ exprt dynamic_type_handler::build_isinstance_check(
   const std::string &type_name,
   bool type_is_user_class) const
 {
-  exprt tagged_type_id = build_member(tagged, "type_id", size_type());
+  const expr2tc type_id = type_id_of(tagged);
 
   if (type_name == "bool")
-    return build_equal(
-      tagged_type_id, type_handler_.tagged_scalar_type_id(bool_type()));
+    return migrate_expr_back(
+      type_handler_.tagged_scalar_has_type(type_id, bool_type()));
 
   // len() results are stored with size_t's type_id.
   if (type_name == "int")
-    return build_or(
-      type_handler_.tagged_scalar_type_matches(
-        tagged_type_id, long_long_int_type()),
-      build_equal(
-        tagged_type_id, type_handler_.tagged_scalar_type_id(size_type())));
+    return migrate_expr_back(or2tc(
+      type_handler_.tagged_scalar_type_matches(type_id, long_long_int_type()),
+      type_handler_.tagged_scalar_has_type(type_id, size_type())));
 
   if (type_name == "float")
-    return build_equal(
-      tagged_type_id, type_handler_.tagged_scalar_type_id(double_type()));
+    return migrate_expr_back(
+      type_handler_.tagged_scalar_has_type(type_id, double_type()));
 
   if (type_name == "str")
-    return build_equal(
-      tagged_type_id,
-      type_handler_.tagged_scalar_type_id(pointer_typet(char_type())));
+    return migrate_expr_back(type_handler_.tagged_scalar_has_type(
+      type_id, pointer_typet(char_type())));
 
   // object is Python's top type; every value is an instance of it.
   if (type_name == "object")

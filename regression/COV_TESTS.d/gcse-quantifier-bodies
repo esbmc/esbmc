@@ -1,0 +1,11 @@
+regression/esbmc/gcse_quantifier_forall_fail
+regression/esbmc/gcse_quantifier_exists
+regression/esbmc/gcse_quantifier_assign_fail
+regression/esbmc/gcse_quantifier_assume_fail
+regression/esbmc/gcse_quantifier_nested_fail
+regression/esbmc/gcse_quantifier_array_fail
+regression/esbmc-cpp/cpp/gcse_quantifier_lvalue_fail
+regression/esbmc/gcse_quantifier_available
+regression/esbmc/gcse_quantifier_candidate
+regression/esbmc/gcse_quantifier_pointer_fail
+regression/esbmc/gcse_short_circuit_first_operand
