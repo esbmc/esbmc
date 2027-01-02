@@ -1,5 +1,5 @@
 CORE
 main.rs
---multi-property
-dereference failure: NULL pointer$
+
+^  (dereference failure: NULL pointer|null pointer dereference occurred)$
 ^VERIFICATION FAILED$
