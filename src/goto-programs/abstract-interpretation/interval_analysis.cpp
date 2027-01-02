@@ -197,15 +197,18 @@ inline void instrument_symbol_constraints(
       symbol_constraints.push_back(tmp);
   }
 
+  if (symbol_constraints.empty())
+    return;
+  const auto at = it++;
   for (const expr2tc &guard : assumption_guards(symbol_constraints))
   {
     goto_programt::instructiont instruction;
     instruction.make_assumption(guard);
     instruction.inductive_step_instruction = config.options.is_kind();
-    instruction.location = it->location;
+    instruction.location = at->location;
     mark_bound(instruction);
-    instruction.function = it->function;
-    goto_function.body.insert_swap(it++, instruction);
+    instruction.function = at->function;
+    goto_function.body.insert_swap(at, instruction);
   }
 }
 
