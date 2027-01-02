@@ -99,37 +99,19 @@ expr2tc pointer_logict::object_rec(
     const std::vector<irep_idt> &member_names =
       struct_union_member_names(src->type);
 
-    assert(offset >= 0);
-
-    if (offset == 0) // the struct itself
+    if (offset <= 0) // the object itself, or before its start
       return src;
 
-    BigInt current_offset = 1;
-
-    assert(offset >= current_offset);
-
-    unsigned int idx = 0;
-    for (auto const &it : members)
+    for (size_t i = 0; i < members.size(); i++)
     {
-      assert(offset >= current_offset);
-
-      BigInt sub_size = type_byte_size(it);
-
-      if (sub_size == 0)
-        return src;
-
-      BigInt new_offset = current_offset + sub_size;
-      if (new_offset > offset)
-      {
-        // found it
-        expr2tc tmp = member2tc(it, src, member_names[idx]);
-        return object_rec(offset - current_offset, pointer_type, tmp);
-      }
-
-      assert(new_offset <= offset);
-      current_offset = new_offset;
-      assert(current_offset <= offset);
-      idx++;
+      const BigInt start = member_offset_bits(src->type, member_names[i]);
+      if (
+        offset * 8 >= start &&
+        offset * 8 < start + type_byte_size_bits(members[i]))
+        return object_rec(
+          offset - start / 8,
+          pointer_type,
+          member2tc(members[i], src, member_names[i]));
     }
   }
 
