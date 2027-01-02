@@ -1,2 +1,8 @@
 regression/esbmc/github_13756
 regression/esbmc/github_13756_fail
+regression/esbmc/github_13756_strncat
+regression/esbmc/github_13756_strncat_fail
+regression/esbmc/github_13756_strncpy
+regression/esbmc/github_13756_strncpy_fail
+regression/esbmc/github_13756_strncpy_padding_fail
+regression/esbmc/github_13756_own_strncpy
