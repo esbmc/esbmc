@@ -289,7 +289,9 @@ enum class rust_opt : uint32_t
   has_tag = 120,
   // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
   // strong count, which must not be zero. Asserted.
-  rc_strong = 121
+  rc_strong = 121,
+  // Whether the raw pointers lhs and rhs point into one object.
+  same_object = 122
 };
 
 template <typename T>

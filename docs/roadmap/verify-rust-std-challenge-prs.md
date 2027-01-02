@@ -5562,6 +5562,41 @@ challenges' crates were not compared, and CBMC was not run on the crates again.
 
 Next: `from_slice` of any length for `Rc` and `Arc` (Ch26, Ch27), whose crates have 2 or 3 elements.
 
+### Native Rust frontend: the alignment of heap allocations (esbmc#14659)
+
+Status: done in this PR (`vrs/fix-14659-heap-alignment`). Chosen by the rule that a wrong verdict outranks a missing feature: a heap object was taken to be
+aligned to 16 whatever its `Layout` asks, so a misaligned access to a buffer of the `Box`, `Rc`, `Arc`, `Vec` and `String` challenges read SUCCESSFUL.
+
+The allocation now carries the alignment of its layout to symex, which gives the object that and no more (`GlobalAlloc::alloc`). A whole packed struct
+read from or written to bytes of no alignment was reported as misaligned, also in C; that is fixed too, as a `Vec` of packed structs needs it.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `4ba53c7fc` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0,
+Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged; the crates of Ch8 copy it). The 1580 crates of Ch1 to 4, 6 to 8, 10, 13, 16 to 18 and 20 to 31 that name a
+heap type, plain `esbmc main.rs`, 5 s, 7 GB, 4 jobs:
+
+| Result (1580 crates) | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| expected verdict | 1436 (90.9%) | 1432 (90.6%) | 1382 (87.5%) |
+| wrong verdict | 0 | 0 | 0 |
+| no verdict in 5 s | 140 (8.9%) | 144 (9.1%) | 194 (12.3%) |
+| rejected | 4 (0.3%) | 4 (0.3%) | 4 (0.3%) |
+
+The 6 crates of Ch4 and Ch31 that have a verdict with only one of the two ESBMCs under Bitwuzla have the same one with both in 30 s (2 to 10 s each).
+So no Bitwuzla verdict of these crates rested on the false proof; master was not run under Z3. CBMC was not run on the crates again; "expected" is
+the verdict the generators give. Kani has the same gap (model-checking/kani#5129), so it is no reference here; Miri is.
+
+**Time.** With free low bits in the address of a byte buffer, core's check that the ranges of `copy_nonoverlapping` are disjoint, a distance of two addresses,
+became slow to solve: 4 fixtures ran out of time in CI under Z3. Ranges in two objects are now disjoint without it, as a pointer that is dangling or leaves
+its object is reported by the accesses of the copy. `string_write_user_error_pass` takes 1 s under Z3, against 14 s on master and 46 s without this. The table was measured before this change.
+
+**Bounded evidence, and what is not proved.** The crates are bounded as their entries say; no challenge is solved. In a crate without `unsafe` code an
+allocation is still over-aligned if the element of some `Vec` is lowered with more alignment than rustc gives it (`Option<bool>`: 8), and so is a `Box` of such
+a value.
+
+Found on the way: a `Vec` of an enum with one variant is a false alarm in a crate with `unsafe` code, on master too (esbmc#14665).
+
+Next: esbmc#14665, then the list of the next entry.
+
 ### Challenges 26, 27 and 29: slices of any length, copies of floats (PR vrs/float-copies-any-length)
 
 Status: done in this PR (`vrs/float-copies-any-length`, esbmc#14614), which also fixes esbmc#14633 and esbmc#14634. Named next by the entry above. The crates of these
