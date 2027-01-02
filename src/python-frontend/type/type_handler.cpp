@@ -401,6 +401,87 @@ std::string type_handler::get_var_type(const std::string &var_name) const
   return std::string();
 }
 
+std::string type_handler::get_stable_var_type(const std::string &var_name) const
+{
+  const std::string type = get_var_type(var_name);
+  if (type.empty())
+    return type;
+  const nlohmann::json function = json_utils::find_var_function(
+    var_name, converter_.current_ast_scope(), converter_.ast());
+  const nlohmann::json &scope = function.empty() ? converter_.ast() : function;
+  return binds_only_type(scope, var_name, type, true) ? type : "";
+}
+
+/// The type the value of the assignment @p stmt gives, taken from the value
+/// where it shows and otherwise from the annotation of an AnnAssign.
+std::string type_handler::assigned_type(
+  const nlohmann::json &stmt,
+  const nlohmann::json &value) const
+{
+  static const std::map<std::string, std::string> displays = {
+    {"List", "list"},
+    {"ListComp", "list"},
+    {"Tuple", "tuple"},
+    {"Dict", "dict"},
+    {"DictComp", "dict"},
+    {"Set", "set"},
+    {"SetComp", "set"},
+    {"JoinedStr", "str"}};
+  const std::string kind = value.value("_type", "");
+  const auto display = displays.find(kind);
+  if (display != displays.end())
+    return display->second;
+  if (kind == "Constant")
+    return value["value"].is_string() ? "str" : "constant";
+  if (kind == "Call" && json_utils::is_name(value["func"]))
+  {
+    const std::string callee = value["func"]["id"].get<std::string>();
+    if (
+      type_utils::is_builtin_type(callee) ||
+      json_utils::is_class(callee, converter_.ast()))
+      return callee;
+  }
+  if (stmt.value("_type", "") != "AnnAssign")
+    return "";
+  // list[int] is a list; list | None has no name here, as it may be None.
+  const std::string annotated =
+    json_utils::get_annotation_type_name(stmt["annotation"]);
+  return annotated.substr(0, annotated.find('['));
+}
+
+/// Whether every binding of @p name under @p node gives it @p type. @p scope
+/// marks the node of the scope the name is declared in; a scope nested in it
+/// binds the name only through global or nonlocal.
+bool type_handler::binds_only_type(
+  const nlohmann::json &node,
+  const std::string &name,
+  const std::string &type,
+  bool scope) const
+{
+  static const std::set<std::string> scopes = {
+    "FunctionDef", "AsyncFunctionDef", "ClassDef", "Lambda"};
+  const std::string kind = node.is_object() ? node.value("_type", "") : "";
+  if (!scope && scopes.contains(kind))
+    return node.value("name", "") != name &&
+           !json_utils::rebinds_outer(node, name);
+  if (
+    const nlohmann::json *value = json_utils::plain_assigned_value(node, name))
+    return assigned_type(node, *value) == type &&
+           binds_only_type(*value, name, type, false);
+  if (kind == "AugAssign" && json_utils::is_name(node["target"], name))
+    return binds_only_type(node["value"], name, type, false);
+  // A parameter of the scope declares the type.
+  if (kind == "arg")
+    return true;
+  if (kind == "Name" || kind == "alias")
+    return json_utils::count_name_bindings(node, name) == 0;
+  if (!scope && json_utils::binds_by_field(node, kind, name) != 0)
+    return false;
+  return std::all_of(node.begin(), node.end(), [&](const nlohmann::json &c) {
+    return !c.is_structured() || binds_only_type(c, name, type, false);
+  });
+}
+
 std::string
 type_handler::get_var_classname(const nlohmann::json &value_node) const
 {
@@ -1386,30 +1467,37 @@ exprt type_handler::tagged_scalar_type_id(const typet &type) const
   return type_id;
 }
 
-exprt type_handler::tagged_scalar_type_matches(
-  const exprt &tagged_type_id,
+expr2tc type_handler::tagged_scalar_has_type(
+  const expr2tc &tagged_type_id,
+  const typet &type) const
+{
+  return equality2tc(
+    tagged_type_id,
+    from_integer(
+      BigInt(std::hash<std::string>{}(element_type_name(type))), size_type2()));
+}
+
+expr2tc type_handler::tagged_scalar_type_matches(
+  const expr2tc &tagged_type_id,
   const typet &literal_type) const
 {
   const type2tc probe = python_expr::scalar_probe_type(literal_type);
   if (
     !is_bool_type(probe) && !is_signedbv_type(probe) &&
     !is_unsignedbv_type(probe))
-    return python_expr::build_equal(
-      tagged_type_id, tagged_scalar_type_id(literal_type));
+    return tagged_scalar_has_type(tagged_type_id, literal_type);
 
-  exprt int_id = tagged_scalar_type_id(long_long_int_type());
-  exprt bool_id = tagged_scalar_type_id(bool_type());
-  return python_expr::build_or(
-    python_expr::build_equal(tagged_type_id, int_id),
-    python_expr::build_equal(tagged_type_id, bool_id));
+  return or2tc(
+    tagged_scalar_has_type(tagged_type_id, long_long_int_type()),
+    tagged_scalar_has_type(tagged_type_id, bool_type()));
 }
 
-exprt type_handler::tagged_scalar_is_number(const exprt &tagged_type_id) const
+expr2tc
+type_handler::tagged_scalar_is_number(const expr2tc &tagged_type_id) const
 {
-  return python_expr::build_or(
+  return or2tc(
     tagged_scalar_type_matches(tagged_type_id, long_long_int_type()),
-    python_expr::build_equal(
-      tagged_type_id, tagged_scalar_type_id(double_type())));
+    tagged_scalar_has_type(tagged_type_id, double_type()));
 }
 
 exprt type_handler::tagged_scalar_byte_size(const exprt &value) const
