@@ -1927,16 +1927,19 @@ VERIFICATION FAILED
                     extra=(),
                     per_claim="",
                     program="int main() { return 0; }\n",
-                    large_step=None):
+                    large_step=None,
+                    unrolled=""):
         """Run the wrapper on a stand-in esbmc that answers a run with the leak
         check with `second`, or with `large_step` when given and k grows by a
-        factor, a per-claim one with `per_claim` and any other with `first`. A
-        per-claim run tags its witnesses as ESBMC does."""
+        factor, a per-claim one with `per_claim`, one that unrolls named loops
+        with `unrolled` and any other with `first`. A per-claim run tags its
+        witnesses as ESBMC does."""
         large_step = second if large_step is None else large_step
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
                                ("task.c", program), ("yml", self.YAML), ("graphml", self.GRAPHML),
-                               ("per_claim.out", per_claim), ("large_step.out", large_step)):
+                               ("per_claim.out", per_claim), ("large_step.out", large_step),
+                               ("unrolled.out", unrolled)):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
@@ -1946,6 +1949,7 @@ VERIFICATION FAILED
                         ' cat large_step.out; exit ;;'
                         ' *--memory-leak-check*) cat second.out; exit ;;'
                         ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
+                        ' *--unwindsetname*) out=unrolled tag= ;;'
                         ' *) out=first tag= ;; esac\n'
                         'cat $out.out\n'
                         'grep -q "VERIFICATION FAILED" $out.out || exit 0\n'
@@ -2159,6 +2163,99 @@ class ShallowFalsificationTest(unittest.TestCase):
                                                 wrapper.Property.reach, os.devnull, "witness", None,
                                                 time_limit)
             self.assertEqual(run.call_args.args[1], expected)
+
+
+class UnrolledFillsTest(unittest.TestCase):
+    """An unreach-call task whose helpers fill objects with nondet values gets a
+    round that unrolls those loops completely before the main run."""
+
+    REACH = LeakFreeRoundTest.REACH
+    YAML = LeakFreeRoundTest.YAML
+    GRAPHML = LeakFreeRoundTest.GRAPHML
+    SUCCESSFUL = LeakFreeRoundTest.SUCCESSFUL
+    VIOLATION = ShallowFalsificationTest.VIOLATION
+    run_wrapper = LeakFreeRoundTest.run_wrapper
+    # The shapes of sv-benchmarks' intel-tdx-module/*_havoc_object.i.
+    FILLS = ("void fill(unsigned char (*dest)[], int dim0) {\n"
+             "    for (int i = 0; i < dim0; i++) {\n"
+             "        (*dest)[i] = __VERIFIER_nondet_uchar();\n    }\n}\n"
+             "void havoc(void* base, unsigned int size) {\n"
+             "    for (int i = 0; i < size; i++) {\n"
+             "        *((char*)base + i) = TDXFV_NONDET_uint8t();\n    }\n}\n")
+    MAIN = "int main() { return 0; }\n"
+
+    def fills(self, source):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write(source)
+            f.flush()
+            return wrapper.nondet_fill_functions(f.name)
+
+    def test_a_loop_that_stores_nondet_values_is_found(self):
+        self.assertEqual(self.fills(self.FILLS + self.MAIN), ["fill", "havoc"])
+
+    def test_other_functions_are_not_found(self):
+        fill = self.FILLS[:self.FILLS.index("void havoc")]
+        for old, new in (("__VERIFIER_nondet_uchar()", "0"), ("i < dim0", "i < 8"), ("i < dim0",
+                                                                                     "i <= dim0"),
+                         ("int i = 0", "int i = 1"), ("(*dest)[i] =", "while (1) (*dest)[i] ="),
+                         ("    }\n}", "    }\n    done();\n}"), ("void fill", "/* void fill"),
+                         ("for (int", "if (dim0) for (int")):
+            self.assertIn(old, fill)
+            self.assertEqual(self.fills(fill.replace(old, new) + "/* */" + self.MAIN), [], new)
+
+    def test_the_round_drops_the_ranges_and_unrolls_the_fills(self):
+        _, calls, _ = self.run_wrapper("", "", self.REACH, program=self.FILLS + self.MAIN)
+        self.assertEqual(len(calls), 4)
+        self.assertNotIn("--interval-analysis", calls[2])
+        self.assertEqual(
+            calls[2],
+            wrapper.INTERVAL_FLAG.sub("", calls[3]).replace(wrapper.strategy_flags("kinduction"),
+                                                            "--incremental-bmc ") +
+            " --unwindsetname fill:0:0,havoc:0:0 --memlimit " + wrapper.NONDET_FILL_MEMLIMIT)
+
+    def test_an_answer_is_kept(self):
+        for unrolled, expected in ((self.SUCCESSFUL, "TRUE"), (self.VIOLATION, "FALSE_REACH")):
+            verdict, calls, _ = self.run_wrapper("",
+                                                 "",
+                                                 self.REACH,
+                                                 program=self.FILLS + self.MAIN,
+                                                 unrolled=unrolled)
+            self.assertEqual(verdict, expected)
+            self.assertEqual(len(calls), 3)
+
+    def test_no_answer_goes_on_to_the_main_run(self):
+        for unrolled in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
+            verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL,
+                                                 "",
+                                                 self.REACH,
+                                                 program=self.FILLS + self.MAIN,
+                                                 unrolled=unrolled)
+            self.assertEqual(verdict, "TRUE")
+            self.assertEqual(len(calls), 4)
+            self.assertIn("--k-induction ", calls[3])
+
+    def test_other_runs_skip_it(self):
+        threads = "int main() { pthread_create(0, 0, f, 0); }\n"
+        overflow = "CHECK( init(main()), LTL(G ! overflow) )\n"
+        validation = ("--witness", "yml", "--validate-correctness-witness")
+        for prop, extra, program in ((self.REACH, (), self.MAIN), (self.REACH, (),
+                                                                   self.FILLS + threads),
+                                     (overflow, (), self.FILLS), (self.REACH, validation,
+                                                                  self.FILLS),
+                                     (self.REACH, ("-s", "incr"), self.FILLS)):
+            _, calls, _ = self.run_wrapper("", "", prop, extra, program=program)
+            self.assertFalse(any("--unwindsetname" in call for call in calls))
+
+    def test_a_short_time_limit_shortens_the_round(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".i") as f:
+            f.write(self.FILLS)
+            f.flush()
+            for time_limit, expected in ((900, wrapper.NONDET_FILL_TIMEOUT), (40, 10)):
+                with mock.patch.object(wrapper, "run", return_value=b"") as run:
+                    wrapper.verify_with_unrolled_fills("esbmc --k-induction ", "kinduction",
+                                                       wrapper.Property.reach, f.name, None,
+                                                       time_limit)
+                self.assertEqual(run.call_args.args[1], expected)
 
 
 class StaticRaceCheckTest(unittest.TestCase):

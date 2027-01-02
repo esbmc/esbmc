@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --unwindsetname fill:0:0 --no-bounds-check --no-pointer-check
+^Solution found by the forward condition; all states are reachable \(k = 1\)$
+^VERIFICATION SUCCESSFUL$
