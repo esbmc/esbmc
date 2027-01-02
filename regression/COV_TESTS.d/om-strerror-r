@@ -1,0 +1,4 @@
+regression/esbmc/strerror_r
+regression/esbmc/strerror_r_bounds_fail
+regression/esbmc/strerror_r_fail
+regression/esbmc/strerror_r_gnu_fail

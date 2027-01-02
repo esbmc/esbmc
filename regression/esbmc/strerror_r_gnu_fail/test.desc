@@ -1,0 +1,6 @@
+CORE
+main.c
+--i386-linux --64
+^  file .*main\.c line 9 column \d+ function main$
+the text may be elsewhere
+^VERIFICATION FAILED$

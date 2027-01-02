@@ -43,6 +43,16 @@ char *stpcpy(char *__ESBMC_restrict dst, const char *__ESBMC_restrict src);
 size_t strnlen(const char *s, size_t n);
 #endif
 
+/* _GNU_SOURCE selects a version that returns the text. POSIX's version goes by
+ * the name that glibc gives it, as the model of each has its own result type. */
+#if defined(__linux__) && defined(_GNU_SOURCE)
+char *strerror_r(int errnum, char *buf, size_t n);
+#elif !defined(_WIN32) && \
+  (!defined(__STRICT_ANSI__) || defined(_POSIX_C_SOURCE) || defined(_XOPEN_SOURCE))
+int __xpg_strerror_r(int errnum, char *buf, size_t n);
+#  define strerror_r __xpg_strerror_r
+#endif
+
 /* glibc declares these for _GNU_SOURCE only, so that another program can
  * define a function of the same name. */
 #if defined(_GNU_SOURCE) || defined(__APPLE__)

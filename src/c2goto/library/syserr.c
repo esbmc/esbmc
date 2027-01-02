@@ -1,5 +1,7 @@
 #include <stddef.h>
 
+void __VERIFIER_nondet_memory(void *mem, size_t size);
+
 // Linux error numbers end at EHWPOISON. glibc's messages for them fit in 64
 // bytes in the C locale; longer translations are not modelled.
 #define LAST_ERRNUM 133
@@ -30,6 +32,39 @@ __ESBMC_HIDE:;
   __ESBMC_atomic_end();
 
   return message;
+}
+
+/* Stores some text that fits into SIZE bytes. */
+static void __esbmc_store_message(char *buf, size_t size)
+{
+__ESBMC_HIDE:;
+  if (size == 0)
+    return;
+  __VERIFIER_nondet_memory(buf, size);
+  size_t end;
+  __ESBMC_assume(end < size);
+  buf[end] = '\0';
+}
+
+/* The version that _GNU_SOURCE selects need not use BUF. */
+char *strerror_r(int errnum, char *buf, size_t size)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return strerror(errnum);
+  __esbmc_store_message(buf, size);
+  return buf;
+}
+
+/* POSIX's strerror_r, by the name that glibc gives it. The result is 0 or an
+ * error number, for an unknown ERRNUM or a text that was cut. */
+int __xpg_strerror_r(int errnum, char *buf, size_t size)
+{
+__ESBMC_HIDE:;
+  __esbmc_store_message(buf, size);
+  int error = nondet_int();
+  __ESBMC_assume(error >= 0);
+  return error;
 }
 
 void error(int status, int errnum, const char *format, ...)
