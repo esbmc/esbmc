@@ -1,23 +1,17 @@
 #ifdef __clang__
 
-/* clang's <stddef.h> is documented as re-includable: a caller defines a
- * __need_* macro to pull in that one type, which is how <wchar.h> obtains
- * wint_t. A one-shot guard around this file makes every include after the
- * first a no-op and loses the requested type, so the guard covers only the
- * non-clang fallback and these names are set only for a plain include. */
-#if !defined(__need_ptrdiff_t) && !defined(__need_size_t) &&                   \
-  !defined(__need_wchar_t) && !defined(__need_NULL) &&                         \
-  !defined(__need_STDDEF_H_misc) && !defined(__need_max_align_t) &&            \
-  !defined(__need_offsetof) && !defined(__need_wint_t)
-#define __need_ptrdiff_t	/* ptrdiff_t */
-#define __need_size_t		/* size_t */
-#define __need_wchar_t		/* wchar_t */
-#define __need_NULL		/* NULL */
-#define __need_STDDEF_H_misc	/* offsetof() and max_align_t */
-#define __need_max_align_t   /* llvm 21: max_align_t */
-#define __need_offsetof   /* llvm 21: offestof() */
-#endif
+/* clang chooses what a plain include defines for the language, such as
+ * nullptr_t. <wchar.h> and others include it again with a __need_* macro to get
+ * one type, so a guard around this file must not stop the second include. */
 #include_next <stddef.h>
+
+/* In C++ the library adds nullptr_t to clang's header (C++17 21.2.1). Only
+ * once: clang cannot merge two source files that declare it again in
+ * extern "C", as <pthread.h> does by including <time.h>. */
+#if defined(__cplusplus) && __cplusplus >= 201103L && !defined(__ESBMC_NULLPTR_T)
+#define __ESBMC_NULLPTR_T
+typedef decltype(nullptr) nullptr_t;
+#endif
 
 #else
 #ifndef __ESBMC_HEADERS_STDDEF_H_
