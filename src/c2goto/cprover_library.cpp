@@ -371,9 +371,9 @@ static void generate_symbol_deps(
   const irept &irep,
   std::multimap<irep_idt, irep_idt> &deps)
 {
-  if (irep.id() == "argument")
+  if (irep.id() == exprt::argument)
     deps.emplace(name, irep.cmt_identifier());
-  else if (irep.id() == "symbol")
+  else if (irep.is_symbol())
   {
     deps.emplace(name, irep.identifier());
 
@@ -403,7 +403,7 @@ static void generate_symbol_deps(
    */
   forall_named_irep (irep_it, irep.get_named_sub())
   {
-    if (irep_it->second.id() == "symbol")
+    if (irep_it->second.is_symbol())
       deps.emplace(name, irep_it->second.identifier());
     else
       generate_symbol_deps(name, irep_it->second, deps);
