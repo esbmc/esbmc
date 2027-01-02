@@ -1175,12 +1175,11 @@ void python_converter::adopt_tagged_element(
 /// A str rebound to a str of another length holds a char*: a char array fits
 /// one length only, and retyping it would reinterpret the stores and the reads
 /// already emitted at the old length. So it holds one from its first str on,
-/// where \p rebound tells that others follow.
+/// where takes_other_strs() tells that others follow.
 void python_converter::adopt_array_type(
   symbolt &lhs_symbol,
   exprt &lhs,
-  exprt &rhs,
-  bool rebound)
+  exprt &rhs)
 {
   const typet &held = lhs_symbol.get_type();
   typet type = rhs.type();
@@ -1188,7 +1187,7 @@ void python_converter::adopt_array_type(
   if (
     type.is_array() && type_utils::is_string_type(type) &&
     ((bound && held != type && type_utils::is_string_type(held)) ||
-     (!bound && rebound && lhs.is_symbol())))
+     (!bound && lhs.is_symbol() && takes_other_strs(lhs_symbol, type))))
   {
     type = gen_pointer_type(char_type());
     rhs = string_handler_.get_array_base_address(rhs);
@@ -1382,7 +1381,7 @@ void python_converter::read_str_variable(
     // An attribute keeps its class's char * field, to which the store decays
     // the literal (#13046).
     if (!decays && lhs.id() != "member")
-      adopt_array_type(symbol, lhs, rhs, takes_other_strs(symbol, rhs.type()));
+      adopt_array_type(symbol, lhs, rhs);
   }
   if (lhs.type().is_pointer() && rhs.type().is_array())
     rhs =
