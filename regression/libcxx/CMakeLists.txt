@@ -2,11 +2,11 @@ include(FetchContent)
 
 # Only the test sources and support headers are needed.
 set(libcxx_version 21.1.3)
-FetchContent_Declare(libcxx_tests
+fetchcontent_declare(libcxx_tests
     URL "https://github.com/llvm/llvm-project/releases/download/llvmorg-${libcxx_version}/libcxx-${libcxx_version}.src.tar.xz"
     URL_HASH SHA256=598f301eda6ae83e0a9cb219933d01ac0a298c78d04f43a7d017a5b8b3346c71
     SOURCE_SUBDIR do-not-configure-libcxx)
-FetchContent_MakeAvailable(libcxx_tests)
+fetchcontent_makeavailable(libcxx_tests)
 
 set(test_root "${libcxx_tests_SOURCE_DIR}/test")
 set(discovery "${CMAKE_CURRENT_SOURCE_DIR}/discover.py")
