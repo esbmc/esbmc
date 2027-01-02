@@ -5805,3 +5805,8 @@ the table was measured with. Measured 2027-01-02 on this PR merged with master `
 
 Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
 verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.
+
+### Challenges 23, 25 and 27: copies of a symbolic length with several targets (PR vrs/copy-several-targets)
+
+Status: in progress (this PR). Ranked first by the entry above: 32 of the 180 crates of `scripts/vrs/any_length_vec_harnesses.py` stop at a copy whose destination may be one of several heap
+arrays (esbmc#14390), and the entry of esbmc#14739 names the same fallback for 18 `make_mut` crates of `Arc`.
