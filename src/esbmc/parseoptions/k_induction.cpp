@@ -779,6 +779,7 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("kind-base-cut-loops", "");
   options.set_option("kind-base-cut-loops-running", "");
   options.set_option("base-case-inside-loop", false);
+  options.set_option("base-case-weak-invariant", false);
 
   bmct bmc(goto_functions, options, context);
 
@@ -786,16 +787,19 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   switch (do_bmc(bmc))
   {
   case P_UNSATISFIABLE:
-    // start_bmc maps a counterexample against the invariant abstraction to
-    // UNSAT for the exit code; it does not refute the base case.
-    if (bmc.violates_only_the_abstraction())
-      break;
-    // Lets the inductive step at this k use the claims as its hypothesis
-    // (see goto-symex/engine/inductive_claims.cpp).
+    // Lets the inductive step at this k, or the diagnostic pass, use the claims
+    // as its hypothesis (see goto-symex/engine/inductive_claims.cpp).
     options.set_option(
       "kind-base-cut-loops",
       integer2string(k_step) + ":" +
         options.get_option("kind-base-cut-loops-running"));
+    // start_bmc maps a counterexample against the invariant abstraction to
+    // UNSAT for the exit code; it does not refute the base case.
+    if (bmc.violates_only_the_abstraction())
+    {
+      options.set_option("base-case-weak-invariant", true);
+      break;
+    }
     return tvt(tvt::TV_FALSE);
 
   case P_ERROR:
@@ -974,7 +978,11 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   goto_functionst &goto_functions,
   const uint64_t &k_step)
 {
-  if (options.get_bool_option("disable-inductive-step"))
+  // A larger k may still violate a claim a weak loop invariant left unknown, so
+  // the step must not end the search. The diagnostic pass may prove the others.
+  if (
+    options.get_bool_option("disable-inductive-step") ||
+    options.get_bool_option("base-case-weak-invariant"))
     return tvt(tvt::TV_UNKNOWN);
 
   if (strtoul(cmdline.getval("max-inductive-step"), nullptr, 10) < k_step)
