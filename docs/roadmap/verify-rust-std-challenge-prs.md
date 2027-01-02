@@ -5851,12 +5851,13 @@ Plain `esbmc main.rs`, 7 GB, 2 jobs beside a build:
 | wrong verdict | 0 | 0 | 0 |
 | out of time | 0 | 0 | 7 (14.6%): `u128` (3), `str` (4) |
 
-CBMC was not run on these crates, for the reason in the entry of esbmc#14614. Kani 0.69.0 gives the expected verdict for 18 of the 22 new fixtures that it can decide (all but the leak); it has no check for the other 4 (see `COVERAGE.md`), in
+CBMC was not run on these crates, for the reason in the entry of esbmc#14614. Kani 0.69.0 gives the expected verdict for 19 of the 24 new fixtures given to it (all but the leak); it has no check for the other 5 (see `COVERAGE.md`), in
 which Miri reports undefined behaviour.
 
 **What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and a pointer that `into_raw`, `into_non_null` or their `_with_allocator` forms returned: the four functions
 keep the length and the elements and have no undefined behaviour that ESBMC checks. The 7 crates without a verdict under Z3 rest on Bitwuzla alone. **What is not.** A `dyn` and a struct with a slice tail, which stay rejected, a value with
-more than one element that is not zero, and that the bytes of a `str` are UTF-8. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
+more than one element that is not zero, that the bytes of a `str` are UTF-8, and that no second box is
+made from the pointer: that is reported only if both are dropped (esbmc#14657). The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC
 `--binary` workflow, as for Challenge 30.
 
 Next: esbmc#14390 if esbmc#14797 does not land; then, by the survey of esbmc#14723, `get_mut_unchecked` of a slice or `str` (Ch26 and Ch27, 4 crates) and the `dyn` forms of the raw-pointer functions (24).
