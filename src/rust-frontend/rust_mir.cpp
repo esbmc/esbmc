@@ -4105,7 +4105,9 @@ void convertert::call(const rust_terminatort &object)
 }
 
 // Whether running `function` may change memory other than its own locals or its
-// callees'. A write through a pointer counts, wherever it points.
+// callees'. A write through a pointer counts, wherever it points. The store of
+// the initial value of a static that cannot change, which each function that
+// reads one makes, does not.
 bool may_write_memory(const rust_mirt &mir, size_t function)
 {
   const auto effect = [](rust_opt op) {
@@ -4143,7 +4145,8 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
       const std::span path(dst.projection.data, dst.projection.size);
       return effect(object.op) ||
              (dst.is_local && dst.value < body.locals.size &&
-              body.locals.data[dst.value].is_static == 2) ||
+              body.locals.data[dst.value].is_static == 2 &&
+              !body.locals.data[dst.value].read_only) ||
              std::ranges::any_of(path, [](const rust_projectiont &step) {
                return step.kind == rust_projection_kindt::deref;
              });

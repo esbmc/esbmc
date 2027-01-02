@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::bump
+cannot use 'rust::bump': calls of it cannot be replaced, as it may write memory
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
