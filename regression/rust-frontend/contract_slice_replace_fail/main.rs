@@ -8,3 +8,4 @@ fn main() {
     let m = largest(&values);
     assert!(values[0] <= m && values[1] < m);
 }
+// esbmc-oracle: abstracted: the contract admits what the body does not do.

@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --k-induction --max-k-step 5
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+16\s+x is 1$
+^VERIFICATION FAILED$

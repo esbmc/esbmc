@@ -1,0 +1,5 @@
+CORE
+main.c
+--ltl test.ba-2.c -DLTL_PREFIX_BOUND=10 --k-induction-parallel --max-k-step 8
+^VERIFICATION UNKNOWN$
+^Final lowest outcome: LTL_SUCCEEDING$

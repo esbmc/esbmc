@@ -1,0 +1,6 @@
+CORE
+main.c
+--smtlib --smtlib-solver-prog ./fail-second.sh --k-induction-parallel --max-k-step 5
+REQUIRES posix_host z3_binary
+^ERROR: SMTLIB solver returned: .*late solver failure
+^VERIFICATION UNKNOWN$

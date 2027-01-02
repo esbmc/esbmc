@@ -1,0 +1,15 @@
+regression/k-induction/kind_lost_write
+regression/k-induction/kind_lost_write_branch_fail
+regression/k-induction/kind_lost_write_fail
+regression/k-induction/kind_lost_write_intrinsic_fail
+regression/k-induction/kind_lost_write_later_loop_fail
+regression/k-induction/kind_lost_write_list_fail
+regression/k-induction/kind_lost_write_memset_fail
+regression/k-induction/kind_lost_write_multi_property_fail
+regression/k-induction/kind_lost_write_never_target
+regression/k-induction/kind_lost_write_result_fail
+regression/k-induction/kind_lost_write_shared_callee_fail
+regression/k-induction/kind_lost_write_unchecked_havoc_fail
+regression/k-induction/kind_lost_write_undefined_function_fail
+regression/k-induction/kind_lost_write_undefined_function_global_fail
+regression/k-induction/kind_lost_write_union_fail
