@@ -1140,16 +1140,14 @@ find_var_in_function(const std::string &var_name, const JsonType &func_node)
   return get_var_node(var_name, func_node);
 }
 
+/// The innermost function on the path of @p function that declares
+/// @p var_name, or an empty node when the name is the module's.
 template <typename JsonType>
-const JsonType find_var_decl(
+JsonType find_var_function(
   const std::string &var_name,
   const std::string &function,
   const JsonType &ast)
 {
-  // If no function context, search in global scope
-  if (function.empty())
-    return get_var_node(var_name, ast);
-
   // Parse function path (e.g., "foo@F@bar" -> ["foo", "bar"])
   std::vector<std::string> function_path = split_function_path(function);
 
@@ -1166,17 +1164,22 @@ const JsonType find_var_decl(
     // Find the function node at this scope level
     JsonType func_node = find_function_by_path(ast, partial_path);
 
-    if (!func_node.empty())
-    {
-      // Search for variable in this function's scope
-      JsonType var = find_var_in_function(var_name, func_node);
-      if (!var.empty())
-        return var; // Found in this scope
-    }
+    if (
+      !func_node.empty() && !find_var_in_function(var_name, func_node).empty())
+      return func_node;
   }
+  return JsonType();
+}
 
-  // Fallback: search in global scope
-  return get_var_node(var_name, ast);
+template <typename JsonType>
+const JsonType find_var_decl(
+  const std::string &var_name,
+  const std::string &function,
+  const JsonType &ast)
+{
+  const JsonType func_node = find_var_function(var_name, function, ast);
+  return func_node.empty() ? get_var_node(var_name, ast)
+                           : find_var_in_function(var_name, func_node);
 }
 
 template <typename JsonType>

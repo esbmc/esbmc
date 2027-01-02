@@ -182,6 +182,11 @@ public:
   };
   before_element before_converting(const nlohmann::json &element) const;
 
+  /// @p value of the tuple element @p node, as an int when it is a len() call:
+  /// that is computed as a size_t, which would give (0, len(x)) another type
+  /// than (0, 0).
+  exprt length_as_int(const nlohmann::json &node, const exprt &value) const;
+
   /// Python reads an element before a later one runs. When the statements the
   /// later one planted may change an element of @p elems, binds those a call or
   /// they may change to temporaries, in order, ahead of them (#12771, #12911).

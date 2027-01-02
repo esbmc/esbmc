@@ -5177,8 +5177,8 @@ exprt python_list::check_mixed_element(
   const exprt item =
     list_at_call.is_symbol() ? list_at_call : bind_list_element(list_at_call);
   check_stored_type(
-    converter_.get_type_handler().tagged_scalar_is_number(
-      build_deref_member(item, "type_id", size_type())),
+    migrate_expr_back(converter_.get_type_handler().tagged_scalar_is_number(
+      build_deref_member2(item, "type_id", size_type2()))),
     converter_.get_location_from_decl(list_value_),
     *converter_.current_block);
   return item;

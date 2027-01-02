@@ -1398,10 +1398,10 @@ fn reaches<'tcx>(
 }
 // The fields of a union that ESBMC's `union_type2t` represents exactly: its
 // members overlap from offset 0 and its size is the largest member's, so only
-// scalars, `()` and arrays, tuples, structs and unions of integers, `bool`s and
-// `char`s are accepted, and only when rustc's layout has that size. A float
-// inside one of these is not: the solver has one NaN, so its bits would not be
-// kept.
+// scalars, `()`, enums without fields and arrays, tuples, structs and unions of
+// integers, `bool`s, `char`s and such enums are accepted, and only when rustc's
+// layout has that size. A float inside one of these is not: the solver has one
+// NaN, so its bits would not be kept.
 fn union_fields<'tcx>(
     tcx: TyCtxt<'tcx>,
     t: Ty<'tcx>,
@@ -1433,9 +1433,10 @@ fn union_fields<'tcx>(
     }
     (!fields.is_empty() && size_of(t)? == size).then_some(fields)
 }
-// Whether `t` is an integer, a `bool`, a `char` or an array, tuple, struct or
-// union of these that the frontend lays out as rustc does, with or without
-// padding.
+// Whether `t` is an integer (also one with a restricted range, as in `NonZero`
+// and `Duration`), a `bool`, a `char`, an enum without fields or an array, tuple,
+// struct or union of these that the frontend lays out as rustc does, with or
+// without padding.
 fn discrete_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     let env = ty::TypingEnv::fully_monomorphized();
     let Ok(t) = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t)) else {
@@ -1448,8 +1449,9 @@ fn discrete_data<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> bool {
     };
     match t.kind() {
         ty::Int(_) | ty::Uint(_) | ty::Bool | ty::Char => true,
-        ty::Array(element, _) => inner(*element),
+        ty::Pat(base, _) | ty::Array(base, _) => inner(*base),
         ty::Tuple(ts) => sized() && ts.iter().all(inner),
+        ty::Adt(def, _) if def.is_enum() => sized() && def.all_fields().next().is_none(),
         ty::Adt(..) if maybe_uninit(tcx, t) => false,
         ty::Adt(def, args) if def.is_union() => {
             def.all_fields()
@@ -3975,9 +3977,10 @@ fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     heap_layout(tcx, inner).filter(|_| !layout.is_zst())
 }
-// `Box::from_raw` of a sized `T` and its forms that take an allocator or a
-// `NonNull`: the caller's `unsafe` call, which asserts that the pointer is the
-// start of a heap object of `T`'s size and alignment.
+// `Box::from_raw` of a sized `T`, a slice or a `str`, and its forms that take an
+// allocator or a `NonNull`: the caller's `unsafe` call, which asserts that the
+// pointer is the start of a heap object of the value's size and alignment. A slice
+// of elements without values is rejected, as no check covers them.
 fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && matches!(
@@ -3987,9 +3990,16 @@ fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef
                 | "std::boxed::Box::<T>::from_non_null"
                 | "std::boxed::Box::<T, A>::from_non_null_in"
         )
-        && fn_args
-            .type_at(0)
-            .is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+        && {
+            let env = ty::TypingEnv::fully_monomorphized();
+            let t = fn_args.type_at(0);
+            t.is_str()
+                || t.is_sized(tcx, env)
+                || t.is_slice()
+                    && tcx
+                        .layout_of(env.as_query_input(slice_element(tcx, t)))
+                        .is_ok_and(|element| !element.is_uninhabited())
+        }
 }
 // How to drop a box of a sized `T` once its contents are dropped: one of a
 // zero-sized `T` owns no memory, whatever pointer it was made from.
@@ -11546,8 +11556,8 @@ fn lower<'tcx>(
                     }
                 }
                 // `Box::from_raw` takes the pointer `into_raw` returned: the
-                // start of a heap object of `T`'s size and alignment, or, for
-                // a zero-sized `T`, any aligned address that is not null, which
+                // start of a heap object of the value's size and alignment, or, for
+                // a value of no bytes, any aligned address that is not null, which
                 // `NonNull` checks. No box of a `T` without values is valid.
                 if let [pointer, ..] = &args[..] {
                     if ctx.user_unsafe && box_from_raw(tcx, id, fn_args) {
@@ -11569,19 +11579,35 @@ fn lower<'tcx>(
                         } else {
                             ctx.operand(&pointer.node)?
                         };
-                        let check = if layout.is_zst() {
-                            aligned(pointer, layout.align.abi)
+                        let (pointer, size) = if layout.is_sized() {
+                            let size = FfiOperand::bits(Type::U64, layout.size.bytes().into());
+                            (pointer, size)
                         } else {
-                            Statement {
-                                op: Op::BoxRaw,
-                                lhs: pointer,
-                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
-                                overflow: layout.size.bytes() as usize,
-                                ..Default::default()
-                            }
+                            let bytes = Ty::new_imm_ptr(tcx, tcx.types.u8);
+                            let size = ctx.slice_tail_size(boxed, pointer);
+                            let thin = ctx.build(bytes, 0, Op::Cast, pointer);
+                            let (Some(thin), Some(size)) = (thin, size) else {
+                                return ctx.fail(term.source_info.span, "call");
+                            };
+                            (thin, size)
                         };
                         ctx.flush(&mut stmts, line);
-                        stmts.push(Statement { line, ..check });
+                        if layout.is_zst() || !layout.is_sized() {
+                            let check = aligned(pointer, layout.align.abi);
+                            stmts.push(Statement { line, ..check });
+                        }
+                        if !layout.is_zst() {
+                            let operands = vec![size].into_boxed_slice();
+                            stmts.push(Statement {
+                                op: Op::BoxRaw,
+                                line,
+                                lhs: pointer,
+                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
+                                operands: Slice::from_slice(&operands),
+                                ..Default::default()
+                            });
+                            ctx.arena.borrow_mut().operands.push(operands);
+                        }
                     }
                 }
                 // `Vec::from_raw_parts` takes the parts of another `Vec`, or an
