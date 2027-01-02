@@ -2,6 +2,7 @@
 #include "python_list_internal.h"
 #include <python-frontend/python-dict/python_dict_handler.h>
 #include <algorithm>
+#include <cstdlib>
 #include <optional>
 
 using namespace python_expr;
@@ -39,13 +40,12 @@ list_position(const exprt &index, const exprt &len, bool may_be_negative)
   return build_typecast2(index, signed_size_type2());
 }
 
-static exprt normalize_positive_slice_bound_expr(
-  const exprt &bound,
-  const exprt &logical_len)
+static expr2tc
+normalize_positive_slice_bound(const exprt &bound, const expr2tc &logical_len)
 {
   const type2tc signed_t2 = signed_size_type2();
   const expr2tc bound2 = build_typecast2(bound, signed_t2);
-  const expr2tc len2 = build_typecast2(logical_len, signed_t2);
+  const expr2tc len2 = typecast2tc(signed_t2, logical_len);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc shifted = add2tc(signed_t2, len2, bound2);
   expr2tc normalized =
@@ -54,18 +54,18 @@ static exprt normalize_positive_slice_bound_expr(
     if2tc(signed_t2, lessthan2tc(normalized, zero), zero, normalized);
   expr2tc upper_clamped =
     if2tc(signed_t2, greaterthan2tc(lower_clamped, len2), len2, lower_clamped);
-  return build_typecast(migrate_expr_back(upper_clamped), size_type());
+  return typecast2tc(size_type2(), upper_clamped);
 }
 
 // A bound of a negative-step slice: a negative value counts from the end and
 // the result is clamped to [-1, len - 1], as in CPython's
 // PySlice_AdjustIndices.
-static exprt
-normalize_reverse_slice_bound_expr(const exprt &bound, const exprt &logical_len)
+static expr2tc
+normalize_reverse_slice_bound(const exprt &bound, const expr2tc &logical_len)
 {
   const type2tc signed_t2 = signed_size_type2();
   const expr2tc bound2 = build_typecast2(bound, signed_t2);
-  const expr2tc len2 = build_typecast2(logical_len, signed_t2);
+  const expr2tc len2 = typecast2tc(signed_t2, logical_len);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc minus_one = constant_int2tc(signed_t2, BigInt(-1));
   expr2tc last = sub2tc(signed_t2, len2, gen_one(signed_t2));
@@ -74,42 +74,42 @@ normalize_reverse_slice_bound_expr(const exprt &bound, const exprt &logical_len)
     if2tc(signed_t2, lessthan2tc(bound2, zero), shifted, bound2);
   expr2tc lower_clamped =
     if2tc(signed_t2, lessthan2tc(normalized, minus_one), minus_one, normalized);
-  return migrate_expr_back(
-    if2tc(signed_t2, greaterthan2tc(lower_clamped, last), last, lower_clamped));
+  return if2tc(
+    signed_t2, greaterthan2tc(lower_clamped, last), last, lower_clamped);
 }
 
 // Element count of a negative-step slice from its normalized bounds:
 // (start - stop - 1) / |step| + 1 when start > stop, otherwise 0.
-static exprt build_reverse_slice_length(
-  const exprt &start,
-  const exprt &stop,
+static expr2tc reverse_slice_length(
+  const expr2tc &start,
+  const expr2tc &stop,
   long long abs_step)
 {
   const type2tc signed_t2 = signed_size_type2();
-  const expr2tc start2 = build_typecast2(start, signed_t2);
-  const expr2tc stop2 = build_typecast2(stop, signed_t2);
+  const expr2tc start2 = typecast2tc(signed_t2, start);
+  const expr2tc stop2 = typecast2tc(signed_t2, stop);
   expr2tc gap =
     sub2tc(signed_t2, sub2tc(signed_t2, start2, stop2), gen_one(signed_t2));
   expr2tc count = add2tc(
     signed_t2,
     div2tc(signed_t2, gap, constant_int2tc(signed_t2, BigInt(abs_step))),
     gen_one(signed_t2));
-  return build_typecast(
-    migrate_expr_back(if2tc(
-      signed_t2, greaterthan2tc(start2, stop2), count, gen_zero(signed_t2))),
-    size_type());
+  return typecast2tc(
+    size_type2(),
+    if2tc(
+      signed_t2, greaterthan2tc(start2, stop2), count, gen_zero(signed_t2)));
 }
 
-static exprt
-build_nonnegative_slice_span(const exprt &lower, const exprt &upper)
+static expr2tc
+nonnegative_slice_span(const expr2tc &lower, const expr2tc &upper)
 {
   const type2tc signed_t2 = signed_size_type2();
-  const expr2tc lower2 = build_typecast2(lower, signed_t2);
-  const expr2tc upper2 = build_typecast2(upper, signed_t2);
+  const expr2tc lower2 = typecast2tc(signed_t2, lower);
+  const expr2tc upper2 = typecast2tc(signed_t2, upper);
   expr2tc zero = gen_zero(signed_t2);
   expr2tc diff = sub2tc(signed_t2, upper2, lower2);
   expr2tc span = if2tc(signed_t2, lessthan2tc(upper2, lower2), zero, diff);
-  return build_typecast(migrate_expr_back(span), size_type());
+  return typecast2tc(size_type2(), span);
 }
 
 python_list::element_storage python_list::untyped_storage() const
@@ -3847,44 +3847,23 @@ exprt python_list::handle_range_slice(
     }
 
     // For array types (local string literals), generate inline loop
-    auto to_size_expr = [&](const exprt &expr) -> exprt {
-      if (type_utils::scalar_kind(expr.type()) == size_type2())
-        return expr;
-      return build_typecast(expr, size_type());
-    };
-    // V.1k keystone: slice-bound size_type arithmetic built in IREP2. Every
-    // call site feeds size_type operands (process_bound, to_size_expr,
-    // array_len and logical_len all yield size_type), so operand and result
-    // widths match the size_type result — no reconciliation needed.
-    auto size_add = [](const exprt &lhs, const exprt &rhs) -> exprt {
-      return build_add(lhs, rhs, size_type());
-    };
-    auto size_sub = [](const exprt &lhs, const exprt &rhs) -> exprt {
-      return build_sub(lhs, rhs, size_type());
-    };
-    auto size_mul = [](const exprt &lhs, const exprt &rhs) -> exprt {
-      return build_mul(lhs, rhs, size_type());
-    };
-    auto size_div = [](const exprt &lhs, const exprt &rhs) -> exprt {
-      expr2tc l;
-      expr2tc r;
-      migrate_expr(lhs, l);
-      migrate_expr(rhs, r);
-      return migrate_expr_back(div2tc(size_type2(), l, r));
+    const type2tc size_t2 = size_type2();
+    auto to_size = [&](const expr2tc &e) -> expr2tc {
+      return !is_nil_expr(e) && e->type == size_t2 ? e
+                                                   : typecast2tc(size_t2, e);
     };
 
     // Determine element type and logical length
     typet elem_type;
-    exprt array_len;
-    exprt logical_len;
+    expr2tc logical_len;
 
     {
       const array_typet &src_type = to_array_type(resolved_array_type);
       elem_type = src_type.subtype();
-      array_len = to_size_expr(src_type.size());
+      const expr2tc array_len = to_size(migrate_expr(src_type.size()));
       // For char arrays (strings), exclude null terminator from logical length
       logical_len = type_utils::is_char_storage(elem_type)
-                      ? size_sub(array_len, gen_one(size_type()))
+                      ? sub2tc(size_t2, array_len, gen_one(size_t2))
                       : array_len;
     }
 
@@ -3892,51 +3871,52 @@ exprt python_list::handle_range_slice(
       return build_symbolic_step_slice(array, slice_node);
 
     // Process slice bounds (handles null, negative indices)
-    auto process_bound =
-      [&](const std::string &bound_name, const exprt &default_value) -> exprt {
+    auto process_bound = [&](
+                           const std::string &bound_name,
+                           const expr2tc &default_value) -> expr2tc {
       if (!slice_node.contains(bound_name) || slice_node[bound_name].is_null())
-        return to_size_expr(default_value);
+        return to_size(default_value);
 
       const auto &bound = slice_node[bound_name];
 
       exprt e = converter_.get_expr(bound);
       e = remove_function_calls_recursive(e, slice_node);
       if (!negative_step)
-        return normalize_positive_slice_bound_expr(e, logical_len);
-      return normalize_reverse_slice_bound_expr(e, logical_len);
+        return normalize_positive_slice_bound(e, logical_len);
+      return normalize_reverse_slice_bound(e, logical_len);
     };
 
     // Process bounds: defaults depend on step direction
-    exprt lower_expr;
-    exprt upper_expr;
+    expr2tc lower;
+    expr2tc upper;
     if (negative_step)
     {
       // Default lower = len - 1, default upper = -1 (before index 0).
-      lower_expr =
-        process_bound("lower", size_sub(logical_len, gen_one(size_type())));
-      upper_expr = process_bound("upper", from_integer(-1, signed_size_type()));
+      lower =
+        process_bound("lower", sub2tc(size_t2, logical_len, gen_one(size_t2)));
+      upper = process_bound("upper", from_integer(-1, signed_size_type2()));
     }
     else
     {
-      lower_expr = process_bound("lower", gen_zero(size_type()));
-      upper_expr = process_bound("upper", logical_len);
+      lower = process_bound("lower", gen_zero(size_t2));
+      upper = process_bound("upper", logical_len);
     }
 
     // Calculate slice length
-    exprt slice_len;
+    const long long abs_step = std::llabs(step_val);
+    const expr2tc step_size = from_integer(abs_step, size_t2);
+    expr2tc slice_len;
     if (negative_step)
-      slice_len = build_reverse_slice_length(lower_expr, upper_expr, -step_val);
-    else if (step_val != 1)
-    {
-      // For step > 1: length = ceil(max(upper - lower, 0) / step)
-      exprt range = build_nonnegative_slice_span(lower_expr, upper_expr);
-      exprt step_const = from_integer(step_val, size_type());
-      exprt step_minus_one = from_integer(step_val - 1, size_type());
-      slice_len = size_div(size_add(range, step_minus_one), step_const);
-    }
+      slice_len = reverse_slice_length(lower, upper, abs_step);
     else
     {
-      slice_len = build_nonnegative_slice_span(lower_expr, upper_expr);
+      slice_len = nonnegative_slice_span(lower, upper);
+      // For step > 1: length = ceil(max(upper - lower, 0) / step)
+      if (step_val != 1)
+        slice_len = div2tc(
+          size_t2,
+          add2tc(size_t2, slice_len, from_integer(step_val - 1, size_t2)),
+          step_size);
     }
 
     // Char-array slices (strings) keep a trailing null terminator so the
@@ -3945,7 +3925,7 @@ exprt python_list::handle_range_slice(
     // null element: len() counts elements there, so an extra slot would
     // over-count. Size the result accordingly.
     const bool needs_null_term = type_utils::is_char_storage(elem_type);
-    exprt result_size = slice_len;
+    expr2tc result_size = slice_len;
     if (step_info.literal)
     {
       const array_typet &src_type = to_array_type(resolved_array_type);
@@ -3959,7 +3939,7 @@ exprt python_list::handle_range_slice(
           std::optional<long long> static_slice_len = literal_slice_length(
             slice_node, source_len, step_val, &literal_start))
         {
-          result_size = from_integer(*static_slice_len, size_type());
+          result_size = from_integer(*static_slice_len, size_t2);
 
           if (
             std::optional<exprt> view_ptr = try_build_1d_pointer_view(
@@ -3974,12 +3954,8 @@ exprt python_list::handle_range_slice(
       }
     }
     if (needs_null_term)
-    {
-      // slice_len and the literal are both size_type (built above), so this is
-      // a clean IREP2 add (V.1k keystone).
-      result_size = build_add(slice_len, gen_one(size_type()), size_type());
-    }
-    array_typet result_type(elem_type, result_size);
+      result_size = add2tc(size_t2, slice_len, gen_one(size_t2));
+    array_typet result_type(elem_type, migrate_expr_back(result_size));
     // A slice of a bytes is a bytes.
     type_utils::set_cpp_type(
       result_type, type_utils::get_cpp_type(resolved_array_type));
@@ -3998,39 +3974,18 @@ exprt python_list::handle_range_slice(
     code_assignt idx_init(build_symbol(idx), gen_zero(size_type()));
     converter_.add_instruction(idx_init);
 
-    // idx is size_type; slice_len is built via size_add/sub/div (size_type),
-    // so both operands share width.
-    exprt cond = build_less_than(build_symbol(idx), slice_len);
+    const expr2tc idx2 = symbol_expr2tc(idx);
+    exprt cond = migrate_expr_back(lessthan2tc(idx2, slice_len));
 
     code_blockt body;
 
-    // Compute source index based on step direction
-    exprt src_idx;
-    if (negative_step)
-    {
-      // result[i] = array[lower - i] (for step=-1)
-      // For other negative steps: result[i] = array[lower - i * |step|]
-      if (step_val == -1)
-        src_idx = size_sub(to_size_expr(lower_expr), build_symbol(idx));
-      else
-      {
-        exprt abs_step = from_integer(-step_val, size_type());
-        src_idx = size_sub(
-          to_size_expr(lower_expr), size_mul(build_symbol(idx), abs_step));
-      }
-    }
-    else if (step_val != 1)
-    {
-      // result[i] = array[lower + i * step]
-      exprt step_const = from_integer(step_val, size_type());
-      src_idx = size_add(
-        to_size_expr(lower_expr), size_mul(build_symbol(idx), step_const));
-    }
-    else
-    {
-      // result[i] = array[lower + i]
-      src_idx = size_add(to_size_expr(lower_expr), build_symbol(idx));
-    }
+    // result[i] = array[lower + i * step]
+    const expr2tc first = to_size(lower);
+    const expr2tc distance =
+      abs_step == 1 ? idx2 : mul2tc(size_t2, idx2, step_size);
+    const exprt src_idx = migrate_expr_back(
+      negative_step ? sub2tc(size_t2, first, distance)
+                    : add2tc(size_t2, first, distance));
 
     exprt src = build_index(array, src_idx, elem_type);
     exprt dst = build_index(build_symbol(result), build_symbol(idx), elem_type);
@@ -4088,7 +4043,8 @@ exprt python_list::handle_range_slice(
     // Add null terminator at result[slice_len] (char-array slices only).
     if (needs_null_term)
     {
-      exprt null_pos = build_index(build_symbol(result), slice_len, elem_type);
+      exprt null_pos = build_index(
+        build_symbol(result), migrate_expr_back(slice_len), elem_type);
       code_assignt add_null(null_pos, gen_zero(elem_type));
       add_null.location() = std::move(location);
       converter_.add_instruction(add_null);

@@ -1371,6 +1371,18 @@ static void migrate_cpp_delete(const exprt &expr, std::vector<expr2tc> &args)
   }
 }
 
+/// The size of an allocation and, if it asks for one, its alignment.
+static void migrate_allocation(
+  const exprt &expr,
+  expr2tc &size,
+  std::vector<expr2tc> &arguments)
+{
+  migrate_expr(static_cast<const exprt &>(expr.cmt_size()), size);
+  const irept &align = expr.find("alloc_alignment");
+  if (align.is_not_nil())
+    migrate_expr(static_cast<const exprt &>(align), arguments.emplace_back());
+}
+
 // The parts of a cpp_new side effect that sideeffect2t has no field for.
 static void
 migrate_cpp_new(const exprt &expr, expr2tc &thesize, std::vector<expr2tc> &args)
@@ -2685,7 +2697,7 @@ void migrate_expr(const exprt &expr, expr2tc &new_expr_ref)
       // under --irep2-bodies when a side-effect appears in a type's size
       // expression (e.g. the VLA dimension `b[++a]`), migrated before
       // goto_convert lowers it. `thesize` stays nil there, which is correct.
-      migrate_expr(static_cast<const exprt &>(expr.cmt_size()), thesize);
+      migrate_allocation(expr, thesize, args);
 
     type2tc cmt_type =
       migrate_type(static_cast<const typet &>(expr.cmt_type()));
@@ -3971,7 +3983,9 @@ static void back_sideeffect_cpp_new(const sideeffect2t &ref2, exprt &theexpr)
 
 static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
 {
-  if (ref2.kind == sideeffect2t::allockind::function_call)
+  switch (ref2.kind)
+  {
+  case sideeffect2t::allockind::function_call:
   {
     // "Operand" is 1st op,
     exprt operand = migrate_expr_back(ref2.operand);
@@ -3980,13 +3994,11 @@ static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
     for (const auto &argument : ref2.arguments)
       args.copy_to_operands(migrate_expr_back(argument));
     theexpr.copy_to_operands(operand, args);
+    break;
   }
-  else if (ref2.kind == sideeffect2t::allockind::nondet)
-  {
-    ; // Do nothing
-  }
-  else if (ref2.kind == sideeffect2t::allockind::temporary_object)
-  {
+  case sideeffect2t::allockind::nondet:
+    break;
+  case sideeffect2t::allockind::temporary_object:
     // initializer-form (operands empty, initializer carries body) vs
     // 1-op form (single direct operand). Back-migration preserves the
     // invariant: arguments[0] → theexpr.initializer(), operand →
@@ -3995,26 +4007,29 @@ static void back_sideeffect_operands(const sideeffect2t &ref2, exprt &theexpr)
       theexpr.initializer(migrate_expr_back(ref2.arguments[0]));
     else if (!is_nil_expr(ref2.operand))
       theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
-  }
-  else if (ref2.kind == sideeffect2t::allockind::gcc_conditional_expression)
-  {
+    break;
+  case sideeffect2t::allockind::gcc_conditional_expression:
     // op0 = condition (in `operand`), op1 = false-branch (in arguments[0]).
     theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
     if (!ref2.arguments.empty())
       theexpr.copy_to_operands(migrate_expr_back(ref2.arguments[0]));
-  }
-  else if (
-    ref2.kind == sideeffect2t::allockind::cpp_delete ||
-    ref2.kind == sideeffect2t::allockind::cpp_delete_array)
+    break;
+  case sideeffect2t::allockind::cpp_delete:
+  case sideeffect2t::allockind::cpp_delete_array:
     back_sideeffect_cpp_delete(ref2, theexpr);
-  else if (
-    ref2.kind == sideeffect2t::allockind::cpp_new ||
-    ref2.kind == sideeffect2t::allockind::cpp_new_arr)
+    break;
+  case sideeffect2t::allockind::cpp_new:
+  case sideeffect2t::allockind::cpp_new_arr:
     back_sideeffect_cpp_new(ref2, theexpr);
-  else
-  {
-    exprt operand = migrate_expr_back(ref2.operand);
-    theexpr.copy_to_operands(operand);
+    break;
+  case sideeffect2t::allockind::malloc:
+  case sideeffect2t::allockind::realloc:
+    theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
+    if (!ref2.arguments.empty())
+      theexpr.add("alloc_alignment") = migrate_expr_back(ref2.arguments[0]);
+    break;
+  default:
+    theexpr.copy_to_operands(migrate_expr_back(ref2.operand));
   }
 }
 
