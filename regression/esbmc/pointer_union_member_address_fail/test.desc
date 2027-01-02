@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  p = .*&x\.both\.b$
+^VERIFICATION FAILED$

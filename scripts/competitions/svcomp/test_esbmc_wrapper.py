@@ -1649,16 +1649,16 @@ class PartialOrderVerdictTest(unittest.TestCase):
     else goes to the default command."""
 
     def test_verdicts_are_kept(self):
-        self.assertEqual(wrapper.partial_order_verdict("VERIFICATION SUCCESSFUL\n",
+        self.assertEqual(wrapper.conclusive_verdict("VERIFICATION SUCCESSFUL\n",
                                                        wrapper.Property.datarace),
                          wrapper.Result.success)
         race = ("Violated property:\n  file main.c line 7\n  W/W data race on x\n\n"
                 "VERIFICATION FAILED\n")
-        self.assertEqual(wrapper.partial_order_verdict(race, wrapper.Property.datarace),
+        self.assertEqual(wrapper.conclusive_verdict(race, wrapper.Property.datarace),
                          wrapper.Result.fail_race)
         reach = ("Violated property:\n  file main.c line 7\n  reach_error\n\n"
                  "VERIFICATION FAILED\n")
-        self.assertEqual(wrapper.partial_order_verdict(reach, wrapper.Property.reach),
+        self.assertEqual(wrapper.conclusive_verdict(reach, wrapper.Property.reach),
                          wrapper.Result.fail_reach)
 
     def test_no_verdict_falls_back(self):
@@ -1666,7 +1666,7 @@ class PartialOrderVerdictTest(unittest.TestCase):
                        "pthread_cond_timedwait yet, at file main.c line 11\n",
                        "ERROR: Timed out\n", "ERROR: Out of memory\n",
                        "ERROR: ESBMC exited abnormally (signal 6)\n", ""):
-            self.assertIsNone(wrapper.partial_order_verdict(output, wrapper.Property.reach))
+            self.assertIsNone(wrapper.conclusive_verdict(output, wrapper.Property.reach))
 
 
 class PartialOrderVerifyTest(unittest.TestCase):
@@ -1920,21 +1920,31 @@ VERIFICATION FAILED
     GRAPHML = ('<data key="specification">'
                'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
 
-    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=(), per_claim="",
-                    program="int main() { return 0; }\n"):
+    def run_wrapper(self,
+                    first,
+                    second,
+                    prop=MEMSAFETY,
+                    extra=(),
+                    per_claim="",
+                    program="int main() { return 0; }\n",
+                    large_step=None):
         """Run the wrapper on a stand-in esbmc that answers a run with the leak
-        check with `second`, a per-claim one with `per_claim` and any other with
-        `first`. A per-claim run tags its witnesses as ESBMC does."""
+        check with `second`, or with `large_step` when given and k grows by a
+        factor, a per-claim one with `per_claim` and any other with `first`. A
+        per-claim run tags its witnesses as ESBMC does."""
+        large_step = second if large_step is None else large_step
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
-                               ("task.c", program), ("yml", self.YAML),
-                               ("graphml", self.GRAPHML), ("per_claim.out", per_claim)):
+                               ("task.c", program), ("yml", self.YAML), ("graphml", self.GRAPHML),
+                               ("per_claim.out", per_claim), ("large_step.out", large_step)):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
                 f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--memory-leak-check*) cat second.out; exit ;;'
+                        f'case "$*" in *"{wrapper.LARGE_STEP_SEARCH}"*--memory-leak-check*)'
+                        ' cat large_step.out; exit ;;'
+                        ' *--memory-leak-check*) cat second.out; exit ;;'
                         ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
                         ' *) out=first tag= ;; esac\n'
                         'cat $out.out\n'
@@ -2028,8 +2038,33 @@ VERIFICATION FAILED
         self.assertEqual(len(calls), 2)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
         self.assertNotIn(wrapper.LEAK_FREE_SEARCH, calls[1])
-        self.assertIn("--k-step 2 ", calls[1])
-        self.assertNotIn("--memlimit", calls[1])
+
+    def test_the_large_step_round_changes_only_the_search_and_the_memory_cap(self):
+        for large_step in ("ERROR: Timed out\n", "ERROR: Out of memory\n",
+                           "VERIFICATION UNKNOWN\n"):
+            verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK, large_step=large_step)
+            self.assertEqual(verdict, "FALSE_MEMTRACK")
+            self.assertEqual(len(calls), 3)
+            self.assertIn("--k-step 2 ", calls[2])
+            self.assertNotIn("--memlimit", calls[2])
+            self.assertEqual(
+                calls[1], calls[2].replace("--k-step 2 ", wrapper.LARGE_STEP_SEARCH) +
+                " --memlimit " + wrapper.LARGE_STEP_MEMLIMIT)
+
+    def test_an_answer_of_the_large_step_round_is_kept(self):
+        for large_step, expected in ((self.SUCCESSFUL, "TRUE"), (self.LEAK, "FALSE_MEMTRACK"),
+                                     (self.DEREF, "FALSE_DEREF")):
+            verdict, calls, _ = self.run_wrapper("ERROR: Out of memory\n",
+                                                 "VERIFICATION UNKNOWN\n",
+                                                 large_step=large_step)
+            self.assertEqual(verdict, expected)
+            self.assertEqual(len(calls), 3)
+
+    def test_a_short_time_limit_shortens_the_large_step_round(self):
+        for time_limit, expected in ((900, wrapper.LARGE_STEP_TIMEOUT), (40, 10)):
+            with mock.patch.object(wrapper, "run", return_value=b"") as run:
+                wrapper.verify_with_large_steps("esbmc ", wrapper.Property.memory, None, time_limit)
+            self.assertEqual(run.call_args.args[1], expected)
 
     def test_a_violation_after_a_failed_assert_is_not_kept(self):
         failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
@@ -2053,13 +2088,16 @@ VERIFICATION FAILED
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
-        self.assertFalse(any(wrapper.LEAK_FREE_SEARCH in call for call in calls))
+        self.assertFalse(
+            any(search in call for search in (wrapper.LEAK_FREE_SEARCH, wrapper.LARGE_STEP_SEARCH)
+                for call in calls))
         _, calls, _ = self.run_wrapper("",
                                        self.DEREF,
                                        extra=("--witness", "witness.yml",
                                               "--validate-violation-witness"))
         self.assertEqual(len(calls), 1)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[0])
+        self.assertNotIn(wrapper.LARGE_STEP_SEARCH, calls[0])
 
 
 class ShallowFalsificationTest(unittest.TestCase):
