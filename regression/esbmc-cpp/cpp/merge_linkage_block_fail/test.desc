@@ -1,0 +1,5 @@
+CORE
+check.cpp
+main.cpp
+^VERIFICATION FAILED$
+^ *x is 2$
