@@ -169,9 +169,7 @@ expr2tc goto_symext::create_dynamic_memory_symbol(
   return object;
 }
 
-/** Whether an array lambda that later reads do not reduce can be encoded: it
- *  takes a quantifier, and the array flattener cannot merge it. */
-static bool encodes_array_lambdas(const optionst &options)
+bool goto_symext::encodes_array_lambdas(const optionst &options)
 {
   const std::string solver = effective_solver_name(options);
   return !options.get_bool_option("array-flattener") &&
