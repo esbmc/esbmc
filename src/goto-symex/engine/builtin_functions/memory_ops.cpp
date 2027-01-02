@@ -855,8 +855,7 @@ static expr2tc copy_aggregate(
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
 }
 
-// gen_byte_memcpy, or the float copy when it declines. The former has no masks
-// for a part of a float.
+// gen_byte_memcpy, or the float copy when it declines.
 static expr2tc copy_primitive(
   const expr2tc &dst,
   uint64_t dst_offset,
@@ -864,8 +863,20 @@ static expr2tc copy_primitive(
   uint64_t src_offset,
   uint64_t n)
 {
-  if (src->type == dst->type && lacks_byte_model(dst->type))
-    return expr2tc();
+  // gen_byte_memcpy's shifts and masks are only defined on integers.
+  if (src->type == dst->type && lacks_byte_model(src->type))
+  {
+    const type2tc bits = get_uint_type(src->type->get_width());
+    return bitcast2tc(
+      dst->type,
+      goto_symex_utils::gen_byte_memcpy(
+        bitcast2tc(bits, src),
+        bitcast2tc(bits, dst),
+        n,
+        src_offset,
+        dst_offset));
+  }
+
   expr2tc result =
     goto_symex_utils::gen_byte_memcpy(src, dst, n, src_offset, dst_offset);
   return result ? result : copy_into_float(dst, dst_offset, src, src_offset, n);
@@ -2546,7 +2557,7 @@ void goto_symext::intrinsic_havoc_object(
 
   internal_deref_items.clear();
   expr2tc deref = dereference2tc(get_empty_type(), call.operands[0]);
-  dereference(deref, dereferencet::INTERNAL, !checked);
+  dereference(deref, dereferencet::INTERNAL_HAVOC, !checked);
   for (const auto &item : internal_deref_items)
   {
     if (checked)
