@@ -1,0 +1,14 @@
+regression/k-induction/kind_lost_read
+regression/k-induction/kind_lost_read_aggregate_fail
+regression/k-induction/kind_lost_read_assumed_fail
+regression/k-induction/kind_lost_read_callee_fail
+regression/k-induction/kind_lost_read_condition_fail
+regression/k-induction/kind_lost_read_fail
+regression/k-induction/kind_lost_read_kept_target
+regression/k-induction/kind_lost_read_member_fail
+regression/k-induction/kind_lost_read_memcpy_fail
+regression/k-induction/kind_lost_read_multi_property_fail
+regression/k-induction/kind_lost_read_printf_fail
+regression/k-induction/kind_lost_read_settled_fail
+regression/k-induction/kind_lost_read_skipped_fail
+regression/k-induction/kind_lost_read_union_fail

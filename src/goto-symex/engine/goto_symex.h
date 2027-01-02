@@ -2212,6 +2212,9 @@ protected:
   /** may_stay_unresolved of the instruction symex_step runs; an intrinsic runs
    *  with source.pc already past its call. */
   bool step_may_stay_unresolved = false;
+  /** Whether the inductive step has havoced what may hold an address. Until
+   *  then it resolves each pointer as the base case does. */
+  bool step_havoced_address = false;
 
   /** The objects assigned so far, on any path, to the variable that says which
    *  object the Rust frontend's tracked byte is in. */
@@ -2300,7 +2303,10 @@ protected:
 
   void dereference_assume(const guard2tc &guard) override;
 
-  void unresolved_write(const guard2tc &guard) override;
+  void
+  unresolved_access(const guard2tc &guard, bool reads, bool writes) override;
+
+  bool assumes_read_claims() const override;
 
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;

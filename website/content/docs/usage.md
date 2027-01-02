@@ -695,10 +695,10 @@ raises it by at most N; after any other base case k grows by `--k-step`. With
 is still found at k = 2. The limit N is there because memory use grows with k
 ([#13762](https://github.com/esbmc/esbmc/issues/13762)).
 
-Under `--no-pointer-check`, the inductive step fails at a write through a pointer
-whose target a loop may have changed beyond what ESBMC tracks, such as two heap
-pointers swapped in a loop. With `--multi-property` it is disabled there. The base
-case and the forward condition still run.
+The inductive step fails at a read through a pointer whose target a loop may have
+changed beyond what ESBMC tracks, such as two heap pointers swapped in a loop. Under
+`--no-pointer-check` it fails at a write through one instead. With `--multi-property`
+it is disabled there. The base case and the forward condition still run.
 
 Under `--k-induction`, `--bidirectional` carries each failed inductive step
 into the next. When the step's counterexample violates an assertion inside a

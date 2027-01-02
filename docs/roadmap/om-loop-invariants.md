@@ -16,19 +16,20 @@ times are indicative only.
 | 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
 | 0j | without pointer checks the invariant havoc loses later writes (soundness) | merged, #14737 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0k | writes the inductive step drops without pointer checks (soundness) | in review, branch `omi/kind-lost-write` |
+| 0k | writes the inductive step drops without pointer checks (soundness) | merged, #14761 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 | 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
 | 0g | an assumption on where a dereferenced pointer points (soundness) | merged, #14675 |
-| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | in review, branch `omi/kind-entry-assume-checks` |
+| 0m | reads whose target the inductive step lost (soundness) | in review, branch `omi/kind-lost-read` |
+| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | merged, #14796 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 0i | the inductive step of a loop bounded to one iteration (soundness) | merged, #14697 |
 | 4 | nested loops | not started; needs 2 |
-| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | in review, branch `omi/kind-parallel-unknown-base` |
+| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | merged, #14764 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 
 ## Findings
@@ -360,7 +361,9 @@ excludes no state the step has to cover:
 - The `ASSUME` also holds the exit tests that stay false at every later head. They
   contain no dereference (`head_guards`), so they have no check to lose.
 - The havoc has to cover every state at the head. Where it does not, the step is
-  already disabled (steps 0 to 0c).
+  already disabled (steps 0 to 0c). Where it covers the value of a pointer but loses
+  its object, symex checks no bounds at a read through it. Step 0m makes that read
+  fail. Before it, the check on the `ASSUME` was all that refuted some loops.
 
 The base case and the forward condition do not execute these instructions
 (`execution_state.cpp`).
@@ -560,6 +563,40 @@ k = 2 (`kind_lost_write*`). Two heap pointers swapped in a loop are enough.
   there the step proves too much with pointer checks on as well.
 - *For step 3.* A lockstep equality over pointers does not say which object they are
   in, so the pin has to cover heap pointers before it can gain anything here.
+
+**Step 0m. Reads lost by the inductive step.** The havoc leaves the same pointers
+without an object as in step 0k. Symex resolves a read through one to nothing, so it
+raised no bounds claim, only that the pointer is valid. That holds one byte past the
+end as well, and `--k-induction` proved loops that run off their object, at k = 2 or 3,
+with pointer checks on (`kind_lost_read*`).
+
+- *Fix.* The check of step 0k now covers reads: the step asserts that the pointer is in
+  an object it resolves, or NULL. With `--multi-property` the step is disabled instead.
+  Where the step would assume the claims of a read as hypotheses it raises none, as the
+  base case checked them against other objects. For a pointer kept in a union the
+  hypothesis was contradictory once the slicer had removed the object, and so proved
+  everything (`kind_lost_read_union_fail`).
+- *Exempt.* A read before the step havocs anything that may hold an address. Until then
+  the step resolves each pointer as the base case does, also one that a contract leaves
+  without an object (`function_contract/github_14696_inductive`).
+- *Argument.* The step gains assertions and loses assumptions, so it proves no more than
+  before. The base case and the forward condition are unchanged, and so is every bug
+  they find.
+- *Tried first.* Strengthening the "invalid pointer" claim itself is wrong. Symex ends a
+  path at a claim that is false, also when it skips the claim as already violated
+  (`kind_lost_read_settled_fail`) or turns it into an assumption
+  (`kind_lost_read_assumed_fail`). A later violation on that path was then lost.
+- *Cost.* A correct loop that only swaps two heap pointers and reads through them was
+  proved at k = 3 and is now `UNKNOWN`, as is one that reads through a pointer in an
+  array of structs. No existing test loses a proof: not in `k-induction`,
+  `k-induction-parallel`, `loop-invariants`, `termination` and `synth_loop_invariant_*`,
+  nor in 400 tests of other suites that induct (15 s), nor in 772 C tests that call a string, memory or output function, run with
+  `--k-induction --max-k-step 12` (8 s, Bitwuzla only).
+- *Since step 1.* A loop whose condition makes the read, such as `while (*v.p) v.p++`
+  over a heap object, was refuted only by the check that step 1 removed
+  (`kind_lost_read_condition_fail`).
+- *For step 3.* Giving heap pointers and array elements their object back would return
+  these proofs.
 
 **Step 4. Nested loops.** Acceptance: `strspn` from §2. First find out why its
 true invariant fails in the combined mode.

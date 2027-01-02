@@ -354,6 +354,7 @@ goto_symext &goto_symext::operator=(const goto_symext &sym)
   base_case = sym.base_case;
   forward_condition = sym.forward_condition;
   inductive_step = sym.inductive_step;
+  step_havoced_address = sym.step_havoced_address;
   first_loop = sym.first_loop;
   cut_loops = sym.cut_loops;
   base_case_cut_loops = sym.base_case_cut_loops;

@@ -441,6 +441,19 @@ static void havoc_modelled_writes(
     domain->havoc_written_arguments(call);
 }
 
+/// Whether k-induction inserted \p instruction to havoc what may hold an
+/// address.
+static bool havocs_address(const goto_programt::instructiont &instruction)
+{
+  if (!instruction.inductive_step_instruction)
+    return false;
+  if (!instruction.is_assign())
+    return instruction.is_function_call();
+  const type2tc &type = to_code_assign2t(instruction.code).target->type;
+  return !is_number_type(type) ||
+         type->get_width() >= config.ansi_c.pointer_width();
+}
+
 void goto_symext::symex_step(reachability_treet &art)
 {
   assert(!cur_state->call_stack.empty());
@@ -449,6 +462,7 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
   step_may_stay_unresolved = instruction.may_stay_unresolved;
+  step_havoced_address |= havocs_address(instruction);
 
   if (!cur_state->guard.is_false())
     cur_state->guard_assumed_false = false;
