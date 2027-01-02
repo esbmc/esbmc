@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+stopped
+function rust::stop
+^VERIFICATION FAILED$

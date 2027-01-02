@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 15\b
+assertion failed: op != Op::Halt
+^VERIFICATION FAILED$

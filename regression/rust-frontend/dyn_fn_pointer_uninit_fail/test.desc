@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^  (dereference failure: (NULL|invalid) pointer|read of uninitialised memory)$
+^VERIFICATION FAILED$

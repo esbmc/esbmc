@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+attempt to subtract with overflow
+function rust::sub
+^VERIFICATION FAILED$
