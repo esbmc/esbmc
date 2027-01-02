@@ -678,6 +678,13 @@ c_expr2stringt::convert_alloca(const exprt &src, unsigned &precedence)
   return dest;
 }
 
+std::string c_expr2stringt::convert_requested_alignment(const exprt &src)
+{
+  const irept &align = src.find("alloc_alignment");
+  return align.is_nil() ? ""
+                        : ", " + convert(static_cast<const exprt &>(align));
+}
+
 std::string
 c_expr2stringt::convert_realloc(const exprt &src, unsigned &precedence)
 {
@@ -694,6 +701,7 @@ c_expr2stringt::convert_realloc(const exprt &src, unsigned &precedence)
   dest += op0;
   dest += ", ";
   dest += size;
+  dest += convert_requested_alignment(src);
   dest += ')';
 
   return dest;
@@ -713,6 +721,7 @@ c_expr2stringt::convert_malloc(const exprt &src, unsigned &precedence)
   dest += convert((const typet &)src.cmt_type());
   dest += ", ";
   dest += op0;
+  dest += convert_requested_alignment(src);
   dest += ')';
 
   return dest;

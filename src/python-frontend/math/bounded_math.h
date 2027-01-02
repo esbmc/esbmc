@@ -1,8 +1,10 @@
 #pragma once
 
+#include <irep2/irep2.h>
 #include <nlohmann/json.hpp>
 #include <util/irep/expr.h>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -83,13 +85,11 @@ private:
   exprt gamma_family(const std::string &function, const exprt &x);
   exprt power(const exprt &a, const exprt &b, math_module module);
   exprt constant_power(double base, double exponent, math_module module);
-  exprt power_infinite_exponent(const exprt &x, const exprt &y);
-  exprt power_infinite_base(const exprt &x, const exprt &y, const exprt &odd);
-  exprt power_zero_base(const exprt &x, const exprt &y, const exprt &odd);
-  exprt power_magnitude(const exprt &a, const exprt &y, const exprt &regular);
-  exprt power_overflow(const exprt &a, const exprt &y, const exprt &m);
-  exprt power_literal_exponent(const exprt &a, const exprt &y, const exprt &m);
-  exprt relative_to(const exprt &product, const exprt &m, std::size_t steps);
+  expr2tc power_magnitude(
+    const expr2tc &a,
+    const expr2tc &y,
+    const std::optional<double> &exponent,
+    const expr2tc &regular);
   exprt hypot(const exprt &x, const exprt &y);
   exprt hypot_of_runtime(const std::vector<exprt> &args);
   exprt arctan2(const exprt &y, const exprt &x);
@@ -105,5 +105,10 @@ private:
     const exprt &condition,
     const std::string &exception,
     const std::string &message);
+  void raise_if(
+    const expr2tc &condition,
+    const std::string &exception,
+    const std::string &message);
   void assume(const exprt &condition);
+  void assume(const expr2tc &condition);
 };
