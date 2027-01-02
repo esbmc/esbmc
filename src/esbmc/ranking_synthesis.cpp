@@ -287,19 +287,21 @@ bool try_inline_pure_helper(
 /// helpers either no-op the property entirely (`__VERIFIER_assume` is
 /// `assume(c)` — a path filter that doesn't change state or whether the
 /// loop runs forever) or end the program via abort if the predicate
-/// fails (`__VERIFIER_assert`, `assert`, `reach_error`, `__assert_fail`,
-/// `abort`, `exit`). An execution that aborts is *terminating*, so for
-/// the termination property these are equivalent to a no-op: they
-/// neither preserve nor invent infinite executions, and their
-/// counterfactual (where the assert didn't fire) is the path the
+/// fails (`assert`, `reach_error`, `__assert_fail`, `abort`, `exit`, or a
+/// function that assigns nothing and returns or aborts). An execution that
+/// aborts is *terminating*, so for the termination property these are
+/// equivalent to a no-op: they neither preserve nor invent infinite executions,
+/// and their counterfactual (where the assert didn't fire) is the path the
 /// certifier already analyses.
 ///
 /// We let these survive `collect_straight_line` / Shape B's span
-/// collector so loop bodies of the form `foo(); __VERIFIER_assert(P);
+/// collector so loop bodies of the form `foo(); assert(P);
 /// bar();` are recognized — without this filter the certifier rejects
 /// every such loop and the user has to manually strip the assertions
 /// before analysis.
-bool is_termination_irrelevant_call(const goto_programt::instructiont &instr)
+bool is_termination_irrelevant_call(
+  const goto_programt::instructiont &instr,
+  const goto_functionst *goto_functions)
 {
   if (!instr.is_function_call())
     return false;
@@ -308,34 +310,16 @@ bool is_termination_irrelevant_call(const goto_programt::instructiont &instr)
     return false;
   irep_idt fname = to_symbol2t(c.function).thename;
   static const char *allowlist[] = {
-    "c:@F@__VERIFIER_assert",
     "c:@F@__VERIFIER_assume",
     "c:@F@assert",
     "c:@F@__assert_fail",
     "c:@F@reach_error",
     "c:@F@abort",
-    "c:@F@exit",
-    // SV-COMP's "assume(p) or terminate" pattern. The body either
-    // satisfies `p` (loop continues) or aborts (program terminates).
-    // Either way the loop's termination property is unaffected.
-    "c:@F@assume_abort_if_not"};
+    "c:@F@exit"};
   for (const char *nm : allowlist)
     if (fname == nm)
       return true;
-  return false;
-}
-
-/// Whether @p instr calls a library function that does not return.
-bool ends_program(const goto_programt::instructiont &instr)
-{
-  if (!instr.is_function_call())
-    return false;
-  const expr2tc &function = to_code_function_call2t(instr.code).function;
-  if (!is_symbol2t(function))
-    return false;
-  const irep_idt &name = to_symbol2t(function).thename;
-  return name == "c:@F@abort" || name == "c:@F@exit" ||
-         name == "c:@F@__assert_fail";
+  return goto_functions && call_has_no_effect(instr, *goto_functions);
 }
 
 /// True if @p e contains a memory-dependent subexpression (dereference,
@@ -432,6 +416,7 @@ struct prefix_defst
 prefix_defst scan_prefix_defs(
   const goto_programt &body,
   goto_programt::const_targett head,
+  const goto_functionst *goto_functions,
   const loop_skipt *skip = nullptr)
 {
   prefix_defst out;
@@ -524,7 +509,7 @@ prefix_defst scan_prefix_defs(
       ++it;
       continue;
     }
-    if (it->is_function_call() && is_termination_irrelevant_call(*it))
+    if (is_termination_irrelevant_call(*it, goto_functions))
     {
       ++it;
       continue;
@@ -874,7 +859,7 @@ bool collect_straight_line(
     }
     // FUNCTION_CALL to a termination-irrelevant helper (assert, assume,
     // abort, exit, ...) — skip; see `is_termination_irrelevant_call`.
-    if (is_termination_irrelevant_call(*it))
+    if (is_termination_irrelevant_call(*it, goto_functions))
     {
       ++it;
       continue;
@@ -913,6 +898,7 @@ changed_varst find_changed_vars(
   const loopst &loop,
   goto_programt::const_targett body_begin,
   goto_programt::const_targett back,
+  const goto_functionst *goto_functions,
   const loop_skipt *loop_skip)
 {
   changed_varst out;
@@ -934,8 +920,9 @@ changed_varst find_changed_vars(
   }
   // A callee, or a write through a pointer to the pointer, may repoint it too.
   std::set<irep_idt> indirect;
-  const bool calls = std::any_of(body_begin, back, [](const auto &ins) {
-    return ins.is_function_call() && !is_termination_irrelevant_call(ins);
+  const bool calls = std::any_of(body_begin, back, [&](const auto &ins) {
+    return ins.is_function_call() &&
+           !is_termination_irrelevant_call(ins, goto_functions);
   });
   if (calls)
     for (const expr2tc &v : loop.get_modified_loop_vars())
@@ -977,6 +964,7 @@ bool compute_safe_derefs(
   std::map<expr2tc, expr2tc> &out_map,
   std::set<expr2tc> &out_elidable_write_targets,
   ranking_loopt &rl,
+  const goto_functionst *goto_functions,
   const loop_skipt *loop_skip = nullptr)
 {
   out_exempt.clear();
@@ -1027,13 +1015,14 @@ bool compute_safe_derefs(
     return true; // nothing to do; existing pipeline handles it
 
   const changed_varst changed =
-    find_changed_vars(loop, body_begin, back, loop_skip);
+    find_changed_vars(loop, body_begin, back, goto_functions, loop_skip);
 
   // Validate each READ deref: pointer must be a plain symbol, loop-
   // invariant, have distinct-allocation provenance in the prefix, AND
   // its memory cell must be disjoint from every other dereffed
   // pointer's cell.
-  prefix_defst defs = scan_prefix_defs(fn_body, head, loop_skip);
+  prefix_defst defs =
+    scan_prefix_defs(fn_body, head, goto_functions, loop_skip);
   std::set<std::string> seen_cells;
   auto add_pointee = [&rl](const std::string &cell) {
     static const std::string local = "local:";
@@ -1208,6 +1197,7 @@ bool recognize_loop(
         deref_map,
         elidable_write_targets,
         out,
+        goto_functions,
         loop_skip))
     return false;
 
@@ -1668,9 +1658,7 @@ bool recognize_loop(
         continue;
       }
     }
-    if (
-      it->is_assign() || is_termination_irrelevant_call(*it) ||
-      it->is_function_call() || it->is_assume())
+    if (it->is_assign() || it->is_function_call() || it->is_assume())
     {
       // Greedily collect a straight-line span up to the next GOTO or end.
       // Termination-irrelevant FUNCTION_CALLs (assert/assume/abort/...)

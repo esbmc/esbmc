@@ -9,15 +9,10 @@ import ast
 import copy
 
 from preprocessor.binding_sites import classes_by_name, is_name
+from preprocessor.rejection import refuse_unsupported
 
 _PREFIX = {"setter": "ESBMC_set_", "deleter": "ESBMC_del_"}
 _VALUE = "ESBMC_property_value"
-
-
-def _unsupported(node, module_name, detail):
-    exc = NotImplementedError(f"unsupported: {detail}")
-    exc.esbmc_location = (module_name, node.lineno, node.col_offset)
-    return exc
 
 
 def _accessor_kind(stmt):
@@ -79,9 +74,9 @@ class _CallAccessors(ast.NodeTransformer):
         return isinstance(node, ast.Attribute) and node.attr in self.properties
 
     def _refuse(self, node):
-        raise _unsupported(
-            node, self.module_name,
-            f"this use of the property '{node.attr}', which has a setter or deleter")
+        refuse_unsupported(
+            node, f"this use of the property '{node.attr}', which has a setter or deleter",
+            self.module_name)
 
     def _call(self, kind, target, args):
         if ((kind, target.attr) not in self.accessors or target.attr in self.shared

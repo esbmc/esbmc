@@ -104,11 +104,6 @@ public:
   virtual void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) = 0;
 
-  /** The objects \p expr can point at, with no side effect on the program
-   *  (get_value_set may assume them during an inductive step). */
-  virtual void
-  points_to(const expr2tc &expr, value_setst::valuest &value_set) = 0;
-
   /** Rename \p expr into the callback's current execution context. The
    *  symbolic-execution override substitutes the SSA names and recorded
    *  constants symex currently holds; the default does nothing.

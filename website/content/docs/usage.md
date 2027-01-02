@@ -607,6 +607,9 @@ library models. Both runs verify:
 esbmc file.c --unwind 4 --unwindsetname main:1:11
 ```
 
+A bound of 1 for a loop disables the inductive step of `--k-induction` and of the
+other modes that run it, as the step needs two iterations of every loop.
+
 Separate several entries with commas. `esbmc --help` lists the qualified
 forms of the function name, such as `N@ns@func` for a function in a namespace
 and `S@Class@method` for a method.
