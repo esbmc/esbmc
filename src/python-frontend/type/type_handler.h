@@ -393,12 +393,18 @@ public:
   /// The type_id of a list, set or dict element of type @p type.
   exprt tagged_scalar_type_id(const typet &type) const;
 
-  exprt tagged_scalar_type_matches(
-    const exprt &tagged_type_id,
+  /// Whether @p tagged_type_id is the type_id of @p type.
+  expr2tc tagged_scalar_has_type(
+    const expr2tc &tagged_type_id,
+    const typet &type) const;
+
+  /// As tagged_scalar_has_type, but an int and a bool match each other.
+  expr2tc tagged_scalar_type_matches(
+    const expr2tc &tagged_type_id,
     const typet &literal_type) const;
 
   // Whether a tag holds an int, a bool or a float.
-  exprt tagged_scalar_is_number(const exprt &tagged_type_id) const;
+  expr2tc tagged_scalar_is_number(const expr2tc &tagged_type_id) const;
 
   exprt tagged_scalar_byte_size(const exprt &value) const;
 
