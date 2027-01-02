@@ -1,4 +1,5 @@
 #include <csignal>
+#include <limits>
 #include <memory>
 #ifdef _WIN32
 #  include <windows.h>
@@ -312,7 +313,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
 
   if (options.get_bool_option("smt-during-symex"))
   {
-    runtime_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
+    symex_solver = std::unique_ptr<smt_convt>(create_solver("", ns, options));
     // Every smtlib solver reads its answers through one global lexer input,
     // which a scratch solver would take over and then close (#12668).
     runtime_encoded_equationt::scratch_solver_factoryt scratch;
@@ -322,7 +323,7 @@ bmct::bmct(goto_functionst &funcs, optionst &opts, contextt &_context)
           create_solver(effective_solver_name(opts), n, opts));
       };
     auto equation = std::make_shared<runtime_encoded_equationt>(
-      ns, *runtime_solver, std::move(scratch));
+      ns, *symex_solver, std::move(scratch));
     equation->pre_register_addresses(funcs);
 
     symex = std::make_unique<reachability_treet>(
@@ -434,19 +435,19 @@ static const char *const weak_invariant_note =
   "loop invariant too weak to prove this claim: the counterexample is against "
   "the havoc abstraction, not a reachable state of the program";
 
-smt_convt &bmct::record_satisfiable_claim(
+bmct::sat_answert bmct::record_satisfiable_claim(
   const claim_slicer &claim,
   const property_locationt &loc,
-  bool inductive_step,
+  bool already_violated,
   symex_target_equationt &local_eq,
-  smt_convt &smt_conv,
+  smt_convt *&smt_conv,
   std::unique_ptr<smt_convt> &entry_solver)
 {
   // Neither answer refutes the program. An inductive-step run starts from an
   // arbitrary state, and a claim downstream of a loop-invariant havoc is
   // checked against the invariant's over-approximation, so a model witnesses
   // the annotation being too weak rather than a reachable state (#7480).
-  if (inductive_step)
+  if (options.get_bool_option("inductive-step"))
   {
     // No step of a running k-step search comes here: it solves one formula over
     // all claims. The diagnostic pass runs once the search has given up, so its
@@ -456,7 +457,7 @@ smt_convt &bmct::record_satisfiable_claim(
       property_verdictt::Unknown,
       loc,
       "inductive step could not prove this claim");
-    return smt_conv;
+    return sat_answert::settles;
   }
 
   // A claim downstream of the havoc is unknowable only while the abstraction
@@ -464,24 +465,30 @@ smt_convt &bmct::record_satisfiable_claim(
   // the loop's entry state violates it (#11027).
   std::unique_ptr<smt_convt> entry_model;
   if (
-    claim.claim_after_invariant_havoc &&
+    !already_violated && claim.claim_after_invariant_havoc &&
     !is_loop_invariant_obligation(claim.claim_location) &&
-    model_runs_invariant_havoc(local_eq, smt_conv) &&
+    model_runs_invariant_havoc(local_eq, *smt_conv) &&
     check_claim_unsatisfiable(local_eq) != P_UNSATISFIABLE &&
     !(entry_model = solve_from_loop_entry(local_eq)))
   {
     weak_invariant_detected = true;
-    goto_functionst::property_verdicts.record(
+    auto &verdicts = goto_functionst::property_verdicts;
+    const bool was_open = verdicts.is_unproved(claim.claim_key);
+    verdicts.record(
       claim.claim_key, property_verdictt::Unknown, loc, weak_invariant_note);
-    return smt_conv;
+    if (claim.is_goto_cov)
+      return sat_answert::settles;
+    return was_open ? sat_answert::still_open : sat_answert::leaves_open;
   }
 
   goto_functionst::property_verdicts.record(
     claim.claim_key, property_verdictt::Failed, loc);
-  if (!entry_model)
-    return smt_conv;
-  entry_solver = std::move(entry_model);
-  return *entry_solver;
+  if (entry_model)
+  {
+    entry_solver = std::move(entry_model);
+    smt_conv = entry_solver.get();
+  }
+  return sat_answert::settles;
 }
 
 void bmct::record_violated_properties(
@@ -523,10 +530,12 @@ void bmct::record_violated_properties(
                                      !is_loop_invariant_obligation(location);
     const bool weak_invariant =
       abstraction_derived && !invariant_refutes(eq, claim_index);
-    if (weak_invariant)
-      weak_invariant_detected = true;
+    (weak_invariant ? weak_invariant_detected : program_refuted) = true;
+    const std::string key =
+      property_key(*step.source.pc, description, step.pointer);
+    violated_claims.insert(key);
     goto_functionst::property_verdicts.record(
-      property_key(*step.source.pc, description, step.pointer),
+      key,
       weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
       property_location(*step.source.pc, description, step.pointer),
       weak_invariant ? weak_invariant_note : "");
@@ -535,27 +544,32 @@ void bmct::record_violated_properties(
 
 void bmct::solve_past_the_abstraction(
   smt_resultt result,
-  symex_target_equationt &eq)
+  std::shared_ptr<symex_target_equationt> &eq)
 {
-  // Inductive-step and forward-condition models witness no violation, and a
-  // --smt-during-symex solver cannot be replaced by a fresh one.
+  // Inductive-step and forward-condition models witness no violation.
   if (
     result != P_SATISFIABLE || options.get_bool_option("inductive-step") ||
     options.get_bool_option("forward-condition") ||
-    options.get_bool_option("smt-during-symex") || !runtime_solver->has_model())
+    !runtime_solver->has_model())
     return;
 
-  record_violated_properties(*runtime_solver, eq);
+  record_violated_properties(*runtime_solver, *eq);
   if (!violates_only_the_abstraction())
     return;
 
-  if (auto entry_model = solve_from_loop_entry(eq))
+  // Under --smt-during-symex, eq encodes into the solver that symex needs.
+  auto solved =
+    symex_solver ? std::make_shared<symex_target_equationt>(*eq) : eq;
+  if (auto entry_model = solve_from_loop_entry(*solved))
   {
     runtime_solver = std::move(entry_model);
-    record_violated_properties(*runtime_solver, eq, true);
-    return;
+    record_violated_properties(*runtime_solver, *solved, true);
   }
-  set_aside_abstraction_violations(eq);
+  else
+    set_aside_abstraction_violations(*solved);
+
+  if (runtime_solver != symex_solver)
+    eq = std::move(solved);
 }
 
 void bmct::set_aside_abstraction_violations(symex_target_equationt &eq)
@@ -804,8 +818,7 @@ void bmct::report_unknown()
 
 bool bmct::violates_only_the_abstraction() const
 {
-  return weak_invariant_detected &&
-         !goto_functionst::property_verdicts.has_violation();
+  return weak_invariant_detected && !program_refuted;
 }
 
 void bmct::report_violation()
@@ -828,11 +841,16 @@ void bmct::report_violation()
     "counterexample is against the abstraction rather than the program; "
     "strengthen the invariant to decide the claim");
   verdict_is_unknown = true;
+  // A larger context bound may still find a violation; the driver prints the
+  // run's verdict.
+  if (options.get_bool_option("suppress-bounded-success"))
+    log_status("The result within the current context bound is unknown");
   // The strategy goes on to the next k and prints the run's verdict.
-  if (
-    (options.get_bool_option("k-induction") ||
-     options.get_bool_option("incremental-bmc")) &&
-    !options.get_bool_option("multi-property"))
+  else if (
+    strategy_owns_property_table(options) ||
+    ((options.get_bool_option("k-induction") ||
+      options.get_bool_option("incremental-bmc")) &&
+     !options.get_bool_option("multi-property")))
     log_status("The base case is unknown");
   else
     report_unknown();
@@ -1027,7 +1045,7 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
       goto_functionst::property_verdicts.withdraw_passed();
     // A verdict can be reached without a solver having been kept — no model to
     // read, so there is no trace to build and dereferencing it would crash.
-    if (!runtime_solver)
+    if (!runtime_solver || failed_model_lost)
       break;
     if (is_violation)
       record_violated_properties(*runtime_solver, eq);
@@ -2542,7 +2560,7 @@ void bmct::report_vacuous_claims()
   {
     const std::string &key = id.first;
     if (
-      !probe.vacuous || probe.reached ||
+      !probe.vacuous || probe.reached || violated_claims.contains(key) ||
       (id.second.empty() && live_claims.contains(key)) ||
       !reported.insert(key).second)
       continue;
@@ -2849,8 +2867,9 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   // stopping here leaves it unreported (discussion #6391). Keep exploring
   // until this many consecutive interleavings reach a verdict on nothing the
   // run had not already reached one on.
-  const size_t barren_budget =
-    multi_property ? barren_interleaving_budget() : 0;
+  const size_t barren_budget = multi_property
+                                 ? barren_interleaving_budget()
+                                 : std::numeric_limits<size_t>::max();
   size_t barren_interleavings = 0;
   size_t verdicts_seen = 0;
   bool violation_seen = false;
@@ -2877,8 +2896,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
         config.options.get_bool_option("bidirectional") &&
         !solves_claims_separately(options))
         bidirectional_search(*runtime_solver, *eq);
-
-      keep_failed_interleaving(eq);
     }
 
     if (res)
@@ -2905,16 +2922,15 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
         // A violation already found stands: an undecided later interleaving
         // does not retract it. P_SMTLIB is excluded deliberately -- an
         // SMT-LIB-only emission must never be turned into a verdict.
-        if (!multi_property || res != P_SATISFIABLE)
-        {
-          const bool keep = violation_seen && res == P_ERROR;
-          report_incomplete = keep;
-          return keep ? P_SATISFIABLE : res;
-        }
+        if (violation_seen && res == P_ERROR)
+          break;
+        if (res != P_SATISFIABLE || !goes_on_past_violation())
+          return res;
 
         violation_seen = true;
       }
     }
+    keep_failed_interleaving(eq, res);
     fine_timet bmc_stop = current_time();
 
     log_status("BMC program time: {}s", time2string(bmc_stop - bmc_start));
@@ -2976,7 +2992,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     }
   }
 
-  restore_failed_interleaving(eq);
+  restore_failed_interleaving(eq, res);
   report_incomplete = report_incomplete | undecided_seen;
   if (interleaving_failed > 0)
     return P_SATISFIABLE;
@@ -2987,12 +3003,22 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   return res;
 }
 
-void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
+bool bmct::goes_on_past_violation() const
 {
+  return options.get_bool_option("multi-property") ||
+         (violates_only_the_abstraction() && symex->has_unexplored_schedule());
+}
+
+void bmct::keep_failed_interleaving(
+  std::shared_ptr<symex_target_equationt> &eq,
+  smt_resultt result)
+{
+  if (result != P_SATISFIABLE)
+    return;
   ++interleaving_failed;
   if (
-    interleaving_failed == 1 && options.get_bool_option("all-runs") &&
-    !options.get_bool_option("multi-property"))
+    interleaving_failed == 1 && !options.get_bool_option("multi-property") &&
+    runtime_solver != symex_solver)
   {
     failed_solver = std::move(runtime_solver);
     failed_eq = eq;
@@ -3000,10 +3026,14 @@ void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
 }
 
 void bmct::restore_failed_interleaving(
-  std::shared_ptr<symex_target_equationt> &eq)
+  std::shared_ptr<symex_target_equationt> &eq,
+  smt_resultt last_result)
 {
   if (!failed_solver)
+  {
+    failed_model_lost = interleaving_failed > 0 && last_result != P_SATISFIABLE;
     return;
+  }
   runtime_solver = std::move(failed_solver);
   eq = std::move(failed_eq);
 }
@@ -3288,11 +3318,10 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
       return P_UNSATISFIABLE;
     }
 
-    if (!options.get_bool_option("smt-during-symex"))
-    {
+    runtime_solver = symex_solver;
+    if (!runtime_solver)
       runtime_solver =
         std::unique_ptr<smt_convt>(create_solver("", ns, options));
-    }
 
     if (solves_claims_separately(options))
       return multi_property_check(
@@ -3302,7 +3331,7 @@ smt_resultt bmct::run_thread(std::shared_ptr<symex_target_equationt> &eq)
         solver_result.bounded_loop_truncations);
 
     smt_resultt result = run_decision_procedure(*runtime_solver, *eq);
-    solve_past_the_abstraction(result, *eq);
+    solve_past_the_abstraction(result, eq);
 
     // Per-claim vacuity probe in single-property mode: a whole-equation
     // reachability check would silently miss a vacuous claim whenever some
@@ -3851,7 +3880,7 @@ smt_resultt bmct::multi_property_check(
 
   // For multi-fail-fast
   const std::string fail_fast = options.get_option("multi-fail-fast");
-  const bool is_fail_fast = !fail_fast.empty() ? true : false;
+  const bool is_fail_fast = !fail_fast.empty();
   const int fail_fast_limit = is_fail_fast ? stoi(fail_fast) : 0;
   std::atomic<int> fail_fast_cnt{0};
 
@@ -3975,12 +4004,12 @@ smt_resultt bmct::multi_property_check(
     {
       // C++20 reached_mul_claims.contains
       std::scoped_lock lock(reached_mul_claims_mutex);
-      is_verified = reached_mul_claims.contains(claim_sig) ? true : false;
+      is_verified = reached_mul_claims.contains(claim_sig);
     }
     else
     {
       std::scoped_lock lock(reached_claims_mutex);
-      is_verified = reached_claims.contains(claim.claim_key) ? true : false;
+      is_verified = reached_claims.contains(claim.claim_key);
     }
     if (is_assert_cov && is_verified)
     {
@@ -4124,6 +4153,7 @@ smt_resultt bmct::multi_property_check(
     // just the same, and report_property_verdicts renders it as reachability
     // rather than a verdict, because it is not a property of the program
     // (issue #6387).
+    sat_answert sat_answer = sat_answert::settles;
     if (!is_cov_silent)
     {
       if (solver_result == P_UNSATISFIABLE)
@@ -4134,8 +4164,8 @@ smt_resultt bmct::multi_property_check(
       }
       else if (solver_result == P_SATISFIABLE)
       {
-        solver_ptr = &record_satisfiable_claim(
-          claim, claim_ploc, is, local_eq, *solver_ptr, new_solver);
+        sat_answer = record_satisfiable_claim(
+          claim, claim_ploc, is_verified, local_eq, solver_ptr, new_solver);
       }
       else
       {
@@ -4202,8 +4232,9 @@ smt_resultt bmct::multi_property_check(
     if (solver_result == P_SATISFIABLE)
     {
       // Inductive step SAT means unprovable (UNKNOWN), not a real
-      // counterexample — skip trace generation and return early.
-      if (is)
+      // counterexample — skip trace generation and return early. So does a
+      // claim that the abstraction left unproved before.
+      if (is || sat_answer == sat_answert::still_open)
       {
         if (!is_goto_cov)
         {
@@ -4384,6 +4415,17 @@ smt_resultt bmct::multi_property_check(
       if (ctx_pushed)
         solver_ptr->pop_ctx();
 
+      // Another instance or a larger k may still violate the claim, so it is
+      // neither skipped from here on nor removed from the program (#14639).
+      if (sat_answer == sat_answert::leaves_open)
+      {
+        report_multi_property_trace(
+          P_SATISFIABLE, witnesses, stop_reason, claim.claim_msg, is_cov_goal);
+        std::scoped_lock lock(result_mutex);
+        final_result = solver_result;
+        return;
+      }
+
       // Store claim signature (once — multiple witnesses are still one claim)
       if (is_assert_cov)
       {
@@ -4432,6 +4474,7 @@ smt_resultt bmct::multi_property_check(
         is_verified && options.get_bool_option("kind-violation-found");
       if (!is_goto_cov && !settled_at_earlier_k)
       {
+        program_refuted = true;
         std::scoped_lock lock(result_mutex);
         final_result = solver_result;
       }
