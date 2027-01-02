@@ -3072,7 +3072,7 @@ fn instance_body<'tcx>(
         }
         ty::InstanceKind::Item(id) if box_error_from_text(tcx, id) => box_error_from_body(tcx, id),
         ty::InstanceKind::Item(id) if let Some(field) = forwarded_error(tcx, id) => {
-            forwarded_error_body(tcx, id, field)
+            forwarding_body(tcx, id, field)
         }
         ty::InstanceKind::Item(id) if str_searcher_new(tcx, id) => str_searcher_body(tcx, id),
         ty::InstanceKind::Item(id) if simd_contains(tcx, id) => simd_contains_body(tcx, id),
@@ -3307,15 +3307,21 @@ fn box_new_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     body.call(def, generics, vec![value], RETURN_PLACE.into());
     body.finish()
 }
-// A body that calls the method of `def`'s name on the field `name` of each parameter. A result of
-// the parameters' own type (`String::clone`) is built from that field.
+// A body that calls the method of `def`'s name on the field `name` of each parameter that has the
+// type of the first, and the other parameters. A result of that type (`String::clone`) is built
+// from that field.
 fn forwarding_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, name: &str) -> Body<'tcx> {
     let mut body = BodyBuilder::new(tcx, def);
     let owner = body.sig.inputs()[0].peel_refs();
     let (projection, field) = field_named(tcx, owner, name);
     let mut args = Vec::new();
     for (i, input) in body.sig.inputs().iter().enumerate() {
-        let parameter = tcx.mk_place_deref(rustc_middle::mir::Local::from_usize(i + 1).into());
+        let parameter = Place::from(rustc_middle::mir::Local::from_usize(i + 1));
+        if input.peel_refs() != owner {
+            args.push(parameter);
+            continue;
+        }
+        let parameter = tcx.mk_place_deref(parameter);
         let mutability = input.ref_mutability().unwrap_or(Mutability::Not);
         args.push(body.borrow(
             field,
@@ -3496,33 +3502,25 @@ fn box_error_from_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId) -> Body<'tcx> {
     body.assign_to(result, Rvalue::Cast(unsize, Operand::Move(boxed), error));
     body.finish()
 }
-// The field that an impl of `Display` or `Debug` for an error of alloc formats with the same
-// trait, if rustc exports no MIR for the impl. `StringError` is the error in those boxes.
+// The field that the `Display` or `Debug` impl of an error of alloc formats with the same
+// trait, where rustc exports no MIR for the impl. `StringError` is the error in a
+// `Box<dyn Error>` made from a `&str` or a `String`.
 fn forwarded_error(tcx: TyCtxt<'_>, def: DefId) -> Option<&'static str> {
-    if tcx.crate_name(def.krate).as_str() != "alloc" || !format_method(tcx, def) {
+    // The crate may be called `alloc` too.
+    if def.is_local()
+        || tcx.is_mir_available(def)
+        || tcx.crate_name(def.krate).as_str() != "alloc"
+        || !format_method(tcx, def)
+    {
         return None;
     }
     let error = tcx.type_of(tcx.impl_of_assoc(def)?).instantiate_identity();
     let error = error.skip_normalization().ty_adt_def()?.did();
     match tcx.item_name(error).as_str() {
         "StringError" => Some("0"),
-        "FromUtf8Error" if !tcx.is_mir_available(def) => Some("error"),
+        "FromUtf8Error" => Some("error"),
         _ => None,
     }
-}
-fn forwarded_error_body<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, field: &str) -> Body<'tcx> {
-    let mut body = BodyBuilder::new(tcx, def);
-    let [this, formatter] = [1, 2].map(|i| Place::from(rustc_middle::mir::Local::from_usize(i)));
-    let (projection, t) = field_named(tcx, body.sig.inputs()[0].peel_refs(), field);
-    let value = tcx.mk_place_deref(this).project_deeper(&[projection], tcx);
-    let value = body.borrow(t, Mutability::Not, value);
-    body.call(
-        tcx.trait_item_of(def).unwrap(),
-        [t.into()],
-        vec![value, formatter],
-        RETURN_PLACE.into(),
-    );
-    body.finish()
 }
 // `StrSearcher::new`, which every search of a `str` for a `&str` calls and for
 // which rustc exports no MIR.
