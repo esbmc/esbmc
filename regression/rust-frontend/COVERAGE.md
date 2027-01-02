@@ -9169,4 +9169,5 @@ A read of padding through a pointer stepped out of a field was verified, as only
 - On master none of the 4 has a verdict in 60 s: symex unwinds the byte loop of the copy. Each has its expected verdict with this PR, in at most 5 s.
 - Native oracle: agrees on 4 of 4. Kani 0.69.0 agrees on the 2 `unsafe_copy_*` ones; it was not run on the `vec_*` ones.
 - `vec_extend_symbolic_length_fail` is pinned to Bitwuzla: Z3 4.13.3 finds no counterexample in 60 s. Its `_pass` twin and the 12 C tests have the same verdict under both solvers.
+- Rust fixtures, limits of `scripts/ci/rust_regressions.sh`, 4 jobs: Bitwuzla 0.9.0 4707/4707, Z3 4.13.3 4675/4675; 32 are pinned to Bitwuzla.
 - Coverage: unmeasured.
