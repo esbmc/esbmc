@@ -1,5 +1,5 @@
 /* enabled is defined nowhere. The divergence check takes it to be 0, not any
- * value, so the loop is not reported as reachable. */
+ * value, so the recurrent-state check is the one that finds the loop. */
 extern int __VERIFIER_nondet_int(void);
 extern int enabled;
 

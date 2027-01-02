@@ -1,5 +1,4 @@
-/* getpid() never returns 0, so the loop exits at once, but termination is
- * not proved: ESBMC treats getpid() as returning any value. */
+/* getpid() never returns 0, so the loop exits at once. */
 #include <unistd.h>
 
 int main(void)

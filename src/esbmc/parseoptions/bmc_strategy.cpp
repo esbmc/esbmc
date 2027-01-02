@@ -1032,12 +1032,6 @@ int esbmc_parseoptionst::do_bmc_strategy(
           "Recurrent set shows a non-terminating execution",
           non_termination_loop);
 
-      if (const auto marker = reach_divergent_loop(options, k_step))
-      {
-        report_divergent_loop(options, namespacet(context), *marker, k_step);
-        return 1;
-      }
-
       // Skip IS for k = 1 (degenerates to a base-case check).
       const tvt may_iterate =
         does_forward_condition_hold(options, goto_functions, k_step);
@@ -1056,6 +1050,12 @@ int esbmc_parseoptionst::do_bmc_strategy(
             "Recurrent state shows a non-terminating execution (k = {})",
             k_step),
           loop);
+
+      if (const auto marker = reach_divergent_loop(options, k_step))
+      {
+        report_divergent_loop(options, namespacet(context), *marker, k_step);
+        return 1;
+      }
 
       // IS UNSAT is only sound when k-induction actually havoc'd every
       // loop the property depends on. goto_k_induction skips a loop
