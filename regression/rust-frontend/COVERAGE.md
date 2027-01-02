@@ -9195,7 +9195,7 @@ Named next by the ledger entry of esbmc#14808. The change is in the driver alone
 - Master proves the 2 `_raw_bytes` programs, which break the contract through a sized `[u8; 2]`; they are rejected now.
 - GOTO (`unsafe_rc_slice_get_mut_unchecked_pass`, `Rc::<[u32]>::get_mut_unchecked`): `ASSIGN _2=_3.pointer`, then, after a check of the first and last element,
   `ASSIGN _0={ .ptr=(unsigned int *)((unsigned char *)_2.data + 16), .len=_2.len }`. The offset 16 is the two counts.
-- Rust fixtures, limits of `scripts/ci/rust_regressions.sh`, 4 jobs: @SUITE@ Unit tests: 1047/1047. Built with LLVM 18.1.3.
+- Rust fixtures, limits of `scripts/ci/rust_regressions.sh`, 4 jobs: Bitwuzla 0.9.0 4781/4781, Z3 4.13.3 4750/4750; 31 are pinned to Bitwuzla. Unit tests: 1047/1047. Built with LLVM 18.1.3.
 - Native oracle: agrees with 12 of the 18 with a verdict. The other 6 (`_freed_fail`, `_value_fail`, `_drop_fail`) have undefined behaviour that native code does not report, or reports otherwise; Miri
   (nightly-2026-05-01, one input) reports all 6, and nothing in the 6 `_pass` ones. Kani 0.69.0 agrees with 11: it accepts the 2 `_value_fail`, fails another check in the 2 `_freed_fail` and
   the 2 `_drop_fail`, and CBMC runs out of memory (14 GB) on `unsafe_arc_slice_get_mut_unchecked_length_pass`.
