@@ -1341,10 +1341,7 @@ const struct group_opt_templ all_cmd_options[] = {
      nullptr,
      "Adds intermediate variables to precompute common sub-expressions between "
      "assignments"},
-    {"add-symex-value-sets",
-     nullptr,
-     "Enable value-set analysis for pointers and add assumes to the "
-     "program"},
+    {"add-symex-value-sets", nullptr, "Enable value-set analysis for pointers"},
     {"segfault-handler",
      nullptr,
      "Print a backtrace and memory map on a fatal signal"}}},
