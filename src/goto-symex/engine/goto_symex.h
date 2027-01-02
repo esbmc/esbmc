@@ -193,19 +193,9 @@ public:
    *  path guard is a prefix of the path guard then. */
   void record_assumed_condition(const expr2tc &condition);
 
-  /** The branch conditions of the path guard as simplifier assumptions. */
-  simplify_assumptions::sourcet path_conditions() const
-  {
-    return [this](const simplify_assumptions::visitort &visit) {
-      for_each_path_condition([this, &visit](const expr2tc &cond) {
-        expr2tc canonical = cond;
-        chase_copies(canonical);
-        visit(canonical);
-        if (fold_choice_tests(canonical))
-          visit(canonical);
-      });
-    };
-  }
+  /** The branch conditions of the path guard as simplifier assumptions, and
+   *  what the tests of one choice of constants among them say together. */
+  simplify_assumptions::sourcet path_conditions() const;
 
   /** What path_conditions() states conditions over: copies resolved. */
   simplify_assumptions::canonicalt canonicaliser() const
