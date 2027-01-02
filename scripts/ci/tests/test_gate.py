@@ -107,7 +107,7 @@ class SummaryTest(unittest.TestCase):
         shutil.rmtree(self.results)
         code, text = self.summary(needs(**skipped, **{"rust-frontend": "success"}), scope="rust")
         self.assertEqual(code, 0, text)
-        for job in ("rust-frontend", "changes", "ci-helpers"):
+        for job in ("rust-frontend", "changes", "checks"):
             for state in ("failure", "cancelled", "skipped"):
                 jobs = {"rust-frontend": "success", **skipped, job: state}
                 code, text = self.summary(needs(**jobs), scope="rust")
@@ -124,12 +124,12 @@ class SummaryTest(unittest.TestCase):
     def test_ci_helpers_must_succeed(self):
         for state in ("failure", "cancelled", "skipped", "missing"):
             with self.subTest(state=state):
-                jobs = json.loads(needs(**{"ci-helpers": state}))
+                jobs = json.loads(needs(**{"checks": state}))
                 if state == "missing":
-                    del jobs["ci-helpers"]
+                    del jobs["checks"]
                 code, text = self.summary(json.dumps(jobs))
                 self.assertEqual(code, 1, text)
-                self.assertIn(f"job ci-helpers is {state}", text)
+                self.assertIn(f"job checks is {state}", text)
 
     def test_a_missing_module_report_fails(self):
         result_dir = next(
