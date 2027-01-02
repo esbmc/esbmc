@@ -692,6 +692,7 @@ private:
   // The type of a list, tuple, dict or set display the call is on, when that
   // type lacks the method called; empty otherwise.
   std::string display_missing_method_type() const;
+  std::string builtin_receiver_type(const symbolt &callee) const;
   exprt raise_has_no_method(const std::string &type) const;
   exprt handle_set_method() const;
 
