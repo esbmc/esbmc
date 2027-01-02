@@ -6459,6 +6459,18 @@ static std::optional<BigInt> constant_address(const expr2tc &e)
   return address.is_negative() ? address + space : address;
 }
 
+/// Whether two pointers made from constants, or NULL, have the same address;
+/// nothing when one of them is another pointer.
+static std::optional<bool>
+same_constant_address(const expr2tc &s1, const expr2tc &s2)
+{
+  const std::optional<BigInt> address1 = constant_address(s1);
+  const std::optional<BigInt> address2 = constant_address(s2);
+  if (!address1 || !address2)
+    return std::nullopt;
+  return *address1 == *address2;
+}
+
 // Returns a Boolean constant when a pointer comparison is decidable,
 // nil otherwise. `eq` selects the polarity. A pointer value is an
 // (object, offset) pair. No object lives at address zero, so
@@ -6474,12 +6486,8 @@ simplify_pointer_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
     return expr2tc();
   bool n1 = is_null_pointer_value(s1);
   bool n2 = is_null_pointer_value(s2);
-  if (n1 && n2)
-    return eq ? gen_true_expr() : gen_false_expr();
-  const std::optional<BigInt> address1 = constant_address(s1);
-  const std::optional<BigInt> address2 = constant_address(s2);
-  if (address1 && address2)
-    return (*address1 == *address2) == eq ? gen_true_expr() : gen_false_expr();
+  if (const std::optional<bool> same = same_constant_address(s1, s2))
+    return *same == eq ? gen_true_expr() : gen_false_expr();
   if (n1 != n2)
   {
     if (address_of_is_provably_non_null(peel_pointer_offsets(n1 ? s2 : s1)))
