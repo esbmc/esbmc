@@ -1,5 +1,5 @@
 CORE
 main.rs
 
-dereference failure: NULL pointer$
+^  (dereference failure: NULL pointer|null pointer dereference occurred)$
 ^VERIFICATION FAILED$

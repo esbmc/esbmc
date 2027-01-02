@@ -1621,6 +1621,26 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "An expression that only uses its number reads a cast NULL as zero",
+  "[pointer][simplify]")
+{
+  const type2tc u64 = get_uint_type(64);
+  const type2tc pointer = pointer_type2tc(get_empty_type());
+  const expr2tc null = typecast2tc(u64, symbol2tc(pointer, "NULL"));
+  const expr2tc x = symbol2tc(u64, "x");
+  const expr2tc four = constant_int2tc(u64, 4);
+
+  REQUIRE(equality2tc(null, gen_zero(u64))->simplify() == gen_true_expr());
+  REQUIRE(
+    equality2tc(add2tc(u64, null, four), four)->simplify() == gen_true_expr());
+
+  // A pointer can be made from these again, and its value set reads the cast.
+  REQUIRE(is_nil_expr(null->simplify()));
+  const expr2tc moved = add2tc(u64, null, x)->simplify();
+  REQUIRE((is_nil_expr(moved) || moved != x));
+}
+
+TEST_CASE(
   "Bitwise reassoc: skip fold for >64-bit destination types",
   "[bitwise][reassoc][wide]")
 {
