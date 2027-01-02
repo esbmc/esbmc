@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-context-bound
+^Checking with context bound 2$
+^VERIFICATION FAILED$

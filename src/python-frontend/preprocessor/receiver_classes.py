@@ -10,7 +10,7 @@ answer is known for each class reads a tag the bindings store instead (#9330).
 import ast
 import itertools
 
-from preprocessor.binding_sites import classes_by_name, mentions
+from preprocessor.binding_sites import classes_by_name, is_read, mentions
 from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _located
 
@@ -458,8 +458,7 @@ def _read_only_as_receiver(name, body):
     or an isinstance test of it."""
     for parent in _scope_nodes(body):
         for node in ast.iter_child_nodes(parent):
-            if (isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
-                    and not isinstance(parent, ast.Attribute)
+            if (is_read(node, name) and not isinstance(parent, ast.Attribute)
                     and _isinstance_receiver(parent, {name}) is None):
                 return False
     return True
