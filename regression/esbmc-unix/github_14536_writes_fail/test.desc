@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --spin-loop-reduction --unwind 3 --no-unwinding-assertions
+^--spin-loop-reduction replaced 0 loops$
+^  FAILED .* line +51  assertion count < 2$
+^VERIFICATION FAILED$

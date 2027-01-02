@@ -448,8 +448,8 @@ The closing line says whether the percentages above were actually measured:
 `INCOMPLETE` prints the reason underneath — for example `--multi-fail-fast` cut
 the run short, the solver returned no result, `--smt-formula-only` solved
 nothing, the assertion-instance total was non-deterministic, or the run hit its
-maximum k step. Both outcomes exit 0: an incomplete measurement is not a program
-defect.
+maximum k step or its `--max-context-bound`. Both outcomes exit 0: an incomplete
+measurement is not a program defect.
 
 A coverage run does not verify the program, so a claim outside the coverage
 instrumentation that ESBMC happens to refute along the way is not reported as a

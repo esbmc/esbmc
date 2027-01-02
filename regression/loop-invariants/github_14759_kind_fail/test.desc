@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --k-induction --max-k-step 5 --smt-during-symex --smt-symex-guard
+^  x = 5 
+^\s+FAILED\s+\[main\.assertion\.1\]\s+line\s+9\s+x is not 5$
+^VERIFICATION FAILED$

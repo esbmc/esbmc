@@ -1,0 +1,6 @@
+CORE
+alloc.rs
+
+^Violated property:$
+  assertion failed: error\.to_string\(\) == "text"
+^VERIFICATION FAILED$

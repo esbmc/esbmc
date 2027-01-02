@@ -1,0 +1,10 @@
+regression/loop-invariants/github_14759
+regression/loop-invariants/github_14759_all_runs_unknown
+regression/loop-invariants/github_14759_assert_fail
+regression/loop-invariants/github_14759_entry_fail
+regression/loop-invariants/github_14759_fail
+regression/loop-invariants/github_14759_interleaving_fail
+regression/loop-invariants/github_14759_interleaving_unknown
+regression/loop-invariants/github_14759_kind_fail
+regression/loop-invariants/github_14759_thread_guard_fail
+regression/loop-invariants/github_14759_unknown
