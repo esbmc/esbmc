@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --multi-property --max-k-step 6
+^\s+FAILED\s+\[main\.array-bounds-violated\.1\]\s+line\s+10\s+dereference failure: array bounds violated$
+^VERIFICATION FAILED$

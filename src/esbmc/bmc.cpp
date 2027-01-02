@@ -434,7 +434,7 @@ static const char *const weak_invariant_note =
   "loop invariant too weak to prove this claim: the counterexample is against "
   "the havoc abstraction, not a reachable state of the program";
 
-smt_convt &bmct::record_satisfiable_claim(
+smt_convt *bmct::record_satisfiable_claim(
   const claim_slicer &claim,
   const property_locationt &loc,
   bool inductive_step,
@@ -460,7 +460,7 @@ smt_convt &bmct::record_satisfiable_claim(
         property_verdictt::Unknown,
         loc,
         "inductive step could not prove this claim");
-    return smt_conv;
+    return &smt_conv;
   }
 
   // A claim downstream of the havoc is unknowable only while the abstraction
@@ -474,18 +474,24 @@ smt_convt &bmct::record_satisfiable_claim(
     check_claim_unsatisfiable(local_eq) != P_UNSATISFIABLE &&
     !(entry_model = solve_from_loop_entry(local_eq)))
   {
-    weak_invariant_detected = true;
+    // The claim stays in the program and is solved again. Only its first such
+    // answer counts against the base case, as one at each k would stop the
+    // proofs of the other claims (#14639).
+    const bool reported =
+      goto_functionst::property_verdicts.is_unproved(claim.claim_key);
+    if (!reported)
+      weak_invariant_detected = true;
     goto_functionst::property_verdicts.record(
       claim.claim_key, property_verdictt::Unknown, loc, weak_invariant_note);
-    return smt_conv;
+    return reported ? nullptr : &smt_conv;
   }
 
   goto_functionst::property_verdicts.record(
     claim.claim_key, property_verdictt::Failed, loc);
   if (!entry_model)
-    return smt_conv;
+    return &smt_conv;
   entry_solver = std::move(entry_model);
-  return *entry_solver;
+  return entry_solver.get();
 }
 
 void bmct::record_violated_properties(
@@ -3991,12 +3997,12 @@ smt_resultt bmct::multi_property_check(
     {
       // C++20 reached_mul_claims.contains
       std::scoped_lock lock(reached_mul_claims_mutex);
-      is_verified = reached_mul_claims.contains(claim_sig) ? true : false;
+      is_verified = reached_mul_claims.contains(claim_sig);
     }
     else
     {
       std::scoped_lock lock(reached_claims_mutex);
-      is_verified = reached_claims.contains(claim.claim_key) ? true : false;
+      is_verified = reached_claims.contains(claim.claim_key);
     }
     if (is_assert_cov && is_verified)
     {
@@ -4160,7 +4166,7 @@ smt_resultt bmct::multi_property_check(
       }
       else if (solver_result == P_SATISFIABLE)
       {
-        solver_ptr = &record_satisfiable_claim(
+        solver_ptr = record_satisfiable_claim(
           claim, claim_ploc, is, local_eq, *solver_ptr, new_solver);
       }
       else
@@ -4227,6 +4233,9 @@ smt_resultt bmct::multi_property_check(
     // If an assertion instance is verified to be violated
     if (solver_result == P_SATISFIABLE)
     {
+      if (!solver_ptr)
+        return;
+
       // Inductive step SAT means unprovable (UNKNOWN), not a real
       // counterexample — skip trace generation and return early.
       if (is)
@@ -4410,13 +4419,20 @@ smt_resultt bmct::multi_property_check(
       if (ctx_pushed)
         solver_ptr->pop_ctx();
 
+      // An answer against the invariant abstraction settles nothing: a larger
+      // k or another interleaving may violate the claim on a path around the
+      // havoc (#14639).
+      const bool settled =
+        is_goto_cov ||
+        goto_functionst::property_verdicts.is_violated(claim.claim_key);
+
       // Store claim signature (once — multiple witnesses are still one claim)
       if (is_assert_cov)
       {
         std::scoped_lock lock(reached_mul_claims_mutex);
         reached_mul_claims.emplace(claim_sig);
       }
-      else
+      else if (settled)
       {
         std::scoped_lock lock(reached_claims_mutex);
         if (is_goto_cov)
@@ -4468,7 +4484,7 @@ smt_resultt bmct::multi_property_check(
 
       // for kind && incr: remove verified claims
       // whenever we find a property violation, we remove the claim
-      if (!is_keep_verified && (bs || fc || is))
+      if (settled && !is_keep_verified)
       {
         clear_verified_claims_in_ssa(local_eq, claim, is_goto_cov);
         clear_verified_claims_in_goto(claim, is_goto_cov);

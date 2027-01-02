@@ -18,6 +18,8 @@
 /// A claim on an instruction k-induction inserts never qualifies, as the base
 /// case does not run it.
 /// Otherwise the claim is asserted on every unwinding (#2328, #11116).
+/// A claim an earlier phase left unproved is never assumed: no base case holds
+/// for it (#14639).
 
 #include <goto-symex/engine/goto_symex.h>
 #include <algorithm>
@@ -171,7 +173,7 @@ void goto_symext::record_base_case_inside_loop(const expr2tc &guard)
     options.set_option("base-case-inside-loop", true);
 }
 
-bool goto_symext::claim_is_induction_hypothesis()
+bool goto_symext::claim_is_induction_hypothesis(const std::string &msg)
 {
   if (!base_case_cut_loops || cur_state->source.pc->inductive_assertion)
     return false;
@@ -207,10 +209,11 @@ bool goto_symext::claim_is_induction_hypothesis()
       return false;
 
   const BigInt bound = loop_unwind_bound(loop);
-  return bound != 0 && cur_state->loop_unwinds(loop) < bound - 1;
+  return bound != 0 && cur_state->loop_unwinds(loop) < bound - 1 &&
+         !left_unproved(msg);
 }
 
-bool goto_symext::claim_strengthens_inductive_step()
+bool goto_symext::claim_strengthens_inductive_step(const std::string &msg)
 {
   // Where the claim cannot be the hypothesis, it is still assumed after being
   // asserted on all but the last unwinding: this strengthens the step without
@@ -218,5 +221,6 @@ bool goto_symext::claim_strengthens_inductive_step()
   // are left alone.
   return inductive_step && first_loop &&
          !cur_state->source.pc->inductive_assertion &&
-         cur_state->loop_unwinds(first_loop) < max_unwind - 1;
+         cur_state->loop_unwinds(first_loop) < max_unwind - 1 &&
+         !left_unproved(msg);
 }

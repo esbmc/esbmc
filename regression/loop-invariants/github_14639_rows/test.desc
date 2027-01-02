@@ -1,0 +1,8 @@
+CORE
+main.c
+--loop-invariant-check --k-induction --multi-property --max-k-step 6
+^\s+UNKNOWN\s+\[main\.assertion\.3\]\s+line\s+14\s+s is 3 \(loop invariant too weak
+^\s+PASSED\s+\[main\.assertion\.4\]\s+line\s+15\s+j is 3$
+^Solution found by the forward condition; all states are reachable \(k = [0-9]+\)$
+^VERIFICATION UNKNOWN$
+\A(?![\s\S]*\[Counterexample\][\s\S]*\[Counterexample\])[\s\S]*\Z

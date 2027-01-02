@@ -80,7 +80,13 @@ bool goto_symext::is_settled_violation(const std::string &msg) const
 
 bool goto_symext::diagnosed_unproved(const std::string &msg) const
 {
-  if (!options.get_bool_option("diagnose-unknown-properties"))
+  return options.get_bool_option("diagnose-unknown-properties") &&
+         left_unproved(msg);
+}
+
+bool goto_symext::left_unproved(const std::string &msg) const
+{
+  if (!options.get_bool_option("multi-property"))
     return false;
   const goto_programt::instructiont &pc = *cur_state->source.pc;
   return verdict_table(classified_location(options, pc, msg, claim_pointer))
@@ -147,7 +153,7 @@ void goto_symext::claim(
 
   // A hypothesis is assumed, never asked: asking it would make the step
   // assert a copy the solver can refute (#12666).
-  if (claim_is_induction_hypothesis())
+  if (claim_is_induction_hypothesis(msg))
   {
     assume(claim_expr);
     return;
@@ -160,7 +166,7 @@ void goto_symext::claim(
 
   assertion(new_expr, msg);
 
-  if (claim_strengthens_inductive_step())
+  if (claim_strengthens_inductive_step(msg))
     assume(claim_expr);
 }
 

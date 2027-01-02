@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant --multi-property --max-k-step 6
+^\s+FAILED\s+\[check\.assertion\.1\]\s+line\s+6\s+v is not 2$
+^VERIFICATION FAILED$

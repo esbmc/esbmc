@@ -170,6 +170,9 @@ public:
   /// Whether \p property reached a verdict that rules out a proof of it.
   bool is_unproved(const std::string &property) const;
 
+  /// Whether \p property has been found violated.
+  bool is_violated(const std::string &property) const;
+
   /// How many properties is_unproved() holds for.
   std::size_t unproved_count() const;
 

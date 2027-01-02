@@ -1,0 +1,9 @@
+regression/loop-invariants/github_14639
+regression/loop-invariants/github_14639_fail
+regression/loop-invariants/github_14639_calls_fail
+regression/loop-invariants/github_14639_threads_fail
+regression/loop-invariants/github_14639_rows
+regression/loop-invariants/github_14639_hypothesis
+regression/loop-invariants/github_14639_shared_fail
+regression/loop-invariants/github_14639_deref_fail
+regression/loop-invariants/github_14639_incr_fail

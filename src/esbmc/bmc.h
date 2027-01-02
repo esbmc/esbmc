@@ -291,8 +291,9 @@ private:
   /// Unknown when the model witnesses only the invariant abstraction rather
   /// than a reachable state (issue #7480). Returns the solver whose model to
   /// report: \p smt_conv, or one from the loop's entry state, then owned by
-  /// \p entry_solver, when only that one refutes the program (#11027).
-  smt_convt &record_satisfiable_claim(
+  /// \p entry_solver, when only that one refutes the program (#11027). Null
+  /// when the run has already reported the claim as Unknown or Failed.
+  smt_convt *record_satisfiable_claim(
     const claim_slicer &claim,
     const property_locationt &loc,
     bool inductive_step,

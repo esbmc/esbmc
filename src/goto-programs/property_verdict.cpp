@@ -234,6 +234,13 @@ bool property_verdict_tablet::is_unproved(const std::string &property) const
   return it != results.end() && it->second.verdict > property_verdictt::Passed;
 }
 
+bool property_verdict_tablet::is_violated(const std::string &property) const
+{
+  std::scoped_lock lock(mutex);
+  const auto it = results.find(property);
+  return it != results.end() && it->second.verdict == property_verdictt::Failed;
+}
+
 std::size_t property_verdict_tablet::unproved_count() const
 {
   std::scoped_lock lock(mutex);

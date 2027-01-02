@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --k-induction --multi-property --max-k-step 6
+^\s+FAILED\s+\[main\.assertion\.3\]\s+line\s+20\s+s is 3$
+^VERIFICATION FAILED$

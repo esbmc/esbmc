@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --k-induction --multi-property --max-k-step 4
+^\s+UNKNOWN\s+\[main\.assertion\.4\]\s+line\s+17\s+s is not 3 later
+^VERIFICATION UNKNOWN$

@@ -554,16 +554,19 @@ protected:
   /// bound, else max_unwind. 0 means unbounded.
   BigInt loop_unwind_bound(unsigned loop);
 
-  /// Whether the inductive step may assume, rather than assert, the claim at
-  /// the current pc. See inductive_claims.cpp.
-  bool claim_is_induction_hypothesis();
-  /// Whether the inductive step assumes the claim at the current pc after
-  /// asserting it.
-  bool claim_strengthens_inductive_step();
+  /// Whether the inductive step may assume, rather than assert, the claim
+  /// \p msg at the current pc. See inductive_claims.cpp.
+  bool claim_is_induction_hypothesis(const std::string &msg);
+  /// Whether the inductive step assumes the claim \p msg at the current pc
+  /// after asserting it.
+  bool claim_strengthens_inductive_step(const std::string &msg);
   /// Whether an earlier diagnostic pass of the inductive step failed to prove
   /// the claim \p msg at the current pc. Later passes neither check nor assume
   /// it.
   bool diagnosed_unproved(const std::string &msg) const;
+  /// Whether an earlier phase of a --multi-property run left the claim \p msg
+  /// at the current pc unproved.
+  bool left_unproved(const std::string &msg) const;
   void setup_inductive_claims();
   void record_base_case_cut(unsigned loop);
   /// Notes, for --k-step-max-jump, a base case that --unwind cuts in a loop
