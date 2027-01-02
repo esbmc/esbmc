@@ -1601,12 +1601,12 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
 
   if (func_name == "c:@F@scanf")
   {
-    assert(func_call.operands.size() >= 2 && "Wrong scanf signature");
+    assert(!func_call.operands.empty() && "Wrong scanf signature");
     fmt_idx = 0;
   }
   else if (func_name == "c:@F@fscanf" || func_name == "c:@F@sscanf")
   {
-    assert(func_call.operands.size() >= 3 && "Wrong fscanf/sscanf signature");
+    assert(func_call.operands.size() >= 2 && "Wrong fscanf/sscanf signature");
     fmt_idx = 1;
   }
   else
