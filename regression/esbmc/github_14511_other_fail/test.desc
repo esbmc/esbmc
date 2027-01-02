@@ -1,0 +1,6 @@
+CORE
+main.c
+--no-pointer-check --multi-property
+^  PASSED .* line +18  one returns 1$
+^  FAILED .* line +19  another function returns 1$
+^VERIFICATION FAILED$

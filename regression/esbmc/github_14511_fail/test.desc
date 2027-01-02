@@ -1,0 +1,5 @@
+CORE
+main.c
+
+^  FAILED .* line +9  assertion 0$
+^VERIFICATION FAILED$
