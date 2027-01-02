@@ -366,6 +366,14 @@ inline bool is_lvalue(const expr2tc &e)
          is_dereference2t(e);
 }
 
+/// Whether @p function is the builtin behind va_start: clang has one of its own
+/// for C23, whose va_start does not need the last parameter.
+inline bool is_va_start(const irep_idt &function)
+{
+  return function == "c:@F@__builtin_va_start" ||
+         function == "c:@F@__builtin_c23_va_start";
+}
+
 /// Whether the symbol named @p id occurs in @p e.
 bool mentions_symbol(const expr2tc &e, const irep_idt &id);
 
