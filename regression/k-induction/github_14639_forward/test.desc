@@ -1,0 +1,7 @@
+CORE
+main.c
+--loop-invariant-check --multi-property --max-k-step 6 --k-induction
+^Solution found by the forward condition; all states are reachable \(k = 5\)$
+^\s+UNKNOWN\s+\[main\.assertion\.3\]\s+line\s+22\s+s is 3 \(loop invariant too weak
+^\s+PASSED\s+\[main\.assertion\.4\]\s+line\s+23\s+s is above 2 from j = 2 on$
+^VERIFICATION UNKNOWN$
