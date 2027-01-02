@@ -2573,6 +2573,7 @@ fn runtime_model(tcx: TyCtxt<'_>, def: DefId) -> bool {
         "::locks::",
         "::once::",
         "::ranges::",
+        "::utf8::",
     ]
     .iter()
     .any(|module| path.starts_with(module))
@@ -3952,6 +3953,26 @@ fn vec_from_raw_parts(tcx: TyCtxt<'_>, def: DefId) -> bool {
 fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
         && tcx.def_path_str(def) == "std::vec::Vec::<T, A>::set_len"
+}
+// The function of `utf8` in `runtime.rs` that asserts the contract of `def`, an `unsafe`
+// function of `str` or `String` whose result must be UTF-8.
+fn utf8_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
+    if def.is_local() {
+        return None;
+    }
+    let model = match tcx.def_path_str(def).as_str() {
+        "std::str::from_utf8_unchecked" | "core::str::<impl str>::from_utf8_unchecked" => {
+            "from_utf8_unchecked"
+        }
+        "std::str::from_utf8_unchecked_mut" | "core::str::<impl str>::from_utf8_unchecked_mut" => {
+            "from_utf8_unchecked_mut"
+        }
+        "std::string::String::from_utf8_unchecked" => "string",
+        "core::str::<impl str>::get_unchecked" => "get_unchecked",
+        "core::str::<impl str>::get_unchecked_mut" => "get_unchecked_mut",
+        _ => return None,
+    };
+    runtime_item(tcx, &["utf8", model])
 }
 // `ManuallyDrop::drop` and `ManuallyDrop::take`, whose bodies drop or read the value
 // through a reference to it.
@@ -10995,7 +11016,7 @@ fn lower<'tcx>(
                 target,
                 ..
             } => {
-                let ty::FnDef(id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
+                let ty::FnDef(mut id, fn_args) = *func.ty(&body.local_decls, tcx).kind() else {
                     return ctx.fail(term.source_info.span, "indirect call");
                 };
                 ctx.check_pointer_methods(func.ty(&body.local_decls, tcx), term.source_info.span)?;
@@ -11009,16 +11030,18 @@ fn lower<'tcx>(
                 // allocation contract (`VecRaw` below), the atomic types'
                 // `from_ptr` is a checked reference to its pointee, and a callee in
                 // the crate is lowered like the caller.
+                let in_external_macro = term
+                    .source_info
+                    .span
+                    .in_external_macro(tcx.sess.source_map());
                 if ctx.user_unsafe
-                    && !term
-                        .source_info
-                        .span
-                        .in_external_macro(tcx.sess.source_map())
+                    && !in_external_macro
                     && !id.is_local()
                     && tcx.fn_sig(id).skip_binder().safety().is_unsafe()
                     && !global_allocator_function(tcx, id)
                     && !vec_set_len(tcx, id)
                     && !manually_drop_method(tcx, id)
+                    && utf8_model(tcx, id).is_none()
                     && !vec_from_raw_parts(tcx, id)
                     && !rc_raw_method(tcx, id, fn_args)
                     && !rc_get_mut_unchecked(tcx, id, fn_args)
@@ -11107,6 +11130,9 @@ fn lower<'tcx>(
                         }))
                 {
                     return ctx.fail(term.source_info.span, "unsafe call");
+                }
+                if ctx.user_unsafe && !in_external_macro {
+                    id = utf8_model(tcx, id).unwrap_or(id);
                 }
                 // A trait method call resolves to the method of its impl, or
                 // to the trait's default method.
