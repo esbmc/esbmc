@@ -8,14 +8,9 @@
 #include <util/irep/std_code.h>
 #include <unordered_set>
 
-/// Whether a call runs a function body at this instruction; rw_sett reads
-/// what a body-less callee's arguments point to at the call site instead.
+/// Whether a call runs a function body at this instruction; rw_sett reads a
+/// body-less callee's arguments at the call site instead.
 bool call_runs_body(const expr2tc &code, const namespacet &ns);
-
-/// The pthread operational models take their locks inside atomic regions;
-/// flagging those writes, or the thread and mutex handles passed to them, would
-/// make every lock and join an interleaving point.
-bool is_sync_primitive(const irep_idt &function);
 
 /// Whether the lvalue \p access is, or lies in, an _Atomic object. Reads the
 /// types from the symbol table, since the IREP2 round trip drops `#atomic`.

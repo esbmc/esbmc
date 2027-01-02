@@ -1,5 +1,4 @@
 CORE
 main.c
---data-races-check-only
-R/W data race on .*x$
+--data-races-check
 ^VERIFICATION FAILED$

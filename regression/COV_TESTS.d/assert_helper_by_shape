@@ -1,8 +1,8 @@
 regression/Interval-analysis-ibex-contractor/assert_helper
 regression/Interval-analysis-ibex-contractor/assert_helper_condition
 regression/Interval-analysis-ibex-contractor/assert_helper_fail
-regression/esbmc-unix/race_call_argument
-regression/esbmc-unix/race_call_argument_fail
+regression/esbmc-unix/race_call_argument_only
+regression/esbmc-unix/race_call_argument_only_fail
 regression/esbmc/array_loop_summary_helper
 regression/esbmc/array_loop_summary_helper_fail
 regression/esbmc/array_loop_summary_helper_filter

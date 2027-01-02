@@ -1,4 +1,4 @@
 CORE
 main.c
---data-races-check-only
+--data-races-check
 ^VERIFICATION SUCCESSFUL$

@@ -122,19 +122,6 @@ bool call_runs_body(const expr2tc &code, const namespacet &ns)
   return callee && !callee->get_value().is_nil();
 }
 
-bool is_sync_primitive(const irep_idt &function)
-{
-  const std::string name = id2string(function);
-  return name.contains("@F@pthread_") || name.contains("@F@__ESBMC_");
-}
-
-static bool runs_sync_primitive(const expr2tc &call, const namespacet &ns)
-{
-  return is_sync_primitive(
-           to_symbol2t(to_code_function_call2t(call).function).thename) &&
-         call_runs_body(call, ns);
-}
-
 expr2tc race_byte_index()
 {
   return symbol2tc(size_type2(), "race_check::byte_index");
@@ -346,15 +333,16 @@ void rw_sett::compute(const expr2tc &expr)
       if (is_symbol2t(target))
         read_rec(target);
     }
-    // The caller reads the arguments (C17 6.5.2.2p4). A callee with no body
-    // may also read what an argument points to.
+    // For function calls, we first check to see if the function has a body
+    // available, and if so, we skip it because we also check inside the
+    // function, and the caller's reads are split off (split_shared_call).
+    // If not, we need to check these args.
     if (is_symbol2t(code.function))
     {
-      const bool runs_body = call_runs_body(expr, ns);
-      if (!runs_sync_primitive(expr, ns))
+      if (!call_runs_body(expr, ns))
         for (const expr2tc &arg : code.operands)
         {
-          if (!runs_body && is_address_of2t(arg))
+          if (is_address_of2t(arg))
             read_rec(to_address_of2t(arg).ptr_obj);
           else
             read_rec(arg);

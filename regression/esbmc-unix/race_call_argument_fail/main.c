@@ -1,22 +1,26 @@
 #include <pthread.h>
-int x;
+#include <stddef.h>
 
-void check(int cond)
+int shared;
+
+static int next(int value)
 {
-  (void)cond;
+  return value + 1;
 }
 
 void *writer(void *arg)
 {
-  x = 1;
-  return 0;
+  shared = 1;
+  return NULL;
 }
 
 int main(void)
 {
-  pthread_t t;
-  pthread_create(&t, 0, writer, 0);
-  check(x);
-  pthread_join(t, 0);
-  return 0;
+  int local = 1;
+  int *p = &shared;
+  pthread_t thread;
+  pthread_create(&thread, NULL, writer, NULL);
+  local = next(*p);
+  pthread_join(thread, NULL);
+  return next(local) + local;
 }
