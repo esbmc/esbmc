@@ -693,6 +693,11 @@ smt_astt smt_solver_baset::convert_pointer_bitcast(
     (has_struct_layout(from) || is_array_type(from)))
     return convert_ast(bitcast2tc(to_type, flatten_to_bitvector(from)));
 
+  // The inverse of reading a pointer's bits in convert_bitcast_to_fp.
+  if (is_pointer_type(to_type) && is_fractional_type(from->type))
+    return convert_ast(bitcast2tc(
+      to_type, bitcast2tc(get_uint_type(from->type->get_width()), from)));
+
   return nullptr;
 }
 

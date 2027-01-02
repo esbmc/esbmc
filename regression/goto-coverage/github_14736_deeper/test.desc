@@ -1,0 +1,8 @@
+CORE
+main.c
+--branch-coverage --incremental-context-bound --multi-property --smt-symex-guard
+^Checking with context bound 2$
+^Branch Coverage: 100%$
+^Context bound \d+ covered every interleaving
+^COVERAGE ANALYSIS COMPLETE$
+\A(?![\s\S]*VERIFICATION (SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

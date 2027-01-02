@@ -135,16 +135,16 @@ public:
    * @param size     Expression giving the number of elements (often symbolic).
    * @param fill_value Element value pushed on each iteration.
    * @param elem_type  IRep2 type of @p fill_value, recorded in the registry.
-   * @param index_base When non-null, each element is @p index_base plus the
+   * @param index_base When non-nil, each element is @p index_base plus the
    *        loop index rather than @p fill_value, which is what a range needs.
-   * @param index_step When non-null, the loop index is scaled by it first.
+   * @param index_step When non-nil, the loop index is scaled by it first.
    */
   exprt build_symbolic_fill_list(
     const exprt &size,
     const exprt &fill_value,
     const typet &elem_type,
-    const exprt *index_base = nullptr,
-    const exprt *index_step = nullptr);
+    const expr2tc &index_base = expr2tc(),
+    const expr2tc &index_step = expr2tc());
 
   exprt index(const exprt &array, const nlohmann::json &slice_node);
   exprt
@@ -1692,19 +1692,6 @@ private:
   void emit_list_copy(
     const exprt &src,
     const symbolt &dst,
-    const nlohmann::json &element);
-
-  /**
-   * @brief Set symbolic size on a list structure
-   * @param converter The python converter instance
-   * @param list_expr The list expression to modify
-   * @param size_expr The symbolic size expression
-   * @param element The AST element for location tracking
-   */
-  static void set_list_symbolic_size(
-    python_converter &converter,
-    exprt &list_expr,
-    const exprt &size_expr,
     const nlohmann::json &element);
 
   /**

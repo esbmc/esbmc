@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: text == "Point\(1, true\)"
+^VERIFICATION FAILED$

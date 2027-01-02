@@ -25,10 +25,7 @@ void goto_contractort::get_contractors(goto_functionst goto_functions)
       contractors.add_contractor(parser.parse(ins.guard), ins.location_number);
     }
     else if (
-      ins.is_function_call() &&
-      is_symbol2t(to_code_function_call2t(ins.code).function) &&
-      to_symbol2t(to_code_function_call2t(ins.code).function)
-          .get_symbol_name() == "c:@F@__VERIFIER_assert")
+      ins.is_function_call() && asserts_argument(ins.code, goto_functions))
       contractors.add_contractor(
         parser.parse(to_code_function_call2t(ins.code).operands[0]),
         ins.location_number);
@@ -50,11 +47,8 @@ void goto_contractort::get_intervals(
     Forall_goto_program_instructions (i_it, f_it->second.body)
     {
       if (
-        i_it->is_assert() ||
-        (i_it->is_function_call() &&
-         is_symbol2t(to_code_function_call2t(i_it->code).function) &&
-         to_symbol2t(to_code_function_call2t(i_it->code).function)
-             .get_symbol_name() == "c:@F@__VERIFIER_assert"))
+        i_it->is_assert() || (i_it->is_function_call() &&
+                              asserts_argument(i_it->code, goto_functions)))
       {
         auto it = map.var_map.begin();
         while (it != map.var_map.end())
@@ -394,11 +388,8 @@ void goto_contractort::goto_contractor_condition(
         }
       }
       if (
-        i_it->is_assert() ||
-        (i_it->is_function_call() &&
-         is_symbol2t(to_code_function_call2t(i_it->code).function) &&
-         to_symbol2t(to_code_function_call2t(i_it->code).function)
-             .get_symbol_name() == "c:@F@__VERIFIER_assert"))
+        i_it->is_assert() || (i_it->is_function_call() &&
+                              asserts_argument(i_it->code, goto_functions)))
       {
         // convert map to ibex
         // first create the contractor to populate cspmap with the variables.

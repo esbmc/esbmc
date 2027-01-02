@@ -1,0 +1,4 @@
+regression/goto-transcoder/github_14392_full_inlining
+regression/goto-transcoder/github_14392_show_loops
+regression/goto-transcoder/github_14392_unwindsetname
+regression/goto-transcoder/github_14392_unwindsetname_fail

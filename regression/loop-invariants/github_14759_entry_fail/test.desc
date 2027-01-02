@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --smt-during-symex --smt-symex-guard
+^  idx = 3 
+^\s+FAILED\s+\[main\.assertion\.3\]\s+line\s+10\s+x is 1$
+^VERIFICATION FAILED$
