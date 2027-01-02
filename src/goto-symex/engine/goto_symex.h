@@ -1850,8 +1850,8 @@ protected:
     size_t fmt_idx,
     printf_formattert &formatter,
     bool &constant_args);
-  /** Recover the variadic arguments hidden behind a va_list operand of a
-   *  v*printf-family call (vprintf/vfprintf/vsprintf/vsnprintf/vasprintf).
+  /** Recover the variadic arguments hidden behind the va_list operand of a
+   *  call of the v*printf family or of vscanf, vsscanf or vfscanf.
    *  Succeeds only under conservative conditions guaranteeing the mapping is
    *  exact: the call must sit in the variadic function's own frame, the
    *  va_list operand must be one of that function's own non-parameter
@@ -1859,15 +1859,19 @@ protected:
    *  success fills `out` with the activation's unrenamed va_arg symbols (in
    *  declaration order) and returns true; otherwise returns false and the
    *  caller must keep treating the arguments as unreliable (sound fallback).
-   *  @param call The original (unrenamed) printf side effect.
-   *  @param fmt_idx Index of the format-string operand within `call`.
+   *  @param operands The unrenamed operands of the call.
+   *  @param fmt_idx Index of the format string within `operands`.
    *  @param out Receives the recovered argument expressions on success. */
   bool recover_va_list_args(
-    const code_printf2t &call,
+    const std::vector<expr2tc> &operands,
     size_t fmt_idx,
     std::list<expr2tc> &out);
   /** Symbolic implementation of scanf, fscanf and sscanf */
   void symex_input(const code_function_call2t &expr);
+  /** The call of scanf, fscanf or sscanf that does what `call` does, when
+   *  that is a vscanf, vfscanf or vsscanf without a body whose arguments
+   *  recover_va_list_args recovers; nil otherwise. */
+  expr2tc input_from_va_list(const code_function_call2t &call);
   /** Havoc the bytes one scanf conversion writes through `operand`;
    *  `store_bytes` is 0 for %s and %[. */
   void symex_scanf_store(

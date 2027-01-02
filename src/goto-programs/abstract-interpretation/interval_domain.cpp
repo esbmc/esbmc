@@ -1507,8 +1507,13 @@ void interval_domaint::havoc_written_arguments(
 {
   if (!is_symbol2t(call.function))
     return;
-  const std::optional<size_t> first =
-    first_written_argument(to_symbol2t(call.function).thename);
+  const irep_idt &callee = to_symbol2t(call.function).thename;
+  if (!input_without_va_list(callee).empty())
+  {
+    havoc_through_pointer(ai);
+    return;
+  }
+  const std::optional<size_t> first = first_written_argument(callee);
   if (!first)
     return;
   // symex_input writes through each input argument whatever its type.

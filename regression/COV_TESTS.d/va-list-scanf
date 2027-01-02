@@ -1,0 +1,5 @@
+regression/cstd/vscanf_family
+regression/cstd/vsscanf_fail
+regression/cstd/vsscanf_loop_fail
+regression/cstd/vsscanf_interval_fail
+regression/cstd/vsscanf_own_body

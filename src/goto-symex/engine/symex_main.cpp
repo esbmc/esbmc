@@ -607,6 +607,12 @@ void goto_symext::symex_step(reachability_treet &art)
 
     if (is_symbol2t(call.function))
     {
+      if (const expr2tc input = input_from_va_list(call); !is_nil_expr(input))
+      {
+        cur_state->source.pc++;
+        symex_input(to_code_function_call2t(input));
+        return;
+      }
       const irep_idt &id = to_symbol2t(call.function).thename;
       if (has_prefix(id.as_string(), "c:@F@__builtin"))
       {
