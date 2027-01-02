@@ -1,0 +1,7 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant --smt-during-symex --smt-symex-guard --max-k-step 6
+^VERIFICATION SUCCESSFUL$
+^  PASSED +\[main\.assertion\.1\] +line 10 +y is 0$
+^  PASSED +\[main\.assertion\.2\] +line 11 +a is not 5$
+^Solution found by the inductive step \(k = 4\)$

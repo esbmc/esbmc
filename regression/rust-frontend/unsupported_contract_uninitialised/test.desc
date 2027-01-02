@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::f
+unsupported Rust contract in a crate that may read uninitialised memory at line 3
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
