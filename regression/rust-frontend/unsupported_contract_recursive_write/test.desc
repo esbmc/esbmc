@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::fill
+calls of it in its own body cannot be replaced, as it may write memory
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

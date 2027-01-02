@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant --smt-during-symex --smt-symex-guard --max-k-step 8
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line 7 +x below 4$
+^  FAILED +\[main\.assertion\.2\] +line 8 +y stays 0$
