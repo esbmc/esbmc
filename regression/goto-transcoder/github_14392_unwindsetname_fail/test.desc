@@ -1,0 +1,5 @@
+CORE
+main.goto
+--binary --unwind 1 --unwindsetname f:1:6 --no-unwinding-assertions
+^  FAILED .*array bounds violated$
+^VERIFICATION FAILED$

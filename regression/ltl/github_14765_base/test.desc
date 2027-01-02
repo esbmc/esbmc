@@ -1,0 +1,5 @@
+CORE
+main.c
+--ltl --k-induction-parallel --max-k-step 5
+^VERIFICATION UNKNOWN$
+^WARNING: LTL monitor preconditions violated

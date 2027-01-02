@@ -1,0 +1,6 @@
+CORE
+main.c
+--summarize-array-loops
+^Summarised 6 array loop
+FAILED .*asserts\.assertion\.1
+^VERIFICATION FAILED$

@@ -1,0 +1,5 @@
+CORE
+main.c
+--summarize-array-loops --unwind 5
+^Summarised 1 array loop
+^VERIFICATION SUCCESSFUL$
