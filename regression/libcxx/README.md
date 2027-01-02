@@ -20,8 +20,9 @@ Discovery includes every `*.pass.cpp` and `*.fail.cpp` under `test/std`.
 It applies language restrictions from the pinned suite's `UNSUPPORTED`
 and `REQUIRES` directives for C++11, 14, 17, 20, 23 and 26.
 C++03 is omitted because libc++ exposes C++11 extensions in that mode.
-Other lit features, platform requirements, custom flags, `XFAIL` and
-diagnostic annotations are ignored.
+Other lit features, platform requirements, custom flags and `XFAIL` are ignored.
+The 339 `*.verify.cpp` files are omitted because they check specific diagnostics
+such as `expected-error` and `expected-warning` rather than a single exit status.
 
 ESBMC's `--parse-only` uses its own model headers and libc++'s test helpers.
 A positive case must parse successfully. A negative case must return frontend
