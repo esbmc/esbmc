@@ -8932,5 +8932,7 @@ Challenges 17, 23, 24 and 25 of verify-rust-std need a `Vec` of any length; the 
 - Z3 4.8.12, the version of the CI job, needs 141 s for `vec_reserve_any_length_pointers_pass`, over the limit of 120 s, and 61 s with at most 64 elements. It is pinned to
   Bitwuzla (4 s). `unsafe_realloc_any_length_pointers_{pass,fail}` (new) call `realloc` itself and keep the property under Z3 (2 s). Both agree with the native oracle; Kani
   was not run on them. With the copy bounded to 128 bytes `_pass` is FAILED under Bitwuzla (no verdict from Z3 in 60 s); with the later bytes zeroed `_fail` is SUCCESSFUL under both.
+- `vec_reserve_any_length_fail` had no verdict in 170 s there; its wrong property now also has `v.capacity() > n`, as in `_pass` (45 s, and the native oracle agrees).
+- Open: Z3 4.8.12 has no verdict for `format_debug_binary_heap_fail` (`unknown: incomplete`), which master's copy decides. See the ledger.
 - Coverage: unmeasured.
 - Limitations: those in the matrix row.
