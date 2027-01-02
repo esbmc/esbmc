@@ -1663,8 +1663,10 @@ exprt python_list::list_repetition(
 
 BigInt python_list::uniform_elem_size(const std::string &list_id) const
 {
+  // The entries of a mixed list are a guess: a pop() on a path not taken has
+  // dropped one.
   const element_type_registry::entries *entries = elem_types().find(list_id);
-  if (!entries)
+  if (!entries || elem_types().is_mixed(list_id))
     return 0;
 
   BigInt width = 0;
