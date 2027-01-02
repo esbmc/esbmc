@@ -1,0 +1,2 @@
+regression/esbmc/memset_memcpy_maybe_null
+regression/esbmc/memset_memcpy_maybe_null_fail
