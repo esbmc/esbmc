@@ -4,6 +4,7 @@
 #include <util/expr/expr_util.h>
 #include <util/expr/type_byte_size.h>
 #include <util/symtab/namespace.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <algorithm>
 #include <unordered_set>
@@ -24,7 +25,7 @@ static bool is_untracked_global(const irep_idt &name)
     "__ESBMC_stdlib_atexit_key",
     "indexOfThread",
     "indexOfBlock"};
-  return names.count(name.as_string()) != 0;
+  return names.contains(name.as_string());
 }
 
 // Follow pointer arithmetic and typecasts down to the pointer or array an
@@ -91,6 +92,12 @@ lvalue_legacy_type(const expr2tc &e, const namespacet &ns, bool &atomic)
       pointer_base(to_dereference2t(e).value), ns, pointer_atomic));
     if (src.is_array() || src.is_pointer())
       t = src.subtype();
+    // An access cast to another type, as in container_of, is not one to the
+    // pointee.
+    if (
+      t.is_not_nil() &&
+      ns.follow(migrate_type(ns.follow(t))) != ns.follow(e->type))
+      t = typet();
   }
   atomic = atomic || t.get_bool("#atomic");
   return t;
@@ -156,7 +163,7 @@ void rw_sett::memory_function(const code_function_call2t &call)
 {
   static const std::string prefix = "c:@F@__ESBMC_";
   const std::string id = id2string(to_symbol2t(call.function).thename);
-  if (id.compare(0, prefix.size(), prefix) != 0 || call.operands.size() != 3)
+  if (!id.starts_with(prefix) || call.operands.size() != 3)
     return;
 
   const std::string name = id.substr(prefix.size());
@@ -201,13 +208,10 @@ static std::vector<size_t> string_arguments(const std::string &format)
     arg += std::count(flags.begin(), flags.end(), '*');
     if (format[i] == '%')
       continue;
-    if (
-      std::string("diouxXeEfFgGaAcCsSpnm").find(format[i]) == std::string::npos)
+    if (!std::string("diouxXeEfFgGaAcCsSpnm").contains(format[i]))
       break;
     // A precision can be 0, and then the string is not read.
-    if (
-      (format[i] == 's' || format[i] == 'S') &&
-      flags.find('.') == std::string::npos)
+    if ((format[i] == 's' || format[i] == 'S') && !flags.contains('.'))
       result.push_back(arg);
     if (format[i] != 'm')
       ++arg;
@@ -483,7 +487,7 @@ void rw_sett::read_write_rec(
     // pointer passed to another thread (e.g. via pthread_create), so a direct
     // access to it by name is still race-relevant (issues #4424, #13749).
     const bool address_escaped =
-      shared_locals && shared_locals->count(symbol_expr.thename);
+      shared_locals && shared_locals->contains(symbol_expr.thename);
     if (
       !address_escaped &&
       ((!symbol->static_lifetime && !dereferenced && !python_global) ||

@@ -27,7 +27,7 @@ def defaultdict(default_factory: Optional[Any] = None, *args, **kwargs) -> dict:
     return {}
 
 
-def deque(iterable: list[int] = None, maxlen: int = -1) -> list[int]:
+def deque(iterable: list = None, maxlen: int = -1) -> list:
     """collections.deque(iterable=()) — modelled as a plain list.
 
     Approximation: deque is treated as a list backing store, exposing the
@@ -39,13 +39,7 @@ def deque(iterable: list[int] = None, maxlen: int = -1) -> list[int]:
     """
     if iterable is None:
         return []
-    result: list[int] = []
-    i: int = 0
-    n: int = len(iterable)
-    while i < n:
-        result.append(iterable[i])
-        i = i + 1
-    return result
+    return iterable.copy()
 
 
 def OrderedDict(*args, **kwargs) -> dict:

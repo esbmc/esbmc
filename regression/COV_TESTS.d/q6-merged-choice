@@ -1,0 +1,5 @@
+regression/esbmc/q6_merged_choice
+regression/esbmc/q6_merged_choice_arm_fail
+regression/esbmc/q6_merged_choice_fail
+regression/esbmc/q6_merged_choice_formula
+regression/esbmc/q6_merged_choice_update_fail

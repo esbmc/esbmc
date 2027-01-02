@@ -1,0 +1,4 @@
+regression/esbmc-unix/directory_entries
+regression/esbmc-unix/directory_entries_closed_fail
+regression/esbmc-unix/directory_entries_leak_fail
+regression/esbmc-unix/directory_entries_name_fail

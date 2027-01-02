@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+the buffer is aligned to 2
+^VERIFICATION FAILED$

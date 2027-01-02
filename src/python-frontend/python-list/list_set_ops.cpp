@@ -72,6 +72,6 @@ exprt python_list::build_set_membership_call(
   remove_call.type() = bool_type();
   remove_call.location() = elem_info.location;
   guard.cond() = not_exprt(is_absent(index));
-  guard.then_case() = remove_call;
+  guard.then_case() = std::move(remove_call);
   return guard;
 }

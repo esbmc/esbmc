@@ -1,6 +1,7 @@
 #include <solvers/smt/smt_solver.h>
 #include <solvers/smt/fp/ir_ieee_conv.h>
 #include <util/expr/type_byte_size.h>
+#include <algorithm>
 #include <functional>
 #include <map>
 
@@ -43,7 +44,7 @@ static expr2tc concat_tree(size_t start, size_t n, const Extract &extract)
    * dynamic allocations `extract` usually performs dwarf the size computation.
    */
   expr2tc a = concat_tree(start, n / 2, extract);
-  expr2tc b = concat_tree(start + n / 2, n - n / 2, extract);
+  expr2tc b = concat_tree(start + (n / 2), n - (n / 2), extract);
   size_t sz = type_byte_size_bits(a->type).to_uint64() +
               type_byte_size_bits(b->type).to_uint64();
   return concat2tc(get_uint_type(sz), a, b);
@@ -275,10 +276,10 @@ smt_astt smt_solver_baset::encode_pointer_repr(
   flattened.emplace(
     bitcast2tc(to_type, ptr),
     ptr_flatten_entry{address, pointer, nullptr, in_heap, ctx_level, 0});
-  record_flattened_pointer(address, pointer, in_heap);
+  const size_t id = record_flattened_pointer(address, pointer, in_heap);
   // A symbol reaches a later step through ptr_flow instead.
   if (expr2tc value = folded_pointer(ptr); !is_symbol2t(value))
-    flattened_values[value].emplace_back(ctx_level, flatten_count - 1);
+    flattened_values[value].emplace_back(ctx_level, id);
   return address;
 }
 
@@ -303,18 +304,31 @@ smt_astt smt_solver_baset::points_into_heap(const expr2tc &ptr)
   return inside;
 }
 
-void smt_solver_baset::record_flattened_pointer(
+size_t smt_solver_baset::record_flattened_pointer(
   smt_astt address,
   smt_astt pointer,
   smt_astt in_heap)
 {
+  smt_astt guard = step_guard ? step_guard : mk_smt_bool(true);
+  /* The ties of an equal entry are asserted already. It moves to the back,
+   * where decode_pointer_repr() looks for the latest flattens. */
+  const auto same = std::find_if(
+    ptr_flatten_history.begin(),
+    ptr_flatten_history.end(),
+    [&](const ptr_flatten_entry &e) {
+      return e.address == address && e.pointer == pointer && e.guard == guard &&
+             e.in_heap == in_heap;
+    });
+  if (same != ptr_flatten_history.end())
+  {
+    std::rotate(same, std::next(same), ptr_flatten_history.end());
+    const size_t id = ptr_flatten_history.back().id;
+    step_flattens.insert(id);
+    return id;
+  }
+
   const ptr_flatten_entry flat{
-    address,
-    pointer,
-    step_guard ? step_guard : mk_smt_bool(true),
-    in_heap,
-    ctx_level,
-    flatten_count++};
+    address, pointer, guard, in_heap, ctx_level, flatten_count++};
   step_flattens.insert(flat.id);
 
   for (const ptr_flatten_entry &prev : ptr_flatten_history)
@@ -328,6 +342,7 @@ void smt_solver_baset::record_flattened_pointer(
   }
 
   ptr_flatten_history.push_back(flat);
+  return flat.id;
 }
 
 void smt_solver_baset::begin_step(const expr2tc &guard, const expr2tc &cond)
@@ -402,7 +417,8 @@ void smt_solver_baset::note_assignment(const expr2tc &lhs, const expr2tc &rhs)
   note_heap_validity(lhs, rhs);
   // A byte store into a pointer held in an array or struct is a WITH around
   // the byte update.
-  expr2tc stored = rhs, at = lhs;
+  expr2tc stored = rhs;
+  expr2tc at = lhs;
   while (is_with2t(stored))
   {
     const with2t &with = to_with2t(stored);
@@ -465,7 +481,7 @@ flattened_past_byte_update(const byte_update2t &bu, unsigned lo, unsigned width)
     const BigInt offset = to_constant_int2t(bu.source_offset).value;
     if (offset < 0 || offset >= src_width / 8)
       return {};
-    const BigInt byte = bu.big_endian ? src_width / 8 - 1 - offset : offset;
+    const BigInt byte = bu.big_endian ? (src_width / 8) - 1 - offset : offset;
     if (byte * 8 >= lo + width || byte * 8 + 8 <= lo)
       return pointer_flattened_at(bu.source_value, lo, width);
     return {};
@@ -633,7 +649,7 @@ smt_astt smt_solver_baset::decode_pointer_repr(
   for (auto it = ptr_flatten_history.rbegin(); it != ptr_flatten_history.rend();
        ++it)
   {
-    if (!step_sources.count(it->id))
+    if (!step_sources.contains(it->id))
       continue;
     const std::pair key{it->address, it->pointer};
     auto found = group_of.find(key);
@@ -828,7 +844,10 @@ static expr2tc from_object_bits(const expr2tc &bits, const type2tc &type)
   for (size_t i = 0; i < lanes; i++)
     members.push_back(from_memory_order(
       extract2tc(
-        get_uint_type(lane_bits), bits, (i + 1) * lane_bits - 1, i * lane_bits),
+        get_uint_type(lane_bits),
+        bits,
+        ((i + 1) * lane_bits) - 1,
+        i * lane_bits),
       vec.subtype));
   return constant_vector2tc(type, members);
 }

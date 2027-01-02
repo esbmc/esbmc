@@ -150,11 +150,11 @@ std::string symbol2t::get_symbol_name() const
     std::size_t operator()(const keyt &k) const
     {
       std::size_t h = k.name_no;
-      h = h * 1000003u + k.l1;
-      h = h * 1000003u + k.thr;
-      h = h * 1000003u + k.node;
-      h = h * 1000003u + k.l2;
-      h = h * 1000003u + (unsigned)k.lvl;
+      h = (h * 1000003u) + k.l1;
+      h = (h * 1000003u) + k.thr;
+      h = (h * 1000003u) + k.node;
+      h = (h * 1000003u) + k.l2;
+      h = (h * 1000003u) + (unsigned)k.lvl;
       return h;
     }
   };
@@ -255,7 +255,8 @@ struct constant_string_access
     uint32_t c = 0;
     if (i < m) /* not the '\0' element */
       for (unsigned j = 0; j < w; j++)
-        c |= (uint32_t)(unsigned char)s[w * i + j] << 8 * (le ? j : w - 1 - j);
+        c |= (uint32_t)(unsigned char)s[(w * i) + j]
+             << 8 * (le ? j : w - 1 - j);
     return from_integer(c, arr.subtype);
   }
 };
@@ -364,7 +365,7 @@ const expr2tc &object_descriptor2t::get_root_object() const
       tmp = &to_index2t(*tmp).source_value;
     else
       return *tmp;
-  } while (1);
+  } while (true);
 }
 
 printf_kindt printf_kind_from_name(const irep_idt &name)
@@ -604,15 +605,15 @@ constexpr bool ctor_takes_type_first(std::index_sequence<Is...>)
 }
 
 template <class K>
-constexpr bool supports_with_type_v = []() {
+constexpr bool supports_with_type_v = [] {
   using fields_t = std::remove_cv_t<decltype(K::fields)>;
   if constexpr (std::tuple_size_v<fields_t> == 0)
     return false;
   else
   {
     using first_t = std::remove_cvref_t<std::tuple_element_t<0, fields_t>>;
-    using first_class_t = typename esbmct::member_traits<first_t>::class_t;
-    using first_member_t = typename esbmct::member_traits<first_t>::member_t;
+    using first_class_t = esbmct::member_traits<first_t>::class_t;
+    using first_member_t = esbmct::member_traits<first_t>::member_t;
     if constexpr (
       !std::is_same_v<first_class_t, expr2t> ||
       !std::is_same_v<first_member_t, type2tc>)

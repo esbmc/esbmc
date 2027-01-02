@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract sum --unwind 5
+^  FAILED .*assigns compliance: c:@table\[1\] not in assigns clause$
+^VERIFICATION FAILED$

@@ -301,8 +301,7 @@ TEST_CASE("a struct component keeps its base name", "[migrate]")
   // irept::operator== and the round trip would stop being the identity.
   struct_typet plain;
   plain.tag("P");
-  plain.components().push_back(
-    struct_typet::componentt("P::g", "pretty_g", int_type()));
+  plain.components().emplace_back("P::g", "pretty_g", int_type());
   const typet plain_back = migrate_type_back(migrate_type(plain));
   REQUIRE(
     to_struct_type(plain_back).components().at(0).find("base_name").is_nil());
@@ -569,6 +568,32 @@ TEST_CASE(
 }
 
 TEST_CASE(
+  "migrate expr round-trips for an allocation with its own alignment",
+  "[migrate][expr_roundtrip]")
+{
+  use_test_ns();
+  const type2tc pointer = pointer_type2tc(get_empty_type());
+  const expr2tc size = constant_int2tc(get_uint_type(64), BigInt(4));
+  const std::vector<expr2tc> align{
+    constant_int2tc(get_uint_type(64), BigInt(2))};
+
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    size,
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::malloc));
+  require_expr_roundtrip(sideeffect2tc(
+    pointer,
+    gen_zero(pointer),
+    size,
+    align,
+    get_uint8_type(),
+    sideeffect_allockind::realloc));
+}
+
+TEST_CASE(
   "migrate cpp_new[] recovers size and initializer from frontend fields",
   "[migrate][v4-cf]")
 {
@@ -679,7 +704,8 @@ TEST_CASE("migrate preserves code_block end_location", "[migrate][v4-cf]")
   // exit; without it those instructions are unlocated. Equality ignores it, so
   // assert on it explicitly.
   use_test_ns();
-  locationt loc, end_loc;
+  locationt loc;
+  locationt end_loc;
   loc.set_file("contract.sol");
   loc.set_line(3);
   end_loc.set_file("contract.sol");
@@ -1179,7 +1205,9 @@ TEST_CASE("migrate carries the base-conversion markers", "[migrate]")
   typecast_exprt to_derived(operand, i32);
   to_derived.set("#base_to_derived", true);
 
-  expr2tc m_plain, m_base, m_derived;
+  expr2tc m_plain;
+  expr2tc m_base;
+  expr2tc m_derived;
   migrate_expr(plain, m_plain);
   migrate_expr(to_base, m_base);
   migrate_expr(to_derived, m_derived);
@@ -1510,7 +1538,8 @@ TEST_CASE("a constant keeps its source spelling across the seam", "[migrate]")
     dec.set_value(integer2binary(BigInt(255), 32));
     dec.cformat("255");
 
-    expr2tc a, b;
+    expr2tc a;
+    expr2tc b;
     migrate_expr(hex, a);
     migrate_expr(dec, b);
     REQUIRE(a == b);
@@ -1607,13 +1636,12 @@ TEST_CASE("migrating a member access naming a method keeps it", "[migrate]")
 
   struct_typet st;
   st.tag("slice");
-  st.components().push_back(
-    struct_typet::componentt("slice::_start", "_start", int_type()));
+  st.components().emplace_back("slice::_start", "_start", int_type());
 
   code_typet mt;
   mt.return_type() = int_type();
-  mt.arguments().push_back(code_typet::argumentt(pointer_typet(st)));
-  st.methods().push_back(struct_typet::componentt("slice::size", "size", mt));
+  mt.arguments().emplace_back(pointer_typet(st));
+  st.methods().emplace_back("slice::size", "size", mt);
 
   symbolt obj;
   obj.id = obj.name = "sl";
@@ -1796,7 +1824,8 @@ TEST_CASE("a function type keeps its exception specification", "[migrate]")
 
   SECTION("a constructor and a destructor keep their pseudo return types")
   {
-    code_typet ctor = f, dtor = f;
+    code_typet ctor = f;
+    code_typet dtor = f;
     ctor.return_type() = typet("constructor");
     ctor.return_type().set("#implicit_union_copy_move_constructor", true);
     dtor.return_type() = typet("destructor");

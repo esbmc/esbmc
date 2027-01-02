@@ -53,12 +53,12 @@ public:
 
   operandst &operands()
   {
-    return (operandst &)(add(o_operands).get_sub());
+    return (operandst &)add(o_operands).get_sub();
   }
 
   const operandst &operands() const
   {
-    return (const operandst &)(find(o_operands).get_sub());
+    return (const operandst &)find(o_operands).get_sub();
   }
 
   const irep_idt &value() const

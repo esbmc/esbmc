@@ -105,11 +105,15 @@ bool is_power_of_two(const BigInt &v);
  * offset alone, so it has to consult the same number rather than assume the
  * access width (#6951, #7707). */
 BigInt object_base_alignment(
-  const typet &type,
+  const type2tc &type,
   const expr2tc &size,
   const namespacet &ns);
+
+/* As above, for the object that `object` declares. It reads the legacy type,
+ * as IREP2 types drop the alignment of a scalar, an array, a vector and a wide
+ * _BitInt, and what tells an unnamed bit-field. */
 BigInt object_base_alignment(
-  const type2tc &type,
+  const symbolt &object,
   const expr2tc &size,
   const namespacet &ns);
 

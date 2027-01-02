@@ -314,15 +314,13 @@ void goto_symext::simplify_python_builtins(expr2tc &expr)
     if (is_pointer_type(value->type))
     {
       const pointer_type2t &ptr = to_pointer_type(value->type);
-      if (is_bool_type(ptr.subtype))
+      if (
+        (is_bool_type(ptr.subtype)) && (!is_struct_type(expect_type->type) &&
+                                        !is_pointer_type(expect_type->type)))
+
       {
-        if (
-          !is_struct_type(expect_type->type) &&
-          !is_pointer_type(expect_type->type))
-        {
-          expr = gen_false_expr();
-          return;
-        }
+        expr = gen_false_expr();
+        return;
       }
     }
 

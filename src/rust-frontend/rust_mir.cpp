@@ -539,6 +539,12 @@ const char *const tracked_offset_id = "c:@__ESBMC_rust_tracked_offset";
 // value: arguments one after the other, or the result, at offset 0.
 const char *const passed_id = "c:@__ESBMC_rust_passed";
 
+// The size of the floats that the current memcpy or memmove copies, else 0.
+expr2tc copied_float_size()
+{
+  return symbol2tc(size_type2(), "c:@__ESBMC_rust_copied_float_size");
+}
+
 expr2tc uninit()
 {
   return symbol2tc(get_bool_type(), uninit_id);
@@ -671,6 +677,8 @@ private:
   std::vector<expr2tc> chosen;
   // The factor by which allocations are enlarged, see heap_size().
   BigInt heap_scale = 1;
+  // The least alignment of an allocation, see find_heap_scale().
+  BigInt heap_align = 1;
   // The functions whose address is taken, each with its fn pointer type.
   std::set<std::pair<size_t, size_t>> addressed;
   // Some union has a float field.
@@ -752,7 +760,15 @@ private:
   void lower_statement(const rust_statementt &object);
   void terminator(const rust_terminatort &object);
   void call(const rust_terminatort &object);
-  void loop_invariant(const rust_terminatort &object);
+  void annotation(
+    const rust_terminatort &object,
+    const std::string &intrinsic,
+    bool used);
+  void contract_clause(const rust_terminatort &object);
+  bool is_plain(size_t type) const;
+  void mark_contract(size_t which, symbolt &symbol) const;
+  static bool states_clause(const rust_terminatort &object);
+  std::set<size_t> clause_functions;
   void slice_equality(const rust_terminatort &object);
   void zero_fill(const rust_operandt &object, size_t line);
   void slice_index_failure(const rust_terminatort &object);
@@ -764,7 +780,8 @@ private:
   void add_function_symbol(
     const std::string &id,
     const type2tc &type,
-    const expr2tc &value);
+    const expr2tc &value,
+    std::optional<size_t> which = std::nullopt);
   std::vector<expr2tc> add_symex_globals();
   expr2tc malloc_function();
   expr2tc allocation_function(const std::string &name);
@@ -868,6 +885,7 @@ private:
   void valid_range(const rust_statementt &object);
   void initialised_slice(const rust_statementt &object);
   void has_tag(const rust_statementt &object);
+  bool is_single_variant(const rust_type_infot &info) const;
   expr2tc has_variant(const expr2tc &value, size_t type, size_t variant) const;
   expr2tc valid_tag(const expr2tc &value, size_t type) const;
   void check_payload(const rust_operandt &value, const locationt &loc);
@@ -909,8 +927,11 @@ private:
   void initialise(const expr2tc &where, const locationt &loc);
   expr2tc union_data(size_t type, const expr2tc &offset) const;
   std::pair<expr2tc, BigInt> tag_data(size_t type, const expr2tc &offset) const;
-  expr2tc
-  enum_data(size_t type, const expr2tc &offset, const expr2tc &value) const;
+  expr2tc enum_data(
+    size_t type,
+    const expr2tc &offset,
+    data_uset use,
+    const expr2tc &value) const;
   expr2tc holds_data(
     size_t type,
     const expr2tc &offset,
@@ -1238,7 +1259,7 @@ type2tc convertert::struct_type(
   validate_slice(info.absent);
   validate_slice(info.uninhabited);
   validate_slice(info.niche_path);
-  if (info.niche_path.size)
+  if (info.fields.size > 1)
     index(info.untagged + 1, fields.size());
   std::vector<uint64_t> offsets = natural_offsets(fields);
   if (info.offsets.size)
@@ -1385,10 +1406,11 @@ void convertert::declare_types()
     if (info.fields.size != info.field_names.size)
       invalid("field name count mismatch");
     if (
-      enumeration && (info.fields.size < 1 ||
-                      info.discriminants.size != 2 * (info.fields.size - 1) ||
-                      (info.discriminants.size &&
-                       !is_integer(kind(index(info.fields.data[0], i))))))
+      enumeration &&
+      (info.fields.size < 1 ||
+       info.discriminants.size != 2 * (info.fields.size - 1) ||
+       (kind(index(info.fields.data[0], i)) != rust_typet::unit &&
+        !is_integer(kind(info.fields.data[0])))))
       invalid("malformed enum");
     std::vector<type2tc> members;
     std::vector<irep_idt> names;
@@ -1414,6 +1436,14 @@ size_t convertert::type_index(size_t value) const
 rust_typet convertert::kind(size_t type) const
 {
   return mir.types.data[type].kind;
+}
+
+// Whether only the variant `untagged` of the enum has values, so that it has
+// no tag.
+bool convertert::is_single_variant(const rust_type_infot &info) const
+{
+  return info.discriminants.size &&
+         kind(info.fields.data[0]) == rust_typet::unit;
 }
 
 // The driver reads and writes a fieldless enum's discriminant (an
@@ -1767,6 +1797,8 @@ expr2tc convertert::discriminant(
   const auto &info = mir.types.data[type];
   if (!info.discriminants.size)
     return gen_zero(result);
+  if (is_single_variant(info))
+    invalid("discriminant of an enum without a tag");
   if (!info.niche_path.size)
     return cast(result, field(value, type, 0));
   const auto [niche, at] = niche_tag(value, type);
@@ -1828,8 +1860,8 @@ expr2tc convertert::compare(const rust_statementt &value, size_t type) const
   return padded_value(types[type], members);
 }
 
-// The bytes of plain integer data in memory order. The host is little-endian,
-// and the driver admits only types without padding or invalid values.
+// The bytes of plain integer data in memory order, nil for those of padding.
+// The host is little-endian.
 void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   const
 {
@@ -1851,7 +1883,10 @@ void convertert::bytes_of(const expr2tc &value, std::vector<expr2tc> &bytes)
   {
     const struct_type2t &object = to_struct_type(t);
     for (size_t i = 0; i < object.members.size(); ++i)
-      if (!is_padding_name(object.member_names[i].as_string()))
+      if (is_padding_name(object.member_names[i].as_string()))
+        bytes.resize(
+          bytes.size() + type_byte_size(object.members[i]).to_uint64());
+      else
         bytes_of(
           member2tc(object.members[i], value, object.member_names[i]), bytes);
     return;
@@ -1874,24 +1909,36 @@ expr2tc convertert::from_bytes(
   size_t &next) const
 {
   const auto &info = mir.types.data[type];
-  const bool array = info.kind == rust_typet::array;
-  if (
-    array || info.kind == rust_typet::tuple || info.kind == rust_typet::struct_)
+  if (info.kind == rust_typet::array)
   {
-    const size_t length = array ? info.length : info.fields.size;
-    const auto order = field_order.find("tag-" + text(info.name));
-    std::vector<expr2tc> members(length);
-    for (size_t i = 0; i < length; ++i)
-    {
-      const size_t at =
-        array || order == field_order.end() ? i : order->second[i];
-      members[at] =
-        from_bytes(array ? info.pointee : info.fields.data[at], bytes, next);
-    }
-    return array ? constant_array2tc(types[type], members)
-                 : padded_value(types[type], members);
+    std::vector<expr2tc> elements(info.length);
+    for (expr2tc &element : elements)
+      element = from_bytes(info.pointee, bytes, next);
+    return constant_array2tc(types[type], elements);
   }
-  if (!is_integer(info.kind) || info.kind == rust_typet::char_)
+  // The variants of an enum without fields take no bytes.
+  if (is_aggregate(info.kind) || info.kind == rust_typet::enum_)
+  {
+    const struct_type2t &object = to_struct_type(types[type]);
+    const auto order = field_order.find("tag-" + text(info.name));
+    std::vector<expr2tc> fields(info.fields.size);
+    size_t field = 0;
+    for (size_t i = 0; i < object.members.size(); ++i)
+    {
+      if (is_padding_name(object.member_names[i].as_string()))
+      {
+        next += type_byte_size(object.members[i]).to_uint64();
+        continue;
+      }
+      const size_t at = index(
+        order == field_order.end() ? field : order->second[field],
+        fields.size());
+      fields[at] = from_bytes(info.fields.data[at], bytes, next);
+      ++field;
+    }
+    return padded_value(types[type], fields);
+  }
+  if (!is_integer(info.kind) && info.kind != rust_typet::boolean)
     invalid("transmute of data that is not plain integers");
   const unsigned width = types[type]->get_width();
   const type2tc bits = unsignedbv_type2tc(width);
@@ -1900,6 +1947,8 @@ expr2tc convertert::from_bytes(
   {
     if (next >= bytes.size())
       invalid("transmute between types of different sizes");
+    if (!bytes[next])
+      invalid("transmute of padding to data");
     result = bitor2tc(
       bits,
       result,
@@ -2734,6 +2783,10 @@ convertert::expression(const rust_statementt &value, size_t destination) const
       this->kind(destination)};
   case rust_opt::same_address:
     return {same_address(value), boolean};
+  case rust_opt::same_object:
+    return {
+      same_object2tc(operand(value.lhs).first, operand(value.rhs).first),
+      boolean};
   case rust_opt::int_to_ptr:
     return {typecast2tc(types[destination], lhs), this->kind(destination)};
   case rust_opt::ctlz:
@@ -3300,7 +3353,12 @@ void convertert::terminator(const rust_terminatort &object)
     call(object);
     break;
   case rust_opt::loop_invariant:
-    loop_invariant(object);
+    annotation(
+      object, "__ESBMC_loop_invariant", config.options.loop_invariants_used());
+    break;
+  case rust_opt::requires_:
+  case rust_opt::ensures:
+    contract_clause(object);
     break;
   case rust_opt::slice_eq:
     slice_equality(object);
@@ -3569,6 +3627,8 @@ void convertert::scan_statements()
     {
       const auto &statements = blocks.data[j].statements;
       const rust_opt end = blocks.data[j].terminator.op;
+      if (states_clause(blocks.data[j].terminator))
+        clause_functions.insert(blocks.data[j].terminator.callee);
       track_uninit |=
         mir.is_unsafe &&
         (end == rust_opt::alloc || end == rust_opt::realloc ||
@@ -3664,9 +3724,6 @@ void convertert::pointer_to_fn(const rust_statementt &object)
 }
 
 // Records the size and alignment of the layout `pointer` was allocated with.
-// The global allocator returns a pointer aligned as its layout asks
-// (`GlobalAlloc::alloc`); `malloc` aligns only to max_alignment(). Each call
-// yields a new object, so the assumption is about no other pointer.
 void convertert::record_layout(
   const expr2tc &pointer,
   const expr2tc &size,
@@ -3675,16 +3732,6 @@ void convertert::record_layout(
 {
   body.push_back(code_assign2tc(allocated_size(pointer), size, loc));
   body.push_back(code_assign2tc(allocated_alignment(pointer), align, loc));
-  const BigInt guaranteed(config.ansi_c.max_alignment());
-  if (is_constant_int2t(align) && to_constant_int2t(align).value <= guaranteed)
-    return;
-  const expr2tc mask = sub2tc(size_type2(), align, gen_one(size_type2()));
-  const expr2tc low = bitand2tc(size_type2(), address(pointer), mask);
-  body.push_back(code_assume2tc(
-    or2tc(
-      lessthanequal2tc(align, constant_int2tc(size_type2(), guaranteed)),
-      equality2tc(low, gen_zero(size_type2()))),
-    loc));
 }
 
 // The address of an empty static with the alignment `align` holds. There is one
@@ -3725,6 +3772,15 @@ expr2tc convertert::dangling(const expr2tc &align, const type2tc &pointer)
   return result;
 }
 
+// The larger of `align` and `least`.
+expr2tc at_least(const expr2tc &align, const BigInt &least)
+{
+  const expr2tc bound = constant_int2tc(align->type, least);
+  return least <= 1
+           ? align
+           : if2tc(align->type, lessthan2tc(align, bound), bound, align);
+}
+
 // Box::new aborts when allocation fails, so its pointer is never null.
 void convertert::box_new(const rust_terminatort &object)
 {
@@ -3733,7 +3789,13 @@ void convertert::box_new(const rust_terminatort &object)
   const expr2tc value = object.expected ? expr2tc() : operand(object.arg).first;
   if (value && content != value->type)
     invalid("box of a mismatched type");
+  validate_slice(object.args);
+  if (object.args.size != 2)
+    invalid("box without a size and an alignment");
+  const expr2tc align = operand(object.args.data[1]).first;
   const auto loc = location(object.line);
+  // As for a local, the lowered fields may need more than rustc's alignment.
+  const expr2tc placed = at_least(align, alignment_of(content));
   // GOTO conversion turns a call of `malloc` into an allocation of the
   // type its sizeof measures, as it does for C.
   const expr2tc size = sizeof2tc(
@@ -3741,17 +3803,10 @@ void convertert::box_new(const rust_terminatort &object)
     constant_int2tc(size_type2(), type_byte_size(content)),
     content);
   body.push_back(code_function_call2tc(
-    pointer, malloc_function(), std::vector<expr2tc>{size}, loc));
+    pointer, malloc_function(), std::vector<expr2tc>{size, placed}, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
-  validate_slice(object.args);
-  if (object.args.size != 2)
-    invalid("box without a size and an alignment");
-  record_layout(
-    pointer,
-    operand(object.args.data[0]).first,
-    operand(object.args.data[1]).first,
-    loc);
+  record_layout(pointer, operand(object.args.data[0]).first, align, loc);
   record_extent(
     pointer, constant_int2tc(size_type2(), BigInt(object.otherwise)), loc);
   if (value)
@@ -3770,7 +3825,8 @@ void convertert::box_new(const rust_terminatort &object)
 // The most that the element type of a `RawVec` is larger than in rustc's layout
 // (esbmc#12851): its buffer needs as much more than the bytes Rust asks for.
 // Without `unsafe` code only the library sees an allocation's size; with it, an
-// access past the end of a larger one would be missed.
+// access past the end of a larger one would be missed. The same holds for the
+// alignment of that type, which is then at least its lowered one.
 void convertert::find_heap_scale()
 {
   if (mir.is_unsafe)
@@ -3781,6 +3837,9 @@ void convertert::find_heap_scale()
     if (info.kind != rust_typet::struct_ || !info.discriminants.size)
       continue;
     const size_t element = type_index(info.discriminants.data[0]);
+    const BigInt natural = alignment_of(types[element]);
+    if (natural > BigInt(mir.types.data[element].align))
+      heap_align = std::max(heap_align, natural);
     const BigInt size = mir.types.data[element].size;
     if (!size.is_zero())
       heap_scale = std::max(
@@ -3842,14 +3901,16 @@ void convertert::allocation(const rust_terminatort &object)
       notequal2tc(size, gen_zero(size->type)), "alloc of a zero size", loc));
     arguments.push_back(heap_size(size));
   }
-  if (arguments.back()->type != size_type2())
+  const expr2tc bytes = arguments.back();
+  if (bytes->type != size_type2())
     invalid("allocation size");
+  arguments.push_back(at_least(align, heap_align));
   body.push_back(
     code_function_call2tc(pointer, allocation_function(name), arguments, loc));
   body.push_back(code_assume2tc(
     notequal2tc(pointer, symbol2tc(pointer->type, "NULL")), loc));
   record_layout(pointer, requested, align, loc);
-  record_extent(pointer, arguments.back(), loc);
+  record_extent(pointer, bytes, loc);
   if (track_uninit && object.op != rust_opt::alloc_zeroed)
   {
     if (moved)
@@ -3869,7 +3930,7 @@ void convertert::allocation(const rust_terminatort &object)
     std::vector<expr2tc>{
       typecast2tc(pointer_type2tc(get_empty_type()), pointer),
       gen_zero(int_type2()),
-      arguments.back()},
+      bytes},
     loc));
 }
 
@@ -4101,16 +4162,23 @@ bool may_write_memory(const rust_mirt &mir, size_t function)
   return false;
 }
 
-// GOTO conversion turns the call into a LOOP_INVARIANT instruction. The pass
-// that reads it moves the closure's call along with each check of the result,
-// so it must directly precede this one.
-void convertert::loop_invariant(const rust_terminatort &object)
+// GOTO conversion turns the call of `intrinsic` into a LOOP_INVARIANT or, for a
+// clause of a contract, an ASSUME. The pass that reads it moves the call of
+// the condition along with each check of the result, so it must directly
+// precede this one.
+void convertert::annotation(
+  const rust_terminatort &object,
+  const std::string &intrinsic,
+  bool used)
 {
   if (may_write_memory(mir, index(object.callee, mir.functions.size)))
     throw std::runtime_error(
-      "unsupported Rust loop invariant that may write memory at line " +
-      std::to_string(object.line));
-  if (!config.options.loop_invariants_used())
+      "unsupported Rust " +
+      std::string(
+        object.op == rust_opt::loop_invariant ? "loop invariant"
+                                              : "contract clause") +
+      " that may write memory at line " + std::to_string(object.line));
+  if (!used)
     return;
   call(object);
   const auto [holds, type] = place(object.dst);
@@ -4119,19 +4187,99 @@ void convertert::loop_invariant(const rust_terminatort &object)
   const type2tc signature = code_type2tc(
     std::vector<type2tc>{get_bool_type()},
     get_empty_type(),
-    std::vector<irep_idt>{"invariant"},
+    std::vector<irep_idt>{"condition"},
     false);
   body.push_back(code_function_call2tc(
     expr2tc(),
-    library_function("__ESBMC_loop_invariant", signature),
+    library_function(intrinsic, signature),
     std::vector<expr2tc>{truth(holds)},
     location(object.line)));
+}
+
+void convertert::contract_clause(const rust_terminatort &object)
+{
+  const bool used = config.options.contracts_enabled();
+  // The contract pass calls functions without passing on which bytes of their
+  // arguments are uninitialised.
+  if (used && track_uninit)
+    throw std::runtime_error(
+      "unsupported Rust contract in a crate that may read uninitialised "
+      "memory at line " +
+      std::to_string(object.line));
+  annotation(
+    object,
+    object.op == rust_opt::ensures ? "__ESBMC_ensures" : "__ESBMC_requires",
+    used);
+}
+
+// Whether every bit pattern is a value of the type and holds no address.
+bool convertert::is_plain(size_t type) const
+{
+  const auto &info = mir.types.data[type];
+  const auto plain = [this](size_t member) { return is_plain(member); };
+  switch (info.kind)
+  {
+  case rust_typet::reference:
+  case rust_typet::enum_:
+  case rust_typet::slice:
+  case rust_typet::opaque:
+  case rust_typet::dyn_:
+  case rust_typet::fn_pointer:
+  case rust_typet::char_:
+  case rust_typet::union_:
+  case rust_typet::tail_struct:
+    return false;
+  case rust_typet::array:
+    return is_plain(info.pointee);
+  case rust_typet::boolean:
+    return is_bool_type(types[type]);
+  case rust_typet::tuple:
+  case rust_typet::struct_:
+    return !info.validity.size &&
+           std::ranges::all_of(
+             std::span(info.fields.data, info.fields.size), plain);
+  default:
+    return true;
+  }
+}
+
+bool convertert::states_clause(const rust_terminatort &object)
+{
+  return object.op == rust_opt::requires_ || object.op == rust_opt::ensures;
+}
+
+// Tells the contract pass which functions evaluate a clause, and whether it can
+// replace a call of one with a contract: the pass havocs what the pointers
+// among the arguments point to, but not what a slice or a `Vec` does, and the
+// result, which must be a valid value.
+void convertert::mark_contract(size_t which, symbolt &symbol) const
+{
+  const auto &input = mir.functions.data[which];
+  typet type = symbol.get_type();
+  if (clause_functions.contains(which))
+    type.set("#contract_clause", true);
+  else if (
+    std::ranges::none_of(
+      std::span(input.blocks.data, input.blocks.size),
+      [](const rust_blockt &block) { return states_clause(block.terminator); }))
+    return;
+  else if (may_write_memory(mir, which))
+    type.set("#not_replaceable", "it may write memory");
+  else if (!is_plain(type_index(input.locals.data[0].type)))
+    type.set(
+      "#not_replaceable",
+      "its result may hold a pointer, an enum, a char, a value restricted to "
+      "a range or, in a crate with unsafe code, a bool");
+  else
+    type.set("#writes_nothing", true);
+  symbol.set_type(type);
 }
 
 void convertert::add_function_symbol(
   const std::string &id,
   const type2tc &function_type,
-  const expr2tc &value)
+  const expr2tc &value,
+  std::optional<size_t> which)
 {
   symbolt symbol;
   symbol.id = id;
@@ -4140,6 +4288,8 @@ void convertert::add_function_symbol(
   symbol.module = "rust";
   symbol.set_type(function_type);
   symbol.set_value(value);
+  if (which && config.options.contracts_enabled())
+    mark_contract(*which, symbol);
   if (context.move(symbol))
     invalid("duplicate function symbol " + id);
 }
@@ -4960,6 +5110,10 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     [&](const expr2tc &from, const expr2tc &to, const expr2tc &length) {
       read_range_ends(from, length, loc);
       read_range_ends(to, length, loc);
+      // Set before each call: a loop may havoc what an earlier one left.
+      const BigInt float_size = is_floatbv_type(element) ? size : BigInt(0);
+      body.push_back(code_assign2tc(
+        copied_float_size(), constant_int2tc(size_type2(), float_size), loc));
       const type2tc untyped = pointer_type2tc(get_empty_type());
       body.push_back(code_function_call2tc(
         expr2tc(),
@@ -4968,7 +5122,7 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
           typecast2tc(untyped, to), typecast2tc(untyped, from), bytes},
         loc));
     };
-  if (is_bv_type(element) && !size.is_zero())
+  if (is_floatbv_type(element) || (is_bv_type(element) && !size.is_zero()))
   {
     copy_bytes(source, target, count);
     return;
@@ -5296,11 +5450,14 @@ expr2tc in_range(const expr2tc &bits, const rust_validityt &valid)
   return wraps ? expr2tc(or2tc(above, below)) : expr2tc(and2tc(above, below));
 }
 
-// Whether the enum `value` is of variant `variant`.
+// Whether the enum `value` is of the inhabited variant `variant`, or nil if it
+// always is.
 expr2tc
 convertert::has_variant(const expr2tc &value, size_t type, size_t variant) const
 {
   const auto &info = mir.types.data[type];
+  if (is_single_variant(info))
+    return expr2tc();
   const size_t tag = info.fields.data[0];
   return equality2tc(
     discriminant(value, type, types[tag]),
@@ -5387,7 +5544,8 @@ expr2tc convertert::valid_enum(
     const expr2tc payload =
       valid_value(field(value, type, v + 1), info.fields.data[v + 1], walk);
     if (
-      info.niche_path.size && !info.uninhabited.size && v == info.untagged &&
+      (info.niche_path.size ? !info.uninhabited.size && v == info.untagged
+                            : is_single_variant(info)) &&
       is_nil_expr(payload))
       return expr2tc();
     variants.push_back(conjoin(has_variant(value, type, v), payload));
@@ -5848,16 +6006,19 @@ convertert::tag_data(size_t type, const expr2tc &offset) const
   return {within_member(offset, tag, size), size};
 }
 
-// Whether the byte `offset` of the enum `value` is in its tag or holds data of
-// its active variant, or nil if each does. Of any variant if `value` is nil.
+// holds_data() of an enum: whether the byte `offset` is in its tag or holds
+// data of its active variant. Of any variant if `value` is nil.
 expr2tc convertert::enum_data(
   size_t type,
   const expr2tc &offset,
+  data_uset use,
   const expr2tc &value) const
 {
   const auto &info = mir.types.data[type];
+  if (use == data_uset::read)
+    return tag_data(type, offset).first;
   // The driver gives no offsets if this object is not laid out as rustc's.
-  if (!info.offsets.size || info.is_bucket)
+  if (use == data_uset::write || !info.offsets.size || info.is_bucket)
     return expr2tc();
   const auto [tag, tag_size] = tag_data(type, offset);
   std::vector<expr2tc> members{tag};
@@ -5928,15 +6089,17 @@ expr2tc convertert::holds_data(
   case rust_typet::union_:
     return use == data_uset::read ? gen_false_expr() : union_data(type, offset);
   case rust_typet::enum_:
-    switch (use)
+    if (is_single_variant(info))
     {
-    case data_uset::read:
-      return tag_data(type, offset).first;
-    case data_uset::write:
-      return expr2tc();
-    default:
-      return enum_data(type, offset, value);
+      const size_t number = info.untagged + 1;
+      const expr2tc start = field(symbol2tc(types[type], "enum"), type, number);
+      return holds_data(
+        info.fields.data[number],
+        member_distance(offset, start),
+        use,
+        field(value, type, number));
     }
+    return enum_data(type, offset, use, value);
   case rust_typet::tuple:
   case rust_typet::struct_:
   {
@@ -6780,7 +6943,8 @@ expr2tc convertert::declare_local(
 
 // `__ESBMC_memcpy` and `__ESBMC_memmove` copy the range in one assignment when
 // symex can; otherwise they call `__memcpy_impl` and `__memmove_impl`, which
-// are this byte loop.
+// are these loops. Floats are copied whole: a float array cannot hold the
+// bytes of a partly copied NaN (#8711).
 expr2tc convertert::copy_function(bool overlapping)
 {
   const std::string name = overlapping ? "memmove" : "memcpy";
@@ -6799,27 +6963,48 @@ expr2tc convertert::copy_function(bool overlapping)
   const expr2tc count =
     declare_local(names[2].as_string(), parameters[2], true);
   const expr2tc index = declare_local(impl + "@i", size_type2(), false);
-  const type2tc byte_pointer = pointer_type2tc(get_uint8_type());
 
   auto caller = std::move(body);
   body = {code_decl2tc(size_type2(), impl + "@i")};
-  copy_loop(
-    typecast2tc(byte_pointer, dst),
-    typecast2tc(byte_pointer, src),
-    count,
-    index,
-    name,
-    overlapping,
-    location(0));
+  const locationt loc = location(0);
+  const std::string done = name + "_done";
+  for (const type2tc &element :
+       {float_type2(), double_type2(), get_uint8_type()})
+  {
+    const expr2tc size = constant_int2tc(size_type2(), type_byte_size(element));
+    const std::string label = name + std::to_string(element->get_width());
+    if (is_floatbv_type(element))
+      body.push_back(code_ifthenelse2tc(
+        notequal2tc(copied_float_size(), size),
+        code_goto2tc(label + "_skip", loc),
+        expr2tc(),
+        loc));
+    const type2tc pointer = pointer_type2tc(element);
+    copy_loop(
+      typecast2tc(pointer, dst),
+      typecast2tc(pointer, src),
+      div2tc(size_type2(), count, size),
+      index,
+      label,
+      overlapping,
+      loc);
+    body.push_back(code_goto2tc(done, loc));
+    body.push_back(code_label2tc(
+      label + "_skip", code_block2tc(std::vector<expr2tc>{}), loc));
+  }
+  body.push_back(
+    code_label2tc(done, code_block2tc(std::vector<expr2tc>{}), loc));
   add_function_symbol(impl, type, code_block2tc(body));
   body = std::move(caller);
   return symbol2tc(type, id);
 }
 
+// The global allocator returns a pointer aligned as its layout asks and no
+// more (`GlobalAlloc::alloc`), so these take the alignment last.
 expr2tc convertert::allocation_function(const std::string &name)
 {
-  std::vector<type2tc> parameters{size_type2()};
-  std::vector<irep_idt> names{"size"};
+  std::vector<type2tc> parameters{size_type2(), size_type2()};
+  std::vector<irep_idt> names{"size", "align"};
   if (name == "realloc")
   {
     parameters.insert(parameters.begin(), pointer_type2tc(get_empty_type()));
@@ -6866,6 +7051,7 @@ std::vector<expr2tc> convertert::add_symex_globals()
     {"__ESBMC_alloc_align", sizes},
     {"__ESBMC_rust_layout_size", sizes},
     {"__ESBMC_rust_extent", sizes},
+    {"__ESBMC_rust_copied_float_size", size_type2()},
     {"__ESBMC_rounding_mode", get_int32_type()}};
   if (track_uninit)
     globals.insert(
@@ -7143,7 +7329,8 @@ void convertert::function(size_t which)
     terminator(lowered.terminator);
     end_loops(input, pending);
   }
-  add_function_symbol(function_id, signatures[which], code_block2tc(body));
+  add_function_symbol(
+    function_id, signatures[which], code_block2tc(body), which);
 }
 
 // Emits the shared jump back to each loop head whose last source in `pending`

@@ -46,7 +46,7 @@ using namespace python_expr;
 
 namespace
 {
-static bool get_constant_int(const exprt &expr, long long &out)
+bool get_constant_int(const exprt &expr, long long &out)
 {
   if (expr.is_nil())
     return false;
@@ -72,19 +72,19 @@ static bool get_constant_int(const exprt &expr, long long &out)
 }
 
 // Whether \p byte starts a character in UTF-8, rather than continuing one.
-static bool starts_character(char byte)
+bool starts_character(char byte)
 {
   return (byte & 0xC0) != 0x80;
 }
 
 // The number of characters of a str, which is stored in UTF-8.
-static long long character_count(const std::string &utf8)
+long long character_count(const std::string &utf8)
 {
   return std::count_if(utf8.begin(), utf8.end(), starts_character);
 }
 
 // Where the character at \p index starts in \p utf8, or the end of it.
-static std::size_t character_offset(const std::string &utf8, long long index)
+std::size_t character_offset(const std::string &utf8, long long index)
 {
   std::size_t offset = 0;
   while (offset < utf8.size() && (index > 0 || !starts_character(utf8[offset])))
@@ -95,7 +95,7 @@ static std::size_t character_offset(const std::string &utf8, long long index)
 // Padding with an unresolved width is exact when it cannot extend the
 // receiver. Otherwise report the unmodelled case as an assertion at the call
 // site, rather than aborting conversion or returning an arbitrary string.
-static void guard_symbolic_padding_width(
+void guard_symbolic_padding_width(
   python_converter &converter,
   const exprt &width_arg,
   long long unpadded_width,
@@ -124,7 +124,7 @@ static void guard_symbolic_padding_width(
 // resolved to its literal). Bytes are modelled as a non-char int array, which
 // distinguishes them from a str (char array). Returns false for a non-constant
 // or non-bytes receiver.
-static bool extract_constant_bytes(
+bool extract_constant_bytes(
   python_converter &converter,
   exprt recv,
   std::vector<uint8_t> &out)
@@ -161,7 +161,7 @@ static bool extract_constant_bytes(
 // (b"abcde"[0:3]): the str holds the same bytes as chars. Only ASCII decodes
 // byte-wise, so a byte >= 0x80 is reported as unsupported where it can be
 // checked. Returns nil for a bytes value of unknown length.
-static exprt decode_bytes_runtime(
+exprt decode_bytes_runtime(
   python_converter &converter,
   const exprt &recv,
   const nlohmann::json &call_json)
@@ -179,17 +179,17 @@ static exprt decode_bytes_runtime(
 
   const typet &elem_type = recv.type().subtype();
   std::vector<exprt> chars;
-  exprt all_ascii = true_exprt();
+  std::vector<exprt> in_range = {true_exprt()};
   for (long long i = 0; i < length.to_int64(); ++i)
   {
     const exprt byte =
       build_index(recv, from_integer(i, size_type()), elem_type);
     chars.push_back(build_typecast(byte, char_type()));
-    all_ascii = build_and(
-      all_ascii, build_less_than(byte, from_integer(0x80, elem_type)));
+    in_range.push_back(build_less_than(byte, from_integer(0x80, elem_type)));
   }
   if (guard)
   {
+    const exprt all_ascii = build_and(in_range);
     code_assertt check(all_ascii);
     check.location() = converter.get_location_from_decl(call_json);
     check.location().user_provided(true);
@@ -200,24 +200,24 @@ static exprt decode_bytes_runtime(
   return converter.get_string_builder().build_null_terminated_string(chars);
 }
 
-static bool is_ascii(const std::string &s)
+bool is_ascii(const std::string &s)
 {
   return std::all_of(s.begin(), s.end(), [](char c) {
     return static_cast<unsigned char>(c) < 0x80;
   });
 }
 
-static char to_lower_char(char c)
+char to_lower_char(char c)
 {
   return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
 }
 
-static char to_upper_char(char c)
+char to_upper_char(char c)
 {
   return static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
 }
 
-static std::string
+std::string
 format_value_from_json(const nlohmann::json &arg, python_converter &converter)
 {
   std::string value;
@@ -375,7 +375,7 @@ std::string apply_format_spec(
   }
   int width = 0;
   while (p < spec.size() && std::isdigit(static_cast<unsigned char>(spec[p])))
-    width = width * 10 + (spec[p++] - '0');
+    width = (width * 10) + (spec[p++] - '0');
   char grouping = '\0';
   if (p < spec.size() && (spec[p] == ',' || spec[p] == '_'))
     grouping = spec[p++];
@@ -385,7 +385,7 @@ std::string apply_format_spec(
     ++p;
     prec = 0;
     while (p < spec.size() && std::isdigit(static_cast<unsigned char>(spec[p])))
-      prec = prec * 10 + (spec[p++] - '0');
+      prec = (prec * 10) + (spec[p++] - '0');
   }
   char type = (p < spec.size()) ? spec[p++] : '\0';
   if (p != spec.size())
@@ -502,11 +502,11 @@ std::string apply_format_spec(
       throw std::runtime_error("format spec float error");
     std::string num(static_cast<size_t>(n), '\0');
     if (t == 'f' || t == 'F')
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*f", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*f", pr, dval);
     else if (t == 'e' || t == 'E')
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*e", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*e", pr, dval);
     else
-      std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*g", pr, dval);
+      std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*g", pr, dval);
     if (t == 'F' || t == 'E' || t == 'G')
       for (char &ch : num)
         ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
@@ -532,7 +532,7 @@ std::string apply_format_spec(
     if (n < 0)
       throw std::runtime_error("format spec percent error");
     std::string num(static_cast<size_t>(n), '\0');
-    std::snprintf(&num[0], static_cast<size_t>(n) + 1, "%.*f", pr, pct);
+    std::snprintf(num.data(), static_cast<size_t>(n) + 1, "%.*f", pr, pct);
     if (!num.empty() && num[0] != '-')
     {
       if (sign == '+')
@@ -572,10 +572,10 @@ std::string apply_format_spec(
 
 namespace string_method_dispatch
 {
-using keyword_valuest = string_call_utils::keyword_valuest;
 using string_call_utils::collect_keyword_values;
 using string_call_utils::ensure_allowed_keywords;
 using string_call_utils::find_keyword_value;
+using string_call_utils::keyword_valuest;
 using string_call_utils::required_arg_node_or_throw;
 using string_call_utils::required_constant_int_arg;
 using string_call_utils::resolve_positional_or_keyword_arg;
@@ -910,14 +910,14 @@ std::optional<exprt> dispatch_split_method(
     if (
       string_handler::extract_constant_string(
         binop["right"], converter, right_operand_str) &&
-      right_operand_str.rfind(parsed.separator, 0) == 0)
+      right_operand_str.starts_with(parsed.separator))
     {
       bool safe_boundary = true;
       std::string left_const;
       if (
         string_handler::extract_constant_string(
           binop["left"], converter, left_const))
-        safe_boundary = left_const.find(parsed.separator) == std::string::npos;
+        safe_boundary = !left_const.contains(parsed.separator);
 
       if (safe_boundary)
       {
@@ -1158,7 +1158,8 @@ static std::optional<exprt> fold_constant_search(
     !recv_type.is_array() || !type_utils::is_char_integer(recv_type.subtype()))
     return std::nullopt;
 
-  std::string haystack, needle;
+  std::string haystack;
+  std::string needle;
   if (
     args.size() != 1 ||
     !string_handler::extract_constant_string(
@@ -1431,13 +1432,13 @@ std::optional<exprt> dispatch_decode_join_method(
     // through to the clean error.
     std::string s;
     if (
-      encode_utf8 &&
-      string_handler::extract_constant_string(receiver_json, converter, s))
-    {
-      if (is_ascii(s))
-        return converter.get_string_builder().build_raw_byte_array(
-          std::vector<uint8_t>(s.begin(), s.end()));
-    }
+      (encode_utf8 &&
+       string_handler::extract_constant_string(receiver_json, converter, s)) &&
+      (is_ascii(s)))
+
+      return converter.get_string_builder().build_raw_byte_array(
+        std::vector<uint8_t>(s.begin(), s.end()));
+
     return nil_exprt();
   }
 
@@ -1734,7 +1735,7 @@ exprt string_handler::build_affix_tuple_match(
     return true;
   };
 
-  exprt result = gen_boolean(false);
+  std::vector<exprt> matches = {gen_boolean(false)};
   for (const exprt &elem : affix_tuple.operands())
   {
     // Tuple string members are NUL-padded to a fixed width (#5571), while
@@ -1749,14 +1750,11 @@ exprt string_handler::build_affix_tuple_match(
     else if (affix.type().is_array())
       affix = get_array_base_address(affix);
 
-    exprt one = is_suffix
-                  ? handle_string_endswith(string_obj, affix, location)
-                  : handle_string_startswith(string_obj, affix, location);
-    // result and one are synthetic bools (constant / startswith-endswith
-    // results), so build the disjunction in IREP2 (V.3).
-    result = build_or(result, one);
+    matches.push_back(
+      is_suffix ? handle_string_endswith(string_obj, affix, location)
+                : handle_string_startswith(string_obj, affix, location));
   }
-  return result;
+  return build_or(matches);
 }
 
 exprt string_handler::handle_string_startswith(
@@ -1838,12 +1836,12 @@ exprt string_handler::handle_string_endswith(
   exprt suffix_addr;
 
   if (str_expr.type().is_pointer())
-    str_addr = str_expr;
+    str_addr = std::move(str_expr);
   else
     str_addr = get_array_base_address(str_expr);
 
   if (suffix_expr.type().is_pointer())
-    suffix_addr = suffix_expr;
+    suffix_addr = std::move(suffix_expr);
   else
     suffix_addr = get_array_base_address(suffix_expr);
 
@@ -2750,8 +2748,8 @@ exprt string_handler::build_string_index_result(
   raise_code.location() = location;
 
   code_ifthenelset if_stmt;
-  if_stmt.cond() = not_found;
-  if_stmt.then_case() = raise_code;
+  if_stmt.cond() = std::move(not_found);
+  if_stmt.then_case() = std::move(raise_code);
   if_stmt.location() = location;
   if_stmt.location().property("skipped");
   converter_.add_instruction(if_stmt);
@@ -3259,7 +3257,7 @@ exprt string_handler::handle_string_removeprefix(
     return build_nondet_string_fallback(location);
   }
 
-  if (!prefix.empty() && input.rfind(prefix, 0) == 0)
+  if (!prefix.empty() && input.starts_with(prefix))
     input = input.substr(prefix.size());
 
   if (!string_builder_)
@@ -3288,8 +3286,7 @@ exprt string_handler::handle_string_removesuffix(
   }
 
   if (
-    !suffix.empty() && input.size() >= suffix.size() &&
-    input.compare(input.size() - suffix.size(), suffix.size(), suffix) == 0)
+    !suffix.empty() && input.size() >= suffix.size() && input.ends_with(suffix))
   {
     input.resize(input.size() - suffix.size());
   }
@@ -3472,7 +3469,8 @@ unknown_format_code(const nlohmann::json &value, const std::string &spec)
     !std::regex_match(spec, match, typed))
     return "";
   const nlohmann::json &constant = value["value"];
-  std::string kind, codes;
+  std::string kind;
+  std::string codes;
   if (constant.is_boolean() || constant.is_number_integer())
   {
     kind = constant.is_boolean() ? "bool" : "int";
@@ -3489,7 +3487,7 @@ unknown_format_code(const nlohmann::json &value, const std::string &spec)
     codes = "s";
   }
   const std::string code = match[3];
-  if (kind.empty() || codes.find(code) != std::string::npos)
+  if (kind.empty() || codes.contains(code))
     return "";
   return "Unknown format code '" + code + "' for object of type '" + kind + "'";
 }
@@ -3693,8 +3691,8 @@ exprt string_handler::build_partition_tuple(
     for (size_t i = 0; i < elems.size(); ++i)
     {
       const std::string comp_name = "element_" + std::to_string(i);
-      tuple_type.components().push_back(
-        struct_typet::componentt(comp_name, comp_name, elems[i]->type()));
+      tuple_type.components().emplace_back(
+        comp_name, comp_name, elems[i]->type());
       tag += "_" + elems[i]->type().to_string();
     }
     tuple_type.tag(tag);
@@ -4036,7 +4034,7 @@ exprt string_handler::handle_string_center(
   // the width are odd (Objects/unicodeobject.c unicode_center_impl:
   // left = marg/2 + (marg & width & 1)), e.g. "ab".center(7) == "---ab--".
   long long pad = width - length;
-  long long left = pad / 2 + (pad & width & 1);
+  long long left = (pad / 2) + (pad & width & 1);
   long long right = pad - left;
   const std::string result =
     repeated(fill, left) + input + repeated(fill, right);

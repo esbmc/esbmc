@@ -6,7 +6,6 @@
 #include <map>
 #include <unordered_map>
 #include <vector>
-#include <cstddef>
 
 template <typename T>
 class numbering
@@ -30,7 +29,7 @@ public:
       assert(vec.size() == numbers.size());
     }
 
-    return (result.first)->second;
+    return result.first->second;
   }
 
   void clear()
@@ -52,7 +51,6 @@ public:
     const T &ref = vec[num];
     numbers.erase(ref);
     vec.erase(num);
-    return;
   }
 
 protected:
@@ -84,7 +82,7 @@ public:
       assert(vec.size() == numbers.size());
     }
 
-    return (result.first)->second;
+    return result.first->second;
   }
 
   void clear()

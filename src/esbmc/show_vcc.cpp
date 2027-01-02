@@ -32,20 +32,19 @@ void bmct::show_vcc(std::ostream &out, const symex_target_equationt &eq)
     if (it->source.pc->location.is_not_nil())
       out << it->source.pc->location << "\n";
 
-    if (it->comment != "")
+    if (!it->comment.empty())
       out << it->comment << "\n";
 
     symex_target_equationt::SSA_stepst::const_iterator p_it =
       eq.SSA_steps.begin();
 
     for (unsigned count = 1; p_it != it; ++p_it)
-      if (p_it->is_assume() || p_it->is_assignment())
-        if (!p_it->ignore)
-        {
-          const std::string string_value = print_shared(p_it->cond);
-          out << "{-" << count << "} " << string_value << "\n";
-          count++;
-        }
+      if ((p_it->is_assume() || p_it->is_assignment()) && (!p_it->ignore))
+      {
+        const std::string string_value = print_shared(p_it->cond);
+        out << "{-" << count << "} " << string_value << "\n";
+        count++;
+      }
 
     out << "|--------------------------"
         << "\n";
