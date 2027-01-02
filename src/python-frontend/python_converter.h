@@ -2277,17 +2277,51 @@ private:
    * @param value_node       AST node holding the RHS of `attr: tuple = <rhs>`.
    * @param param_annotations Parameter-name → annotation AST map for the
    *                          enclosing function (may be empty).
+   * @param method           AST node of that function, whose locals are looked
+   *                          up, or null.
    * @return A struct_typet tagged as a tuple, or empty_typet on failure.
    */
   typet infer_tuple_struct_from_value(
     const nlohmann::json &value_node,
-    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+    const nlohmann::json &method = nlohmann::json());
   typet tuple_element_type(
     const nlohmann::json &elt,
-    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+    const nlohmann::json &method);
   typet tuple_binop_type(
     const nlohmann::json &binop,
-    const std::unordered_map<std::string, nlohmann::json> &param_annotations);
+    const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+    const nlohmann::json &method);
+  /// The type of @p elt, a unary or boolean operation, a comparison, a
+  /// conditional, a call, a nested tuple or an attribute of self; typet() when
+  /// it is not known.
+  typet computed_element_type(
+    const nlohmann::json &elt,
+    const param_annotationst &params,
+    const nlohmann::json &method);
+  typet unary_element_type(
+    const nlohmann::json &elt,
+    const param_annotationst &params,
+    const nlohmann::json &method);
+  /// What the built-in, or the function annotated with a number type, that
+  /// @p call names returns.
+  typet called_element_type(
+    const nlohmann::json &call,
+    const param_annotationst &params,
+    const nlohmann::json &method);
+  /// The number type that every one of @p elts has, or typet().
+  typet common_element_type(
+    const std::vector<const nlohmann::json *> &elts,
+    const param_annotationst &params,
+    const nlohmann::json &method);
+  /// The number type of the local @p name that one plain assignment binds.
+  typet local_element_type(
+    const nlohmann::json &name,
+    const param_annotationst &params,
+    const nlohmann::json &method);
+  /// The number type of `self.attr` when its one store is annotated with it.
+  typet self_element_type(const nlohmann::json &attribute);
 
   /// The struct of the tuple @p value gives in @p method, as far as the syntax
   /// tree and the annotations @p params tell, or empty_typet.
