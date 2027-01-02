@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 7 column \d+ function main$
+^  dereference failure: invalid pointer$
+^VERIFICATION FAILED$

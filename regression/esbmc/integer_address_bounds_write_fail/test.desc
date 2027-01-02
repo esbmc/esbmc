@@ -1,0 +1,6 @@
+CORE
+main.c
+--force-malloc-success
+^  file .*main\.c line 8 column \d+ function main$
+^  dereference failure: (invalid|NULL) pointer$
+^VERIFICATION FAILED$

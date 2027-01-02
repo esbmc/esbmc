@@ -163,6 +163,32 @@ static std::vector<std::string> address_paths(
   return paths;
 }
 
+/// Whether @p entry lies outside @p object, or may do so. An offset from NULL
+/// is left to dereferencet::null_offset_check.
+static bool may_have_left(
+  const expr2tc &object,
+  const value_sett::objectt &entry,
+  const namespacet &ns)
+{
+  if (is_unknown2t(object) || is_invalid2t(object) || is_null_object2t(object))
+    return false;
+  if (!entry.offset_is_set || entry.offset.is_negative())
+    return true;
+  if (entry.offset.is_zero())
+    return false;
+  const type2tc type = ns.follow(object->type);
+  if (is_code_type(type))
+    return true;
+  try
+  {
+    return entry.offset >= type_byte_size(type, &ns);
+  }
+  catch (const array_type2t::array_size_excp &)
+  {
+    return true;
+  }
+}
+
 void value_sett::get_cast_value_set(
   const expr2tc &expr,
   object_mapt &dest,
@@ -193,6 +219,14 @@ void value_sett::get_cast_value_set(
   // The address may also have been stored in pieces, which no member's set
   // records. Unknown keeps a write through this cast from being dropped.
   if (from_aggregate)
+    insert(cast_set, unknown2tc(original_type), BigInt(0));
+  // An address moved while it was an integer may have left its object, and the
+  // pointer made from it then names another one or none (#14676).
+  if (
+    is_bv_type(from) && is_pointer_type(expr) &&
+    std::any_of(cast_set.begin(), cast_set.end(), [this](const auto &entry) {
+      return may_have_left(object_numbering[entry.first], entry.second, ns);
+    }))
     insert(cast_set, unknown2tc(original_type), BigInt(0));
   for (const auto &[n, object] : cast_set)
   {
