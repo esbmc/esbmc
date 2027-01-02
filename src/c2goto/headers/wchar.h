@@ -112,6 +112,30 @@ int wctob(wint_t c);
 int swprintf(wchar_t *ws, size_t len, const wchar_t *format, ...);
 int vswprintf(wchar_t *ws, size_t len, const wchar_t *format, va_list arg);
 
+/* As glibc declares FILE here. <stdio.h> completes the type. */
+#if !defined(__FILE_defined) && !defined(__DEFINED_FILE)
+#  define __FILE_defined 1
+#  define __DEFINED_FILE
+typedef struct _IO_FILE FILE;
+#endif
+struct tm;
+
+wint_t fgetwc(FILE *stream);
+wint_t getwc(FILE *stream);
+wint_t getwchar(void);
+wchar_t *fgetws(wchar_t *s, int n, FILE *stream);
+wint_t fputwc(wchar_t c, FILE *stream);
+wint_t putwc(wchar_t c, FILE *stream);
+wint_t putwchar(wchar_t c);
+int fputws(const wchar_t *s, FILE *stream);
+wint_t ungetwc(wint_t c, FILE *stream);
+int fwide(FILE *stream, int mode);
+size_t wcsftime(
+  wchar_t *s,
+  size_t maxsize,
+  const wchar_t *format,
+  const struct tm *timeptr);
+
 __ESBMC_C_CPP_END
 
 #endif
