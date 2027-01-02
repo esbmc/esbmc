@@ -3498,8 +3498,16 @@ code_function_callt function_call_expr::tuple_sort_call(
   return sort_call;
 }
 
-exprt function_call_expr::end_of_sorted_list(const exprt &sorted) const
+exprt function_call_expr::end_of_sorted_list(
+  const exprt &sorted,
+  const typet &elem_type) const
 {
+  // Nothing is recorded for the elements of a list that a call returns.
+  element_type_registry &types = converter_.get_element_type_registry();
+  const std::string id = sorted.identifier().as_string();
+  if (tuple_handler::is_tuple_type(elem_type) && !types.find(id))
+    types.assign(id, elem_type);
+
   // What sorted(x)[0] and sorted(x)[-1] read.
   const auto node = [this](const char *type) {
     nlohmann::json n = {{"_type", type}};
@@ -3541,24 +3549,35 @@ void function_call_expr::raise_on_empty_list(const exprt &list) const
   converter_.add_instruction(guard);
 }
 
+static bool is_min_or_max(const std::string &function)
+{
+  return function == "min" || function == "max";
+}
+
+bool function_call_expr::may_reorder_by_copy(const typet &elem_type) const
+{
+  // The models read an int, float or str element; a list of other elements,
+  // such as tuples, is copied as it is and reordered.
+  if (
+    elem_type.is_nil() ||
+    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
+    type_utils::is_string_type(elem_type))
+    return false;
+  const std::string &func_name = function_id_.get_function();
+  if (is_min_or_max(func_name))
+    return call_.value("keywords", nlohmann::json::array()).empty();
+  return func_name == "reversed" || func_name == "sorted";
+}
+
 std::optional<exprt> function_call_expr::reorder_by_copy(
   const exprt &list_arg,
   const typet &elem_type,
   bool ordering_refused) const
 {
-  // The models read an int, float or str element; a list of other elements,
-  // such as tuples, is copied as it is and reordered.
-  const std::string &func_name = function_id_.get_function();
-  const bool extremum = func_name == "min" || func_name == "max";
-  if (
-    (extremum && !call_.value("keywords", nlohmann::json::array()).empty()) ||
-    (!extremum && func_name != "reversed" && func_name != "sorted") ||
-    elem_type.is_nil() ||
-    type_utils::is_number_type(scalar_probe_type(elem_type)) ||
-    type_utils::is_string_type(elem_type))
+  if (!may_reorder_by_copy(elem_type))
     return std::nullopt;
 
-  if (func_name == "reversed")
+  if (function_id_.get_function() == "reversed")
     return python_list(converter_, call_)
       .build_shallow_copy_call(list_arg, call_, "__ESBMC_list_reversed");
 
@@ -3585,6 +3604,7 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
 
   const exprt copy =
     python_list(converter_, call_).build_shallow_copy_call(list_arg, call_);
+  const bool extremum = is_min_or_max(function_id_.get_function());
   if (extremum)
     raise_on_empty_list(copy);
   if (lists)
@@ -3592,15 +3612,7 @@ std::optional<exprt> function_call_expr::reorder_by_copy(
       list_sort_code(copy, 4 + inner_flag, float_type_id, reverse));
   else
     converter_.add_instruction(tuple_sort_call(tuple_type, copy, reverse));
-  if (!extremum)
-    return copy;
-
-  // Nothing is recorded for the elements of a list that a call returns.
-  element_type_registry &types = converter_.get_element_type_registry();
-  const std::string copy_id = copy.identifier().as_string();
-  if (!lists && !types.find(copy_id))
-    types.assign(copy_id, tuple_type);
-  return end_of_sorted_list(copy);
+  return extremum ? end_of_sorted_list(copy, tuple_type) : copy;
 }
 
 exprt function_call_expr::handle_list_sort() const

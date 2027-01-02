@@ -749,10 +749,13 @@ private:
     size_t float_type_id,
     const exprt &reverse) const;
   /// The first item of the list @p sorted for a call of min(), the last one
-  /// for a call of max().
-  exprt end_of_sorted_list(const exprt &sorted) const;
+  /// for a call of max(). Its items have @p elem_type.
+  exprt end_of_sorted_list(const exprt &sorted, const typet &elem_type) const;
   /// Raises the ValueError of this min() or max() call when @p list is empty.
   void raise_on_empty_list(const exprt &list) const;
+  /// Whether reorder_by_copy() may handle this call for a list whose elements
+  /// have @p elem_type.
+  bool may_reorder_by_copy(const typet &elem_type) const;
   /// reversed() or sorted() of @p list_arg, whose elements of @p elem_type
   /// the typed models cannot read, as a reordered copy, or the min() or max()
   /// of it read out of a sorted one; nullopt otherwise, and for an ordering
