@@ -12,6 +12,7 @@ an instance of a class defining `__iter__` and `__next__`, that instance's own
 import ast
 from collections import Counter
 
+from preprocessor.binding_sites import is_read
 from preprocessor.receiver_classes import _own_nodes
 from preprocessor.zip_lowering import _plain_call
 
@@ -120,10 +121,7 @@ def _uses(nodes, name):
         n for n in nodes
         if _plain_call(n, "next", 1) and isinstance(n.args[0], ast.Name) and n.args[0].id == name
     ]
-    reads = [
-        n for n in nodes
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-    ]
+    reads = [n for n in nodes if is_read(n, name)]
     return nexts, reads
 
 
