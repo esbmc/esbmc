@@ -8,8 +8,9 @@ Statistics:          41246 Files
   unknown:           10236
   Score:             51379 (max: 69051)
 
-C and Python tasks, v9.0.4, 7 GB per task, AWS r7a.16xlarge.
-Two runs are combined. The release code (6c25ad262d) ran 7272 tasks: every
+C and Python tasks, v9.0.5, 7 GB per task, AWS r7a.16xlarge.
+Two runs are combined. The release code (6c25ad262d; v9.0.5 changes only the
+macOS build and the version number after it) ran 7272 tasks: every
 valid-memsafety and valid-memcleanup set, and the BusyBox, coreutils, Other and
 uthash sets of SoftwareSystems. The other 33974 tasks ran on 8825788251, which
 lacks #14691 and #14706.
