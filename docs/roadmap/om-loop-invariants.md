@@ -13,19 +13,19 @@ times are indicative only.
 | step | content | state |
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
+| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, #14694 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
-| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-entry-flags` |
+| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
 | 1 | no property checks on the entry condition k-induction assumes | tried twice, not opened; needs 0f and the changes in §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
-| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | in review, branch `omi/termination-vacuous-step` |
-| 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | tried, not opened; see §7 |
+| 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
-| 0c | a call whose target a havoc drops disables the inductive step (soundness) | #14515, open |
+| 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 
 ## Findings
 
@@ -306,7 +306,7 @@ noted:
 | `j++; t += 2` while `s[j]` | `t == 2 * j && j < size` | proved | proved, k = 2 |
 | the same | `t == 3 * j && j < size` (wrong) | FAILED | FAILED |
 | `__memchr_impl` (Bitwuzla only) | `n <= n0 && buf == b0 + (n0 - n)` | proved | proved, k = 2 (master: UNKNOWN) |
-| `strspn` | `p == s + count && count < size` | proved | FAILED at the inductive check, a false alarm |
+| `strspn` | `p == s + count && count < size` | proved | UNKNOWN since step 0h; before it FAILED, a false alarm |
 | `strcmp` | above | FAILED, a false alarm | FAILED, a false alarm |
 
 `size` is `__ESBMC_get_object_size(s)`. Without that conjunct the first and the
@@ -376,6 +376,24 @@ cost time, so a run near its limit can still lose a verdict; step 5 measures it.
 Each step is one PR with passing and `_fail` tests under Bitwuzla and Z3, the
 gates of `docs/agents/`, and a sweep of `regression/k-induction` in which no
 expected FAILED becomes SUCCESSFUL.
+
+**Step 0h. One havoc for both invariant schemas.** `--loop-invariant` checks an
+invariant in a branch of its own, whose havoc covered only the variables the loop
+names. An object written through a pointer or by a callee kept its value from before
+the loop, so the check saw the first iteration only, and a wrong invariant such as
+`x <= 1` over `*p = *p + 1` was accepted and then assumed. Under
+`--add-symex-value-sets`, which `--k-induction` sets, both schemas also left
+reassigned pointers out. The branch now uses the havoc of `--loop-invariant-check`
+and declines the loops that schema declines. Steps 2 and 3 need the same coverage.
+Two more loops were checked in part: a `do`-`while` whose body starts with an `if`,
+and a loop that calls its own function, which is now declined.
+
+- *Cost.* Of 342 annotated programs under `--loop-invariant --k-induction
+  --max-k-step 5`, three correct ones with a weak pointer invariant go from
+  SUCCESSFUL to UNKNOWN. A list walk `p = p->next` with an exact invariant goes to
+  FAILED, a false alarm that `--loop-invariant` alone already gave.
+- *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
+  locals of a C++ function with a class parameter are not havocked (#9701).
 
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume
@@ -491,7 +509,7 @@ assumption that no state satisfies therefore gives a wrong verdict.
   `regression/termination/github_6031` depends on it, so it needs a maintainer's
   decision.
 - *Step 0f* is the entry condition of a user loop that is never entered. This
-  program terminates and is reported as non-terminating:
+  program terminates and was reported as non-terminating:
 
   ```c
   char a[1000];
@@ -505,13 +523,7 @@ assumption that no state satisfies therefore gives a wrong verdict.
   }
   ```
 
-  Giving user loops an entry flag, as library loops have, removes every such
-  verdict seen. It was not opened, because the exit marker in
-  `__ESBMC_atexit_handler` is unconditional: a path that skips the loop and ends
-  then refutes the step, and `while (x > 0) x = 1;` for an arbitrary `x` is no
-  longer shown by it. `nonterm_cycle_on_loop_good` in
-  `regression/witnesses_validate/termination-violationwitness` fails for that
-  reason. The marker should fail only on a path that entered a loop.
+  The fix is described under step 0f above.
 
 **Step 1a. Entry tests in program order.** `guardst` is a hash map keyed on
 instruction addresses, so the flag and the `ASSUME` can read `p[i]` ahead of

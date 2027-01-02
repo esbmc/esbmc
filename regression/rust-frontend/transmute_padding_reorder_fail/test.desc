@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 19\b
+assertion failed: m\.a == m\.c
+^VERIFICATION FAILED$

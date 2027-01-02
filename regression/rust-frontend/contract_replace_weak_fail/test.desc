@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::add_one
+FAILED .*assertion failed: add_one\(x\) == x \+ 1
+^VERIFICATION FAILED$
