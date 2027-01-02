@@ -1,2 +1,3 @@
 regression/python/hasattr_builtin_types
 regression/python/hasattr_builtin_types_fail
+regression/python/hasattr_list_or_deque_refused

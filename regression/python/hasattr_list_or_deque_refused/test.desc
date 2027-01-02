@@ -1,0 +1,4 @@
+CORE
+main.py
+
+^ERROR: unsupported: hasattr\(\) of 'sort' on a list that may be a deque$
