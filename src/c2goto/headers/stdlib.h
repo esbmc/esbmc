@@ -142,6 +142,7 @@ void srand48(long seed);
 unsigned short *seed48(unsigned short state[3]);
 char *mktemp(char *name);
 int getsubopt(char **options, char *const *names, char **value);
+int getloadavg(double loadavg[], int nelem);
 #endif
 
 void srand(unsigned int s);

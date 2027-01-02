@@ -1,0 +1,4 @@
+regression/esbmc-unix/getdomainname_fail
+regression/esbmc/getloadavg_fail
+regression/esbmc/sincos
+regression/esbmc/sincos_fail
