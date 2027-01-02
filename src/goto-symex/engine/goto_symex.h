@@ -71,8 +71,9 @@ public:
       const expr2tc &s,
       const guard2tc &g,
       const bool a,
-      const std::string n)
-      : obj(s), alloc_guard(g), auto_deallocd(a), name(n)
+      const std::string n,
+      const irep_idt &i)
+      : obj(s), alloc_guard(g), auto_deallocd(a), name(n), instance(i)
     {
     }
     /** The pointer that was allocated. Must have pointer type. */
@@ -83,6 +84,9 @@ public:
     bool auto_deallocd;
     /** The object name */
     std::string name;
+    /** The allocation's instance_key(). Unlike the name, it is the same at
+     *  each k of a k-step strategy and in each interleaving. */
+    irep_idt instance;
   };
 
   friend class symex_dereference_statet;

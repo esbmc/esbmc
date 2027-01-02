@@ -54,6 +54,10 @@ struct property_locationt
 /// An assertion without a comment is described by this and its guard.
 inline constexpr char uncommented_assertion_prefix[] = "assertion ";
 
+/// A claim that an object is not leaked is described by this and its name.
+inline constexpr char leaked_object_prefix[] =
+  "dereference failure: forgotten memory: ";
+
 /// Where the claim \p description raised at \p pc lives, with the assertion's
 /// instruction and condition when the claim is \p pc's own assertion, or with
 /// \p pointer when it checks a dereference of that pointer.
@@ -68,7 +72,9 @@ property_locationt property_location(
 /// instruction; without it they share a row, and one's violation skips the
 /// other. A dereference check symex raises there is told apart by \p pointer,
 /// the source-level pointer it is about, so `*p + *q` has two NULL checks
-/// (#13099). Any other claim keeps description and position only.
+/// (#13099). A leak claim is named by the allocation \p pointer stands for, as
+/// each unrolling and interleaving gives the object another name (#14399). Any
+/// other claim keeps description and position only.
 std::string property_key(
   const goto_programt::instructiont &pc,
   const std::string &description,

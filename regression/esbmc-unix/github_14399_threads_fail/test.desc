@@ -1,0 +1,5 @@
+CORE
+main.c
+--multi-property --memory-leak-check
+^\*\* 2 of \d+ properties failed
+^VERIFICATION FAILED$

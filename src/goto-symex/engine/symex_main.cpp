@@ -1392,7 +1392,11 @@ void goto_symext::run_intrinsic(
     track_new_pointer(ptr_obj, new_type, guard);
     alloc_guard.append(guard);
     dynamic_memory.emplace_back(
-      rhs_copy, alloc_guard, false, symbol.name.as_string());
+      rhs_copy,
+      alloc_guard,
+      false,
+      symbol.name.as_string(),
+      cur_state->instance_key());
     return;
   }
 
@@ -2217,8 +2221,8 @@ void goto_symext::add_memory_leak_checks()
 
     replace_dynamic_allocation(cond);
     cur_state->rename(cond);
-    claim(
-      cond,
-      "dereference failure: forgotten memory: " + get_pretty_name(it.name));
+    claim_pointer = symbol2tc(pointer_type2(), it.instance);
+    claim(cond, leaked_object_prefix + get_pretty_name(it.name));
+    claim_pointer = expr2tc();
   }
 }

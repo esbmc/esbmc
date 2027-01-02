@@ -46,7 +46,9 @@ property_locationt property_location(
   const expr2tc &pointer)
 {
   property_locationt loc = property_location(pc.location, description);
-  loc.pointer = pointer;
+  // The object's name tells leak claims apart in the report.
+  if (!has_prefix(description, leaked_object_prefix))
+    loc.pointer = pointer;
   if (is_own_assertion(pc, description))
   {
     loc.instruction = pc.location_number;
@@ -61,7 +63,10 @@ std::string property_key(
   const std::string &description,
   const expr2tc &pointer)
 {
-  const std::string key = description + " at " + pc.location.as_string();
+  const bool leak =
+    !is_nil_expr(pointer) && has_prefix(description, leaked_object_prefix);
+  const std::string key = (leak ? leaked_object_prefix : description) + " at " +
+                          pc.location.as_string();
   if (!is_nil_expr(pointer))
     return key + "\t*" + std::to_string(pointer->crc());
   // The node's address, not its location_number: --bidirectional inserts an

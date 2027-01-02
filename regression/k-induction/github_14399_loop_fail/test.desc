@@ -1,0 +1,5 @@
+CORE
+main.c
+--incremental-bmc --multi-property --memory-leak-check --max-k-step 6
+^\*\* 3 of \d+ properties failed
+^VERIFICATION FAILED$
