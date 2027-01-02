@@ -5673,3 +5673,43 @@ ESBMC checks. **What is not.** Any length, and other types. No challenge is solv
 as for Challenge 30. Still laid out differently from Rust: enums with a pointer in one of several payloads (esbmc#13622), and types that hold one.
 
 Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
+
+### Challenges 26 and 27: `from_raw` and the count functions of `Rc<[T]>`, `Arc<[T]>` and their `str` forms (PR vrs/rc-arc-slice-from-raw)
+
+Status: done in this PR (`vrs/rc-arc-slice-from-raw`, esbmc#14723). Chosen by a survey of the functions that take or return a raw pointer in Challenges 26, 27 and 29, each on a sized value, a
+slice, a `str` and a `dyn` (116 crates, plain `esbmc main.rs`, Bitwuzla, 40 s). Every crate that is not rejected has the expected verdict:
+
+| Accepted, of 116 crates | Master | This PR |
+|---|---|---|
+| sized (29) | 29 | 29 |
+| slice (29) | 7 | 25 |
+| `str` (29) | 7 | 25 |
+| `dyn` (29) | 5 | 5 |
+
+Each challenge lists 12 unsafe functions. 8 of them (`from_raw`, `increment_strong_count`, `decrement_strong_count`, their `_in` forms, and `Weak::from_raw` and `from_raw_in`) take a
+pointer to a `T: ?Sized` and were rejected for a slice or a `str`. alloc's own bodies run now, after a check that the pointer is the data pointer of an allocation of the size and
+alignment that the length of the pointer gives, and that the strong count is not zero.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 80 crates: `from_raw`, the two count functions and `Weak::from_raw` of `Rc<[T]>` and `Arc<[T]>`, for `u8` to `u128`, each with a `_fail`
+twin. As in the older crates the length is any from 1 to the largest that fits in an allocation, and the slice holds zeros and one nondeterministic value at a nondeterministic index.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `dde356d02` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776`
+(unchanged, nothing is copied). Plain `esbmc main.rs`, 7 GB, 2 or 3 jobs beside other runs:
+
+| Expected verdict (80 new crates) | Master | This PR, Bitwuzla, 120 s | This PR, Z3, 20 s |
+|---|---|---|---|
+| Ch26 `Rc`, 40 crates | 0, rejected | 40 (100%), at most 24.1 s | 0, out of time |
+| Ch27 `Arc`, 40 crates | 0, rejected | 40 (100%), at most 43.0 s | 0, out of time |
+
+None has a wrong verdict. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates; on 30 of the 34 new fixtures Kani 0.69.0 gives the expected verdict for 23 (see
+`COVERAGE.md`).
+
+**What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and a pointer that `into_raw` or `as_ptr` returned: these functions keep the length, the
+elements and the counts, and have no undefined behaviour that ESBMC checks. The `_in` forms and `str` are checked for 2 elements only. **What is not.** `T: ?Sized` in general (`dyn`,
+structs with a slice tail), the strong count overflowing, a source with more than one value that is not zero, and `get_mut_unchecked` of a slice, which stays rejected. The functions have no
+contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Found on the way: a false proof on master, fixed here. The padding after a value that `Rc::new` or `Arc::new` moved in counted as initialised, so a read of it through `from_raw` of a
+larger type verified. The same read through the raw pointer alone is still missed (esbmc#14742). `vec_sort_by_cached_key_string_fail` has no verdict under Z3 4.8.12 on master too (esbmc#14740).
+
+Next: esbmc#14742, a wrong verdict. Then, by the survey: `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates), then `get_mut_unchecked` of a slice or `str` (4) and the `dyn` forms (24).

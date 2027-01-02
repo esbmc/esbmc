@@ -118,7 +118,7 @@ static bool is_element_access(const type2tc &type, const expr2tc &descriptor)
   return is_scalar(sub) && sub->get_width() == type->get_width();
 }
 
-void symex_dereference_statet::points_to(
+void symex_dereference_statet::get_value_set(
   const expr2tc &expr,
   value_setst::valuest &value_set)
 {
@@ -143,83 +143,6 @@ void symex_dereference_statet::points_to(
     return;
   value_set.clear();
   state.value_set.get_value_set(folded, value_set, true);
-}
-
-void symex_dereference_statet::get_value_set(
-  const expr2tc &pointer,
-  value_setst::valuest &value_set)
-{
-  // Here we obtain the set of objects via value set analysis.
-  points_to(pointer, value_set);
-
-  // add value set objects during the symbolic execution.
-  if (
-    goto_symex.options.get_bool_option("add-symex-value-sets") &&
-    goto_symex.options.get_bool_option("inductive-step"))
-  {
-    if (value_set.empty())
-      return;
-    const expr2tc expr = goto_symex.split_rewrite(pointer);
-
-    if (is_pointer_type(expr))
-    {
-      // we will accumulate the objects that the pointer points to.
-      expr2tc or_accuml;
-      // Append `eq` to `or_accuml`, building up a disjunction.
-      auto add_disjunct = [&or_accuml](const expr2tc &eq) {
-        or_accuml = or_accuml ? or2tc(or_accuml, eq) : eq;
-      };
-
-      // add each object to the resulting assume statement.
-      for (auto it = value_set.begin(); it != value_set.end(); ++it)
-      {
-        // An unknown entry may be any object: k-induction havocs a pointer with
-        // `p = flag ? NONDET : p`, whose set names only p's objects before the
-        // loop. Assuming those would hide every later node of a list (#7964).
-        if (!is_object_descriptor2t(*it))
-          return;
-
-        const object_descriptor2t &obj = to_object_descriptor2t(*it);
-
-        // Build the object pointer. For NULL we keep the legacy
-        // NULL-symbol form; otherwise we point at `address_of(object)`,
-        // optionally adjusted by the known offset.
-        expr2tc obj_ptr;
-        if (is_null_object2t(obj.object))
-        {
-          type2tc nullptrtype = pointer_type2tc(expr->type);
-          obj_ptr = symbol2tc(nullptrtype, "NULL");
-        }
-        else if (is_unknown2t(obj.offset))
-        {
-          // The offset is unknown but we still know which object the
-          // pointer could point at. Emit the weaker SAME-OBJECT(p,
-          // &obj) — any offset is allowed. Previously we returned
-          // here, dropping the entire disjunction (the assume became
-          // vacuously true) — sound but useless. The looser disjunct
-          // keeps the assume non-trivial while staying sound.
-          obj_ptr = address_of2tc(expr->type, obj.object);
-        }
-        else
-        {
-          obj_ptr = add2tc(
-            expr->type, address_of2tc(expr->type, obj.object), obj.offset);
-        }
-
-        add_disjunct(same_object2tc(expr, obj_ptr));
-      }
-
-      if (!or_accuml)
-        return;
-
-      // Assume the pointer points at one of the value-set objects.
-      // Was `claim` previously: that only constrained the counter-
-      // example search, not the inductive hypothesis. Switching to
-      // `assume` tightens the IS encoding (the value-set analysis is
-      // a sound over-approximation, so assuming its result is safe).
-      goto_symex.assume(or_accuml);
-    }
-  }
 }
 
 void symex_dereference_statet::rename(expr2tc &expr)
