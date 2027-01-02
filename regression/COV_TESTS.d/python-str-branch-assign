@@ -4,3 +4,4 @@ regression/python/str_or_function_by_path_char_pointer_refused
 regression/python/str_branch_copy_in_loop
 regression/python/str_branch_copy_in_loop_fail
 regression/python/string-augmented-repeat
+regression/python/string-augmented-repeat_fail
