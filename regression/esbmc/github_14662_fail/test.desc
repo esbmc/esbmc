@@ -1,0 +1,6 @@
+CORE
+main.c
+--uninitialised-vars-check --multi-property
+^VERIFICATION FAILED$
+^  array bounds violated: array `a' upper bound$
+^\*\* 1 of 4 properties failed

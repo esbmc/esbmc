@@ -10,7 +10,7 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import (classes_by_name, mentions, names_in, parent_map,
+from preprocessor.binding_sites import (classes_by_name, is_read, mentions, names_in, parent_map,
                                         stored_names)
 from preprocessor.function_value_types import _own_nodes
 
@@ -151,8 +151,7 @@ def _receiver_uses_are_attributes(module, name):
     parents = parent_map(module)
     return all(
         isinstance(parents.get(id(n)), ast.Attribute) and parents[id(n)].value is n
-        for n in _module_scope_walk(module, name)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+        for n in _module_scope_walk(module, name) if is_read(n, name))
 
 
 def _stores_a_method_name(module, names):

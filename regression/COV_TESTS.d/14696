@@ -1,0 +1,6 @@
+regression/function_contract/github_14696_fail
+regression/function_contract/github_14696_enforce_fail
+regression/function_contract/github_14696_global_fail
+regression/function_contract/github_14696_inductive_fail
+regression/function_contract/github_14696_param_fail
+regression/function_contract/github_14696_param_no_assigns_fail

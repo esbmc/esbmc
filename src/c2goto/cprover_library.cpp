@@ -19,6 +19,7 @@
 #include <util/lang/language.h>
 #include <goto-programs/goto_functions.h>
 #include <list>
+#include <map>
 #include <unordered_set>
 
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -745,14 +746,75 @@ void assert_no_pruned_calls(const goto_functionst &functions)
     }
 }
 
+static exprt nondet_expr(const typet &type)
+{
+  exprt value("sideeffect", type);
+  value.statement("nondet");
+  return value;
+}
+
 /// Gives @p symbol a nondeterministic initial value.
 static void set_nondet_value(symbolt &symbol, const namespacet &ns)
 {
-  exprt value("sideeffect", get_complete_type(symbol.get_type(), ns));
-  value.statement("nondet");
-  symbol.set_value(value);
+  symbol.set_value(nondet_expr(get_complete_type(symbol.get_type(), ns)));
   // No harness feeds this value, so it is not a test input (#10132).
   symbol.location.set("#decl_nondet", true);
+}
+
+/// Adds a static object with unknown contents, declared where @p stream is.
+static symbolt &add_stream_object(
+  contextt &context,
+  const symbolt &stream,
+  const std::string &name,
+  const typet &type)
+{
+  symbolt object;
+  object.name = "__ESBMC_" + name;
+  object.id = "c:@__ESBMC_" + name;
+  object.set_type(type);
+  object.location = stream.location;
+  object.static_lifetime = true;
+  object.lvalue = true;
+  set_nondet_value(object, namespacet(context));
+  symbolt *added = nullptr;
+  context.move(object, added);
+  return *added;
+}
+
+/// The unknown contents of a stream of type @p file. In glibc, the pointers of
+/// a group, such as _IO_read_ptr and _IO_read_end, point into one object or are
+/// all NULL, so here they are less than 16 MiB past a common unknown pointer
+/// (#14754).
+static exprt stream_contents(
+  contextt &context,
+  const symbolt &stream,
+  const std::string &name,
+  const typet &file)
+{
+  const typet type = namespacet(context).follow(file);
+  if (!type.is_struct())
+    return nondet_expr(type);
+
+  struct_exprt contents(file);
+  std::map<std::string, exprt> bases;
+  for (const auto &member : to_struct_type(type).components())
+  {
+    exprt value = nondet_expr(member.type());
+    const std::string field = id2string(member.get_name());
+    if (member.type().is_pointer() && field.rfind("_IO_", 0) == 0)
+    {
+      const std::string group = name + field.substr(0, field.rfind('_'));
+      if (!bases.count(group))
+        bases[group] =
+          symbol_expr(add_stream_object(context, stream, group, member.type()));
+      const exprt offset =
+        typecast_exprt(nondet_expr(unsignedbv_typet(24)), index_type());
+      value = plus_exprt(bases[group], offset);
+      value.type() = member.type();
+    }
+    contents.move_to_operands(value);
+  }
+  return bases.empty() ? nondet_expr(type) : contents;
 }
 
 /// Points each standard stream that the program declares and does not define
@@ -776,18 +838,12 @@ static void define_standard_streams(contextt &context)
     const bool opaque = followed.incomplete() || followed.is_empty() ||
                         followed.id() == "incomplete_struct";
 
-    symbolt object;
-    object.name = "__ESBMC_" + name;
-    object.id = "c:@__ESBMC_" + name;
-    object.set_type(opaque ? char_type() : file);
-    object.location = stream->location;
-    object.static_lifetime = true;
-    object.lvalue = true;
-    set_nondet_value(object, ns);
-    symbolt *added = nullptr;
-    context.move(object, added);
+    const typet type = opaque ? char_type() : file;
+    const exprt contents = stream_contents(context, *stream, name, type);
+    symbolt &object = add_stream_object(context, *stream, name, type);
+    object.set_value(contents);
 
-    exprt address = gen_address_of(symbol_expr(*added));
+    exprt address = gen_address_of(symbol_expr(object));
     if (opaque)
       address = typecast_exprt(address, stream->get_type());
     stream->set_value(address);
