@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5 --smt-during-symex --smt-symex-guard
+^\s+UNKNOWN\s+\[main\.assertion\.4\]\s+line\s+17\s+s is 3 \(loop invariant too weak
+^VERIFICATION UNKNOWN$

@@ -268,7 +268,7 @@ void goto_symext::havoc_bodyless_call_writes(
       return;
     internal_deref_items.clear();
     expr2tc deref = dereference2tc(get_empty_type(), pointer);
-    dereference(deref, dereferencet::INTERNAL, true);
+    dereference(deref, dereferencet::INTERNAL_HAVOC, true);
     collect_write_targets(cur_state->guard, targets);
   };
   for (size_t i = 0; i < call.operands.size(); ++i)
@@ -1155,7 +1155,7 @@ void goto_symext::symex_function_call_deref(const expr2tc &expr)
   // nothing. For any other, the step may have lost the target to a havoc.
   if (
     (k_induction || inductive_step) &&
-    (has_target || !cur_state->source.pc->never_has_target) &&
+    (has_target || !cur_state->source.pc->may_stay_unresolved) &&
     !options.get_bool_option("disable-inductive-step"))
   {
     log_warning(

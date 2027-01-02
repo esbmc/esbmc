@@ -544,36 +544,25 @@ exprt python_math::build_power_expression(const exprt &base, const BigInt &exp)
 
   // For larger exponents, use an iterative exponentiation-by-squaring loop.
   // This keeps O(log n) multiplications without recursive call overhead.
-  std::optional<exprt> result;
-  exprt factor = base;
+  expr2tc factor;
+  migrate_expr(base, factor);
+  const type2tc type = factor->type;
+  expr2tc power;
   BigInt remaining = exp;
 
   while (remaining > 0)
   {
     if (remaining % 2 != 0)
-    {
-      if (!result.has_value())
-      {
-        result = factor;
-      }
-      else
-      {
-        exprt mul_expr("*", base.type());
-        mul_expr.copy_to_operands(*result, factor);
-        result = mul_expr;
-      }
-    }
+      power = is_nil_expr(power) ? factor : mul2tc(type, power, factor);
 
     remaining /= 2;
     if (remaining > 0)
-    {
-      exprt square("*", base.type());
-      square.copy_to_operands(factor, factor);
-      factor = square;
-    }
+      factor = mul2tc(type, factor, factor);
   }
 
-  return result.has_value() ? *result : from_integer(1, base.type());
+  exprt result = migrate_expr_back(power);
+  result.type() = base.type();
+  return result;
 }
 
 /// 2.0 ** n for an integer n, as the IEEE double those bits spell: exact,
@@ -1008,9 +997,9 @@ exprt python_math::handle_divmod(
   if (python_expr::is_void_pointer(divisor.type()))
     divisor = typecast_exprt(divisor, int_like(dividend));
   // A bool operand is an int in arithmetic: divmod(7, True) == (7, 0).
-  if (is_bool_type(migrate_type(dividend.type())))
+  if (is_bool_type(probe(dividend.type())))
     dividend = typecast_exprt(dividend, int_like(divisor));
-  if (is_bool_type(migrate_type(divisor.type())))
+  if (is_bool_type(probe(divisor.type())))
     divisor = typecast_exprt(divisor, int_like(dividend));
 
   exprt::operandst operands = {dividend, divisor};
@@ -1028,10 +1017,8 @@ exprt python_math::handle_divmod(
       converter.hoist_side_effecting_operand(dividend, element, "$divmod_lhs$");
     divisor =
       converter.hoist_side_effecting_operand(divisor, element, "$divmod_rhs$");
-    exprt is_zero("=", bool_type());
-    is_zero.copy_to_operands(divisor, gen_zero(divisor.type()));
     converter.emit_guarded_raise(
-      is_zero,
+      python_expr::build_equal(divisor, gen_zero(divisor.type())),
       "ZeroDivisionError",
       "division by zero",
       converter.get_location_from_decl(element));
@@ -1123,11 +1110,10 @@ exprt python_math::handle_numeric_divmod(
   {
     // For integers, compute: remainder = dividend - quotient * divisor
     // This matches Python's semantics: divmod(a, b) = (q, r) where a = q*b + r
-    exprt quotient_times_divisor("*", result_type);
-    quotient_times_divisor.copy_to_operands(quotient, divisor);
-
-    remainder = exprt("-", result_type);
-    remainder.copy_to_operands(dividend, quotient_times_divisor);
+    remainder = python_expr::build_sub(
+      dividend,
+      python_expr::build_mul(quotient, divisor, result_type),
+      result_type);
   }
 
   return pair(quotient, remainder);
