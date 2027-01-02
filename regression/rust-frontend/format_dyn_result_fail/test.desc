@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  a Display implementation returned an error unexpectedly: Error
+^VERIFICATION FAILED$
