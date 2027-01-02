@@ -58,7 +58,7 @@ bool is_abort_like(const irep_idt &id)
     "__ESBMC_assume",
     "__VERIFIER_assume",
   };
-  return names.count(base_name(id)) != 0;
+  return names.contains(base_name(id));
 }
 
 /// The symbol a simplified branch guard tests when both outcomes are possible
@@ -68,7 +68,8 @@ std::optional<irep_idt> tested_symbol(const expr2tc &guard)
   if (is_symbol2t(guard) && (is_bool_type(guard) || is_bv_type(guard)))
     return to_symbol2t(guard).thename;
 
-  expr2tc side1, side2;
+  expr2tc side1;
+  expr2tc side2;
   if (is_equality2t(guard))
   {
     side1 = to_equality2t(guard).side_1;
@@ -132,8 +133,9 @@ bool is_fresh_nondet(
         var = to_symbol2t(assign.source).thename;
       }
     }
-    else if (!(p->is_skip() || p->is_location() || p->type == DEAD ||
-               (p->is_decl() && to_code_decl2t(p->code).value != var)))
+    else if (
+      !p->is_skip() && !p->is_location() && p->type != DEAD &&
+      (!p->is_decl() || to_code_decl2t(p->code).value == var))
       return false;
 
     // Another path could enter here, past the nondet.
@@ -279,12 +281,12 @@ private:
     const auto &next = succs[i];
     if (next.size() == 2 && next[0] != next[1])
     {
-      const bool taken = win[next[0]], fall = win[next[1]];
+      const bool taken = win[next[0]];
+      const bool fall = win[next[1]];
       return (taken && fall) || (force[i].to_true && taken) ||
              (force[i].to_false && fall);
     }
-    return std::all_of(
-      next.begin(), next.end(), [this](size_t s) { return win[s]; });
+    return std::ranges::all_of(next, [this](size_t s) { return win[s]; });
   }
 
   static bool passable(
@@ -315,8 +317,8 @@ private:
         return false;
       auto it = goto_functions.function_map.find(id);
       if (it != goto_functions.function_map.end() && it->second.body_available)
-        return total.count(id) != 0;
-      return base_name(id).rfind("__ESBMC", 0) != 0;
+        return total.contains(id);
+      return !base_name(id).starts_with("__ESBMC");
     }
     case OTHER:
       return is_code_expression2t(inst.code) || is_code_printf2t(inst.code) ||
@@ -352,7 +354,7 @@ function_sett total_functions(const goto_functionst &goto_functions)
     changed = false;
     for (const auto &[id, f] : goto_functions.function_map)
     {
-      if (!total.count(id))
+      if (!total.contains(id))
         continue;
       const divergence_gamet game(goto_functions, f.body, total, true);
       if (!game.wins_at(f.body.instructions.begin()))
@@ -378,13 +380,10 @@ unsigned insert_markers(goto_functionst &goto_functions)
     std::vector<goto_programt::targett> heads;
     {
       const divergence_gamet game(goto_functions, body, total, false);
-      for (auto it = body.instructions.begin(); it != body.instructions.end();
-           ++it)
-        if (it->is_backwards_goto())
-          for (auto t : it->targets)
-            if (
-              game.wins_at(t) &&
-              std::find(heads.begin(), heads.end(), t) == heads.end())
+      for (const auto &inst : body.instructions)
+        if (inst.is_backwards_goto())
+          for (auto t : inst.targets)
+            if (game.wins_at(t) && std::ranges::find(heads, t) == heads.end())
               heads.push_back(t);
     }
 

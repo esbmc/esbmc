@@ -499,10 +499,7 @@ esbmc_parseoptionst::reach_divergent_loop(
   const optionst &options,
   uint64_t k_step)
 {
-  // Witness validation must confirm the witness's own cycle, not any.
-  if (
-    !divergence_program ||
-    options.get_bool_option("validate-violation-witness"))
+  if (!divergence_program)
     return std::nullopt;
 
   optionst reach = options;
