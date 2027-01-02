@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import collections
 import glob
+import json
 import os
 import re
 import shutil
@@ -139,6 +141,19 @@ def check_dependencies() -> None:
         print("  Install with: pip install mypy  or  pipx install mypy")
 
 
+def write_builtin_attributes(output_dir: str) -> None:
+    """Write the names dir() gives for each builtin type hasattr() may meet.
+
+    The names change between Python versions, so they come from the interpreter
+    that parses the program. They go beside the AST, where no walk of it reads them.
+    """
+    builtin_types = (int, bool, float, str, bytes, tuple, list, set, collections.deque)
+    table = {t.__name__: sorted(dir(t)) for t in builtin_types}
+    with open(os.path.join(output_dir, "builtin_attributes.json"), "w",
+              encoding="utf-8") as table_file:
+        json.dump(table, table_file)
+
+
 def select_threading_model(output_dir: str, deadlock_check: bool) -> None:
     """Activate deadlock threading model variant when requested."""
     if not deadlock_check:
@@ -206,6 +221,7 @@ def main(*, deps: CliDeps) -> int | None:
         sys.path.insert(0, script_dir)
 
     os.makedirs(output_dir, exist_ok=True)
+    write_builtin_attributes(output_dir)
     select_threading_model(output_dir, deadlock_check)
 
     tree = _read_ast_from_file(filename)
