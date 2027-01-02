@@ -380,6 +380,113 @@ typename std::enable_if<std::is_integral<T>::value, double>::type trunc(T x)
   return ::trunc(x);
 }
 
+#if __cplusplus >= 201703L
+/* [c.math.hypot3]. As in hypot(x, y), an infinite argument wins over a NaN, and
+ * the squares are scaled by a power of two when they would leave the range. */
+inline double __scaled_hypot(double x, double y, double z, double scale)
+{
+  x *= scale;
+  y *= scale;
+  z *= scale;
+  return ::sqrt(x * x + y * y + z * z) / scale;
+}
+
+inline double hypot(double x, double y, double z)
+{
+  if (__builtin_isinf(x) || __builtin_isinf(y) || __builtin_isinf(z))
+    return __builtin_inf();
+  const double largest = ::fmax(::fabs(x), ::fmax(::fabs(y), ::fabs(z)));
+  if (largest > 0x1p500)
+    return __scaled_hypot(x, y, z, 0x1p-600);
+  if (largest < 0x1p-500)
+    return __scaled_hypot(x, y, z, 0x1p600);
+  return ::sqrt(x * x + y * y + z * z);
+}
+
+inline float hypot(float x, float y, float z)
+{
+  return static_cast<float>(hypot(
+    static_cast<double>(x), static_cast<double>(y), static_cast<double>(z)));
+}
+
+inline long double hypot(long double x, long double y, long double z)
+{
+  if (__builtin_isinf(x) || __builtin_isinf(y) || __builtin_isinf(z))
+    return __builtin_infl();
+  if (x == 0 && y == 0 && z == 0)
+    return 0;
+  const long double largest =
+    ::fmaxl(::fabsl(x), ::fmaxl(::fabsl(y), ::fabsl(z)));
+  x /= largest;
+  y /= largest;
+  z /= largest;
+  return largest * ::sqrtl(x * x + y * y + z * z);
+}
+
+/* The type that arguments of several types are converted to. */
+template <typename T, typename U, typename V>
+struct __cmath_promote3
+  : enable_if<
+      is_arithmetic<T>::value && is_arithmetic<U>::value &&
+        is_arithmetic<V>::value &&
+        !(is_same<T, U>::value && is_same<U, V>::value &&
+          is_floating_point<T>::value),
+      typename conditional<
+        is_same<T, long double>::value || is_same<U, long double>::value ||
+          is_same<V, long double>::value,
+        long double,
+        double>::type>
+{
+};
+
+template <typename T, typename U, typename V>
+inline typename __cmath_promote3<T, U, V>::type hypot(T x, U y, V z)
+{
+  typedef typename __cmath_promote3<T, U, V>::type promoted;
+  return hypot(
+    static_cast<promoted>(x),
+    static_cast<promoted>(y),
+    static_cast<promoted>(z));
+}
+#endif
+
+#if __cplusplus >= 202002L
+/* [c.math.lerp]: exact at t == 0 and t == 1, and monotonic in t. */
+template <typename T>
+constexpr T __lerp(T a, T b, T t) noexcept
+{
+  if ((a <= 0 && b >= 0) || (a >= 0 && b <= 0))
+    return t * b + (1 - t) * a;
+  if (t == 1)
+    return b;
+  const T x = a + t * (b - a);
+  if ((t > 1) == (b > a))
+    return b < x ? x : b;
+  return x < b ? x : b;
+}
+
+constexpr float lerp(float a, float b, float t) noexcept
+{
+  return __lerp(a, b, t);
+}
+
+constexpr double lerp(double a, double b, double t) noexcept
+{
+  return __lerp(a, b, t);
+}
+
+constexpr long double lerp(long double a, long double b, long double t) noexcept
+{
+  return __lerp(a, b, t);
+}
+
+template <typename T, typename U, typename V>
+constexpr typename __cmath_promote3<T, U, V>::type lerp(T a, U b, V t) noexcept
+{
+  return __lerp<typename __cmath_promote3<T, U, V>::type>(a, b, t);
+}
+#endif
+
 #undef CIMPORT1
 #undef CIMPORT2
 #undef CIMPORT2_PROMOTE

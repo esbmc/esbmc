@@ -1,0 +1,4 @@
+regression/esbmc-cpp17/cpp/cmath_hypot3
+regression/esbmc-cpp17/cpp/cmath_hypot3_fail
+regression/esbmc-cpp20/cpp/cmath_lerp
+regression/esbmc-cpp20/cpp/cmath_lerp_fail
