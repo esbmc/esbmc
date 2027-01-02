@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --claim 1
+^Bug found \(k = 2\)$
+^VERIFICATION FAILED$

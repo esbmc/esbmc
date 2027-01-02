@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --claim 3
+^ERROR: claim 3 not found$

@@ -26,6 +26,11 @@ These changes remove wrong `VERIFICATION SUCCESSFUL` results. If you rely on a
 proof that used one of these options or features, repeat it.
 
 - **k-induction.** The inductive step assumed too much in some programs:
+  - with `--claim`, a claim after a loop could be proved although it fails, and with
+    `--multi-property` a claim could be reported `PASSED` after a check such as
+    `if (!c) { reach_error(); abort(); }` had failed. `--show-claims` and `--claim`
+    no longer count the copies of claims that k-induction adds, so the numbers can
+    differ from before;
   - a library function such as `strcpy` that writes through a pointer loaded
     from the heap now turns the step off ([#14480](https://github.com/esbmc/esbmc/pull/14480));
   - a pointer whose targets are not all known is no longer assumed to point to
