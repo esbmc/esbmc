@@ -34,6 +34,11 @@ void free(void *p);
 int posix_memalign(void **memptr, size_t alignment, size_t size);
 void *aligned_alloc(size_t align, size_t size);
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+void free_sized(void *ptr, size_t size);
+void free_aligned_sized(void *ptr, size_t alignment, size_t size);
+#endif
+
 int system(const char * command);
 
 void * bsearch(const void * key, const void * base, size_t num, size_t size,

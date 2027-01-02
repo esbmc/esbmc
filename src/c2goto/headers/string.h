@@ -29,6 +29,9 @@ char *strerror(int errnum);
 char *strsignal(int sig);
 void *memcpy(void *__ESBMC_restrict dst, const void *__ESBMC_restrict src, size_t n);
 void *memset(void *s, int c, size_t n);
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+void *memset_explicit(void *s, int c, size_t n);
+#endif
 void *memmove(void *dest, const void *src, size_t n);
 int memcmp(const void *s1, const void *s2, size_t n);
 void *memchr(const void *buf, int ch, size_t n);

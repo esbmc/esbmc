@@ -1,0 +1,5 @@
+CORE
+main.c
+--std c23
+^  free_sized: the block was allocated with another size$
+^VERIFICATION FAILED$

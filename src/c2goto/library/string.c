@@ -277,6 +277,13 @@ __ESBMC_HIDE:;
   return dst + len;
 }
 
+/* C23 7.26.6.2 */
+void *memset_explicit(void *s, int c, size_t n)
+{
+__ESBMC_HIDE:;
+  return memset(s, c, n);
+}
+
 void *mempcpy(void *dst, const void *src, size_t n)
 {
 __ESBMC_HIDE:;
