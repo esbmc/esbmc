@@ -1,0 +1,5 @@
+CORE
+main.c
+
+bounds violated
+^VERIFICATION FAILED$
