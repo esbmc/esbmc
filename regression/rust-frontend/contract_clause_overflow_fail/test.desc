@@ -1,0 +1,5 @@
+CORE
+main.rs
+--enforce-contract rust::id
+FAILED .*attempt to add with overflow
+^VERIFICATION FAILED$

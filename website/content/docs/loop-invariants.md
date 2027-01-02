@@ -79,9 +79,10 @@ IF !nondet_bool() GOTO loop_head       // Non-deterministically skip to Branch 2
 
 // --- Branch 1: Inductivity Check ---
 ASSERT(INV)                            // Base case: invariant holds on entry
-HAVOC(loop_vars)
+HAVOC(all the loop writes)
 ASSUME(INV)
 ASSUME(loop_entry_cond)
+<one iteration of the body>
 ASSERT(INV)                            // Inductive step: invariant still holds
 ASSUME(false)                          // Terminate Branch 1
 
@@ -117,6 +118,16 @@ next head. ESBMC drops its invariants with `loop invariant at <location> not
 used: a jump from outside the loop enters it past its head`, and the loop is
 verified as if it were not annotated
 ([#11212](https://github.com/esbmc/esbmc/pull/11212)).
+
+The havoc covers what the body writes through pointers and in callees, as under
+`--loop-invariant-check`. A loop it cannot cover, because a written pointer does
+not resolve, the loop may free memory or it calls its own function, is also
+verified as if it were not annotated, with the warning `loop invariant at
+<location> not used: <reason>`.
+
+A pointer the body reassigns is havocked too, so the invariant has to say where it
+points. After `p = p->next` the check can report a false alarm even for an exact
+invariant, because the havocked pointer has lost its targets.
 
 ### `--loop-invariant-check` — Havoc Abstraction Mode
 
