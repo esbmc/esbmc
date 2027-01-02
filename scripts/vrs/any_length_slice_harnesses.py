@@ -5,7 +5,7 @@ each with a main.rs.
 
 `*_from_*` makes an `Rc`, `Arc` or `Box` of a slice of each primitive type,
 `*_vec_*` of a `Vec`, and `*_uninit_*` calls `new_uninit_slice`. `*_raw_*` passes the
-pointer of an `Rc` or `Arc` to one of the functions that take one. The length is
+pointer of an `Rc`, `Arc` or `Box` to one of the functions that take one. The length is
 nondeterministic, from 1 to the largest one that fits in an allocation. The
 source holds zeros and one nondeterministic value at a nondeterministic index,
 and the assertions are on a nondeterministic index, so there is no loop and no
@@ -155,6 +155,18 @@ STR_BODIES = {
         "r[i] OP v[i] && r.len() == n",
     ),
 }
+# The functions of `Box` that take a pointer, on the pointer of the box `b`.
+BOX_RAW_CALLS = {
+    "from_raw":
+    "unsafe { Box::from_raw(Box::into_raw(b)) }",
+    "from_raw_in":
+    "{ let (p, a) = Box::into_raw_with_allocator(b); unsafe { Box::from_raw_in(p, a) } }",
+    "from_non_null":
+    "unsafe { Box::from_non_null(Box::into_non_null(b)) }",
+    "from_non_null_in":
+    "{ let (p, a) = Box::into_non_null_with_allocator(b); unsafe { Box::from_non_null_in(p, a) } }",
+}
+BOX_RAW_FEATURES = "#![feature(allocator_api, box_vec_non_null)]\n"
 BOX_STR_BODIES = {
     "str_clone": (STR + "let b: Box<str> = Box::from(t);\n    let r = b.clone();", STR_CONDITION),
     "into_string":
@@ -175,6 +187,20 @@ def operations(owner):
             source = source.replace("LENGTH", LENGTH).replace("PATH", OWNERS[owner])
             source = source.replace("OWNER_GET_MUT", get_mut).replace("OWNER", owner)
             yield f"{owner.lower()}_{name}{suffix}", source.replace("TYPE", rust_type)
+
+
+def box_raw():
+    """The crates that pass the pointer of a `Box<[T]>` or `Box<str>` back to `Box`."""
+    for name, call in BOX_RAW_CALLS.items():
+        cases = [(t, f"let b: Box<[{t}]> = Box::from(v);", "r[i] OP v[i] && r.len() == n", t)
+                 for t in TYPES[:5]]
+        cases.append(("str", STR + "let b: Box<str> = Box::from(t);", STR_CONDITION, "u8"))
+        for kind, make, condition, rust_type in cases:
+            for suffix, op in (("", "=="), ("_fail", "!=")):
+                source = BOX_RAW_FEATURES + SOURCE + f"    {make}\n    let r = {call};\n"
+                source += f"    assert!({condition.replace('OP', op)});\n}}\n"
+                source = source.replace("LENGTH", LENGTH).replace("PATH", OWNERS["Box"])
+                yield f"box_raw_{name}_{kind}{suffix}", source.replace("TYPE", rust_type)
 
 
 def crates():
@@ -203,6 +229,7 @@ def crates():
                     source = source.replace(key, value)
                 yield f"{owner.lower()}_{name}{suffix}", source
         yield from operations(owner)
+    yield from box_raw()
 
 
 def main():

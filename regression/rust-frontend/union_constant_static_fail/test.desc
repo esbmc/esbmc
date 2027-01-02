@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: STATE\.whole == 513$
+^VERIFICATION FAILED$
