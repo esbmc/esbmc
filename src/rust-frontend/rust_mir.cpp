@@ -2624,7 +2624,8 @@ convertert::float_intrinsic(const rust_statementt &value) const
     validate_slice(value.operands);
     if (value.operands.size != 3)
       invalid("malformed float intrinsic");
-    inputs.assign(
+    // g++ 14 warns about an assign() to the vector, as it holds fewer elements.
+    inputs = std::vector(
       value.operands.data, value.operands.data + value.operands.size);
   }
   std::vector<expr2tc> args;
