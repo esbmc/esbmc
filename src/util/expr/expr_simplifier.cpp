@@ -6443,6 +6443,36 @@ static bool is_nonzero_address_cmp(const expr2tc &cast, const expr2tc &zero)
          cast->type->get_width() >= from->type->get_width();
 }
 
+/// The address of a pointer made from a constant, such as `(void *)-1` or a
+/// label of a computed goto, or nothing. NULL is address zero.
+static std::optional<BigInt> constant_address(const expr2tc &e)
+{
+  if (is_null_pointer_value(e))
+    return BigInt(0);
+  if (config.ansi_c.cheri || !is_typecast2t(e) || !is_pointer_type(e))
+    return std::nullopt;
+  const expr2tc &from = to_typecast2t(e).from;
+  if (is_pointer_type(from))
+    return constant_address(from);
+  if (!is_constant_int2t(from))
+    return std::nullopt;
+  const BigInt space = BigInt::power2(ptraddr_type2()->get_width());
+  const BigInt address = to_constant_int2t(from).value % space;
+  return address.is_negative() ? address + space : address;
+}
+
+/// Whether two pointers made from constants, or NULL, have the same address;
+/// nothing when one of them is another pointer.
+static std::optional<bool>
+same_constant_address(const expr2tc &s1, const expr2tc &s2)
+{
+  const std::optional<BigInt> address1 = constant_address(s1);
+  const std::optional<BigInt> address2 = constant_address(s2);
+  if (!address1 || !address2)
+    return std::nullopt;
+  return *address1 == *address2;
+}
+
 // Returns a Boolean constant when a pointer comparison is decidable,
 // nil otherwise. `eq` selects the polarity. A pointer value is an
 // (object, offset) pair. No object lives at address zero, so
@@ -6458,8 +6488,8 @@ simplify_pointer_cmp(const expr2tc &s1, const expr2tc &s2, bool eq)
     return expr2tc();
   bool n1 = is_null_pointer_value(s1);
   bool n2 = is_null_pointer_value(s2);
-  if (n1 && n2)
-    return eq ? gen_true_expr() : gen_false_expr();
+  if (const std::optional<bool> same = same_constant_address(s1, s2))
+    return *same == eq ? gen_true_expr() : gen_false_expr();
   if (n1 != n2)
   {
     if (address_of_is_provably_non_null(peel_pointer_offsets(n1 ? s2 : s1)))
