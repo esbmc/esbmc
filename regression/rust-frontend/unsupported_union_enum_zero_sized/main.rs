@@ -1,16 +1,14 @@
-#[repr(u8)]
 #[derive(Clone, Copy)]
-enum Level {
-    Low,
-    High,
+enum Only {
+    One,
 }
 
 union Bits {
-    level: Level,
+    only: Only,
     byte: u8,
 }
 
 fn main() {
     let b = Bits { byte: esbmc::any_u8() };
-    let _ = (&b, Level::Low, Level::High);
+    let _ = (&b, Only::One);
 }
