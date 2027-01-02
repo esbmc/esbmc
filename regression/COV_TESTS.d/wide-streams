@@ -1,0 +1,5 @@
+regression/esbmc/fgetws_bounds_fail
+regression/esbmc/fgetws_content_fail
+regression/esbmc/wcsftime_content_fail
+regression/esbmc/wide_streams
+regression/esbmc/wide_streams_fail

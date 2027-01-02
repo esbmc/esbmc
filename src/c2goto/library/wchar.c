@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <wchar.h>
 #include <wctype.h>
 
@@ -475,4 +476,127 @@ __ESBMC_HIDE:;
   int r = vswprintf(ws, len, format, arg);
   va_end(arg);
   return r;
+}
+
+/* C17 7.29.3.1: the next wide character of a stream, or WEOF. */
+static wint_t __esbmc_read_wide_character(void)
+{
+__ESBMC_HIDE:;
+  if (nondet_bool())
+    return WEOF;
+  wint_t c = (wint_t)(wchar_t)nondet_int();
+  __ESBMC_assume(c != WEOF);
+  return c;
+}
+
+wint_t fgetwc(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return __esbmc_read_wide_character();
+}
+
+wint_t getwc(FILE *stream)
+{
+__ESBMC_HIDE:;
+  return __esbmc_read_wide_character();
+}
+
+wint_t getwchar(void)
+{
+__ESBMC_HIDE:;
+  return __esbmc_read_wide_character();
+}
+
+/* C17 7.29.3.2: at most n - 1 wide characters, a newline kept. At the end of
+ * the file the array is unchanged when no character was read. */
+wchar_t *fgetws(wchar_t *s, int n, FILE *stream)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(
+    stream != NULL, "the pointer to a file object must be a valid argument");
+  if (n <= 0)
+    return NULL;
+  int i = 0;
+  while (i < n - 1)
+  {
+    wint_t c = __esbmc_read_wide_character();
+    if (c == WEOF)
+    {
+      if (i == 0)
+        return NULL;
+      break;
+    }
+    s[i++] = (wchar_t)c;
+    if (c == L'\n')
+      break;
+  }
+  s[i] = 0;
+  return s;
+}
+
+/* The narrow functions set the error indicator of the stream and errno. */
+wint_t fputwc(wchar_t c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputc('?', stream) == EOF ? WEOF : (wint_t)c;
+}
+
+wint_t putwc(wchar_t c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return fputwc(c, stream);
+}
+
+wint_t putwchar(wchar_t c)
+{
+__ESBMC_HIDE:;
+  return nondet_bool() ? WEOF : (wint_t)c;
+}
+
+int fputws(const wchar_t *s, FILE *stream)
+{
+__ESBMC_HIDE:;
+  (void)wcslen(s);
+  return fputs("", stream);
+}
+
+wint_t ungetwc(wint_t c, FILE *stream)
+{
+__ESBMC_HIDE:;
+  return c == WEOF || nondet_bool() ? WEOF : c;
+}
+
+/* C17 7.29.3.5: the sign tells the orientation of the stream, which a positive
+ * or negative mode sets only where there is none yet. */
+int fwide(FILE *stream, int mode)
+{
+__ESBMC_HIDE:;
+  int orientation = nondet_int();
+  __ESBMC_assume(mode == 0 || orientation != 0);
+  return orientation;
+}
+
+/* C17 7.29.5.1: the format is not interpreted, and the characters past the
+ * terminating one are havocked too, as by vswprintf. */
+size_t wcsftime(
+  wchar_t *s,
+  size_t maxsize,
+  const wchar_t *format,
+  const struct tm *timeptr)
+{
+__ESBMC_HIDE:;
+  __ESBMC_assert(format != NULL, "wcsftime format must not be NULL");
+  __ESBMC_assert(timeptr != NULL, "wcsftime timeptr must not be NULL");
+  if (maxsize == 0)
+    return 0;
+  for (size_t i = 0; i < maxsize; i++)
+    s[i] = (wchar_t)nondet_int();
+  size_t result = nondet_uint();
+  __ESBMC_assume(result < maxsize);
+  if (result > 0)
+  {
+    __ESBMC_assume(s[0] != 0);
+    s[result] = 0;
+  }
+  return result;
 }
