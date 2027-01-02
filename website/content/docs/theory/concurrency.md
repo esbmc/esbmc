@@ -302,20 +302,23 @@ ends each iteration that writes no shared global and leaves the loop's locals
 as they were with an assumption that the iteration does not happen. The next
 iteration would start from the same state, so the dropped iteration loses no
 reachable state, and the loop needs no unwinding beyond its productive
-iterations. An iteration that leaves the loop is kept. Loops with calls, inner
-loops, writes through pointers, or a jump into the middle of the body are left
-unchanged (`src/goto-programs/spin_loop_reduction.h`). ESBMC prints
+iterations. An iteration that leaves the loop is kept. The body may call
+functions that have no loop and write only their own locals, such as
+`__atomic_load_n` and wrappers of it, and read `_Atomic` objects. Loops with
+other calls, inner loops, writes through pointers, or a jump into the middle of
+the body are left unchanged (`src/goto-programs/spin_loop_reduction.h`). ESBMC prints
 `--spin-loop-reduction replaced N loops`.
 
 Because a failed assumption halts its thread under `--partial-order`, a thread
 that would wait forever halts instead. The reduction therefore cannot show
-that a thread never gets past a wait. For the same reason it is rejected with
-the race and deadlock checks, which would miss the race claims of the dropped
-iterations and the wait itself.
+that a thread never gets past a wait, and the deadlock check, which would miss
+the wait itself, rejects it. The race check accepts it: a dropped iteration
+reads what the kept one would read if it ran that much later, so it has the same
+races.
 
 `--rounds`, `--infer-rounds` and `--spin-loop-reduction` each stop with an error
-without `--partial-order` or with `--data-races-check`,
-`--data-races-check-only` or `--deadlock-check`. The
+without `--partial-order` or with `--deadlock-check`. The first two also reject
+`--data-races-check` and `--data-races-check-only`. The
 [usage guide](/docs/usage#partial-order-encoding-options) lists the options
 with a worked example.
 

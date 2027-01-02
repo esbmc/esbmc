@@ -1,0 +1,6 @@
+CORE
+main.c
+--branch-coverage --incremental-context-bound
+^Branch Coverage: 100%$
+^COVERAGE ANALYSIS COMPLETE$
+\A(?![\s\S]*VERIFICATION (SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z
