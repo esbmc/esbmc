@@ -1,0 +1,5 @@
+regression/esbmc/getaddrinfo_list
+regression/esbmc/getaddrinfo_list_fail
+regression/esbmc/getaddrinfo_leak_fail
+regression/esbmc/gethostbyname_entry
+regression/esbmc/gethostbyname_entry_fail

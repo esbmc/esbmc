@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 6 column \d+ function main$
+^  dereference failure: NULL pointer$
+^VERIFICATION FAILED$
