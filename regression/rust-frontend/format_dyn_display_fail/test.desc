@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: format!\("<\{object:\+\}>"\) == "<7C>"
+^VERIFICATION FAILED$

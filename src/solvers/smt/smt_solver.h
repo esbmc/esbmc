@@ -472,6 +472,21 @@ public:
   virtual smt_astt mk_real2int(smt_astt a);
   virtual smt_astt mk_int2real(smt_astt a);
   virtual smt_astt mk_isint(smt_astt a);
+  /** Whether mk_array_lambda is implemented. */
+  virtual bool has_native_lambdas() const
+  {
+    return false;
+  }
+  /** The array of sort @p sort with @p body at each index @p index, a symbol.
+   */
+  virtual smt_astt
+  mk_array_lambda(smt_astt index, smt_astt body, smt_sortt sort)
+  {
+    (void)index;
+    (void)body;
+    (void)sort;
+    abort();
+  }
   virtual smt_astt
   mk_quantifier(bool is_forall, std::vector<smt_astt> lhs, smt_astt rhs)
   {
@@ -1493,6 +1508,12 @@ public:
   /** Define every flattened lambda at the indices its array has recorded. */
   void define_flattened_lambdas();
   void define_flattened_lambdas_from(size_t first);
+  smt_astt convert_array_lambda(const expr2tc &expr);
+  /** @p lambda as the backend's own lambda, or nullptr. */
+  smt_astt convert_native_lambda(
+    const array_lambda2t &lambda,
+    const expr2tc &array,
+    smt_sortt sort);
   void define_flattened_lambda_at(size_t lambda, const expr2tc &idx);
 
   /** One recorded uninterpreted-function application in the Ackermannisation
