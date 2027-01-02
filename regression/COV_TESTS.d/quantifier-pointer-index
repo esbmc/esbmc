@@ -1,0 +1,6 @@
+regression/esbmc/quantifier_pointer_index_fail
+regression/esbmc/quantifier_pointer_index_exists
+regression/esbmc/quantifier_pointer_index_assume
+regression/esbmc/quantifier_pointer_index_nested_fail
+regression/esbmc/quantifier_pointer_index_opaque_fail
+regression/esbmc/quantifier_pointer_index_member_fail
