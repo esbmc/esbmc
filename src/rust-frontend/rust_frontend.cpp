@@ -67,6 +67,7 @@ bool rust_languaget::parse(const std::string &path)
         "k-induction-parallel",
         "validate-correctness-witness",
         "validate-violation-witness",
+        "parse-only",
         "parse-tree-only",
         "parse-tree-too",
         "symbol-table-only",
