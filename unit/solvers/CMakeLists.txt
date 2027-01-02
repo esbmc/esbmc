@@ -113,3 +113,6 @@ new_unit_test(byte_extract_array_source_test "byte_extract_array_source.test.cpp
 # disagrees with its AST's sort, which no C input produces.
 new_unit_test(tuple_field_bounds_test "tuple_field_bounds.test.cpp"
               "solvers;util_esbmc;filesystem;bigint")
+
+new_unit_test(pointer_member_offset_test "pointer_member_offset.test.cpp"
+              "solvers;util_esbmc;filesystem;bigint")

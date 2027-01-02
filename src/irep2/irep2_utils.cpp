@@ -370,6 +370,18 @@ void get_address_taken(
     [&out](const expr2tc &op) { get_address_taken(op, out); });
 }
 
+bool holds_pointer(const type2tc &type)
+{
+  if (is_pointer_type(type) || is_symbol_type(type))
+    return true;
+  if (is_array_type(type) || is_vector_type(type))
+    return holds_pointer(array_or_vector_subtype(type));
+  if (!is_struct_type(type) && !is_union_type(type))
+    return false;
+  const std::vector<type2tc> members = struct_union_members(type);
+  return std::any_of(members.begin(), members.end(), holds_pointer);
+}
+
 expr2tc whole_object(expr2tc e)
 {
   while (is_index2t(e) || is_member2t(e))

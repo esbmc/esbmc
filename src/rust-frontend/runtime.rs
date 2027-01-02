@@ -79,6 +79,106 @@ pub mod ranges {
     }
 }
 
+/// The `unsafe` functions that make a `str`, called from the crate: std's own, after an
+/// assertion of their documented contract, which std does not check.
+#[allow(unsafe_code)]
+pub mod utf8 {
+    use std::slice::SliceIndex;
+
+    // How many bytes the character that starts with `byte` has, or 0 if none does.
+    #[inline]
+    fn width(byte: u8) -> usize {
+        let within = |least, most| usize::from((least <= byte) & (byte <= most));
+        within(0, 0x7f) + 2 * within(0xc2, 0xdf) + 3 * within(0xe0, 0xef) + 4 * within(0xf0, 0xf4)
+    }
+
+    #[inline]
+    fn continues(byte: u8) -> bool {
+        byte & 0xc0 == 0x80
+    }
+
+    // `text` is UTF-8 if and only if this holds for each `i`: `text[i]` starts a character
+    // that is complete, or continues one that starts at most 3 bytes before.
+    #[inline]
+    fn valid_at(text: &[u8], i: usize) -> bool {
+        let after = |n: usize| if n < text.len() - i { text[i + n] } else { 0 };
+        let covers = |n: usize| i >= n && width(text[i - n]) > n;
+        let byte = text[i];
+        if continues(byte) {
+            return covers(1) || covers(2) || covers(3);
+        }
+        // The second byte of table 3-7 of the Unicode standard.
+        let least = if byte == 0xe0 {
+            0xa0
+        } else if byte == 0xf0 {
+            0x90
+        } else {
+            0x80
+        };
+        let most = if byte == 0xed {
+            0x9f
+        } else if byte == 0xf4 {
+            0x8f
+        } else {
+            0xbf
+        };
+        let (width, second) = (width(byte), after(1));
+        width == 1
+            || width > 1
+                && least <= second
+                && second <= most
+                && (width < 3 || continues(after(2)))
+                && (width < 4 || continues(after(3)))
+    }
+
+    // An arbitrary index instead of a loop, so that the text may have any length.
+    #[inline]
+    fn check(text: &[u8]) {
+        let i = crate::any_usize();
+        if i < text.len() {
+            assert!(
+                valid_at(text, i),
+                "from_utf8_unchecked requires valid UTF-8"
+            );
+        }
+    }
+
+    #[inline]
+    pub unsafe fn from_utf8_unchecked(text: &[u8]) -> &str {
+        check(text);
+        unsafe { std::str::from_utf8_unchecked(text) }
+    }
+
+    #[inline]
+    pub unsafe fn from_utf8_unchecked_mut(text: &mut [u8]) -> &mut str {
+        check(text);
+        unsafe { std::str::from_utf8_unchecked_mut(text) }
+    }
+
+    #[inline]
+    pub unsafe fn string(bytes: Vec<u8>) -> String {
+        check(&bytes);
+        unsafe { String::from_utf8_unchecked(bytes) }
+    }
+
+    pub unsafe fn get_unchecked<I: SliceIndex<str>>(text: &str, range: I) -> &I::Output {
+        match text.get(range) {
+            Some(part) => part,
+            None => panic!("str::get_unchecked requires a range between characters of the string"),
+        }
+    }
+
+    pub unsafe fn get_unchecked_mut<I: SliceIndex<str>>(
+        text: &mut str,
+        range: I,
+    ) -> &mut I::Output {
+        match text.get_mut(range) {
+            Some(part) => part,
+            None => panic!("str::get_unchecked requires a range between characters of the string"),
+        }
+    }
+}
+
 /// States, at the start of a function, what its callers must ensure.
 /// `--enforce-contract` assumes it and `--replace-call-with-contract` checks it.
 /// Without such an option ESBMC ignores it. Run natively, it is asserted.

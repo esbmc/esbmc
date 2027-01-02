@@ -1,0 +1,5 @@
+CORE
+main.c
+--ltl --k-induction-parallel --max-k-step 45
+^VERIFICATION FAILED$
+^Final lowest outcome: LTL_BAD$
