@@ -375,8 +375,10 @@ static void override_weak(
 /// dropped all of its symbols. C functions are direct children of the
 /// translation unit, so they import individually and were unaffected.
 ///
-/// We therefore import each child of a LinkageSpecDecl explicitly and attach it
-/// to the imported wrapper's context.
+/// We therefore import each child of a LinkageSpecDecl explicitly. The importer
+/// attaches a new one to the imported wrapper. One that the destination has
+/// already, such as a typedef, must stay where it is: a decl links to the next
+/// of its context, so that adding it to another one cuts its own context off.
 static clang::Decl *
 importDecl(clang::ASTImporter &Importer, clang::Decl *FromDecl)
 {
@@ -390,14 +392,9 @@ importDecl(clang::ASTImporter &Importer, clang::Decl *FromDecl)
 
   override_weak(Importer, FromDecl, Imported);
 
-  auto *FromLS = llvm::dyn_cast<clang::LinkageSpecDecl>(FromDecl);
-  auto *ToLS = llvm::dyn_cast_or_null<clang::LinkageSpecDecl>(Imported);
-  if (FromLS && ToLS)
+  if (auto *FromLS = llvm::dyn_cast<clang::LinkageSpecDecl>(FromDecl))
     for (clang::Decl *Child : FromLS->decls())
-      if (
-        clang::Decl *ImportedChild = importDecl(Importer, Child);
-        ImportedChild && (ImportedChild->getLexicalDeclContext() != ToLS))
-        ToLS->addDecl(ImportedChild);
+      importDecl(Importer, Child);
 
   return Imported;
 }
