@@ -1325,6 +1325,10 @@ const struct group_opt_templ all_cmd_options[] = {
     {"no-summarize-array-loops",
      nullptr,
      "Do not replace counting loops that only write a[i] by their effect"},
+    {"summarize-loops-by-ensures",
+     NULL,
+     "Replace a function's last loop, when it writes only a[i], by its effect "
+     "proved from one iteration against the function's forall ensures"},
     {"scalarize-structs",
      nullptr,
      "Give each field of a struct variable whose address is never taken a "

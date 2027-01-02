@@ -1,0 +1,5 @@
+CORE
+main.c
+--enforce-contract poly_reduce --summarize-loops-by-ensures
+^VERIFICATION FAILED$
+loop summary: the ensures holds for the element an iteration writes
