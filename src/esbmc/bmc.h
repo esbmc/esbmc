@@ -90,6 +90,11 @@ public:
   /// abstraction, so the run neither refutes nor proves the program (#7480).
   bool violates_only_the_abstraction() const;
 
+  /// Whether this phase's UNSAT may be reported as a proof of the program: no
+  /// claim discharged vacuously, the LTL monitor instrumented, and, under a
+  /// k-step strategy, every row of the run's table Passed.
+  bool proves_the_program() const;
+
 protected:
   const contextt &context;
   namespacet ns;
@@ -367,10 +372,6 @@ private:
   /// or what a bound cut, where the strategy goes on to a larger bound.
   bool has_more_to_explore() const;
 
-  /// Whether this phase's UNSAT may be reported as a proof of the program: no
-  /// claim discharged vacuously, the LTL monitor instrumented, and, under a
-  /// k-step strategy, every row of the run's table Passed.
-  bool proves_the_program() const;
   bool proves_loop_invariants() const;
 
   /// Whether \p res establishes that *every* property holds, as opposed to a

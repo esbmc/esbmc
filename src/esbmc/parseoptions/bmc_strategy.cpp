@@ -1151,12 +1151,20 @@ int esbmc_parseoptionst::do_context_bound_deepening(
 
     if (!bmc.cs_bound_pruned)
     {
+      options.set_option("suppress-bounded-success", false);
+      // The probes of a coverage run say nothing about the program's claims.
+      // start_bmc maps an unknown verdict to UNSAT for the exit code.
+      if (
+        !measures_coverage &&
+        (bmc.violates_only_the_abstraction() || !bmc.proves_the_program()))
+      {
+        log_fail("\nVERIFICATION UNKNOWN");
+        return 0;
+      }
       log_status(
         "Context bound {} covered every interleaving; result is not bounded by "
         "it",
         cb);
-      options.set_option("suppress-bounded-success", false);
-      // The probes of a coverage run say nothing about the program's claims.
       if (!measures_coverage)
         log_success("\nVERIFICATION SUCCESSFUL");
       return 0;

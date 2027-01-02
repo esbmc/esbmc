@@ -832,8 +832,12 @@ void bmct::report_violation()
     "counterexample is against the abstraction rather than the program; "
     "strengthen the invariant to decide the claim");
   verdict_is_unknown = true;
+  // A larger context bound may still find a violation; the driver prints the
+  // run's verdict.
+  if (options.get_bool_option("suppress-bounded-success"))
+    log_status("The result within the current context bound is unknown");
   // The strategy goes on to the next k and prints the run's verdict.
-  if (
+  else if (
     strategy_owns_property_table(options) ||
     ((options.get_bool_option("k-induction") ||
       options.get_bool_option("incremental-bmc")) &&
