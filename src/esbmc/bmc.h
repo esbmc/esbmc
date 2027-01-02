@@ -134,6 +134,10 @@ protected:
   };
   /// Keyed by claim key and SSA_stept::instance.
   std::map<std::pair<std::string, irep_idt>, vacuity_probet> vacuity_probes;
+
+  /// Claims that a model of this phase violates in some interleaving, which
+  /// therefore no other interleaving makes vacuous.
+  std::set<std::string> violated_claims;
   /// Claims symex emitted on a live path in some equation of the run, probed
   /// or not: each overrules the claim's dead-path copies.
   std::set<std::string> live_claims;
@@ -371,12 +375,24 @@ private:
   /// (--multi-property-interleavings). Aborts on a non-positive value.
   size_t barren_interleaving_budget() const;
 
-  /// Under --all-runs a later interleaving replaces the solver, so the first
-  /// failing interleaving's solver and equation are kept for its trace.
+  /// Whether the run explores later interleavings after a violated one: for
+  /// other properties, or because this one refuted only the loop-invariant
+  /// abstraction and a later one may refute the program (#14735).
+  bool goes_on_past_violation() const;
+
+  /// When the run goes on past a failing interleaving, a later one replaces the
+  /// solver, so the first one's solver and equation are kept for its trace.
   std::unique_ptr<smt_convt> failed_solver;
   std::shared_ptr<symex_target_equationt> failed_eq;
-  void keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
-  void restore_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq);
+  void keep_failed_interleaving(
+    std::shared_ptr<symex_target_equationt> &eq,
+    smt_resultt result);
+  void restore_failed_interleaving(
+    std::shared_ptr<symex_target_equationt> &eq,
+    smt_resultt last_result);
+  /// The SMT probes share one solver between all interleavings, so there the
+  /// model of a failing interleaving is gone once a later one is solved.
+  bool failed_model_lost = false;
 
   /// Solver time and name accumulated across every interleaving of the run.
   /// Atomic because multi_property_check writes from parallel job threads.
