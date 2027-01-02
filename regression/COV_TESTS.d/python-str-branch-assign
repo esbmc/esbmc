@@ -6,3 +6,4 @@ regression/python/str_branch_copy_in_loop_fail
 regression/python/string-augmented-repeat
 regression/python/string-augmented-repeat_fail
 regression/python/str_rebound_to_loop_element
+regression/python/str_rebound_to_loop_element_fail
