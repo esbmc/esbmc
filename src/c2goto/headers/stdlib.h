@@ -103,6 +103,10 @@ char * getenv(const char * name);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
 int putenv(char *text);
+#ifdef _GNU_SOURCE
+int clearenv(void);
+char *secure_getenv(const char *name);
+#endif
 char *realpath(
   const char *__ESBMC_restrict path,
   char *__ESBMC_restrict resolved);

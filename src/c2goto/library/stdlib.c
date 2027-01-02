@@ -555,6 +555,8 @@ struct __esbmc_variable
   struct __esbmc_variable *next;
 };
 static struct __esbmc_variable *__esbmc_environment = NULL;
+/* Whether clearenv() removed the variables that the program did not set. */
+static _Bool __esbmc_environment_cleared = 0;
 
 static struct __esbmc_variable *__esbmc_find_variable(const char *name)
 {
@@ -583,6 +585,8 @@ __ESBMC_HIDE:;
   struct __esbmc_variable *entry = __esbmc_find_variable(name);
   if (entry)
     return entry->value;
+  if (__esbmc_environment_cleared)
+    return NULL;
 
   // Non-deterministically model whether the variable exists
   _Bool found = nondet_bool();
@@ -649,6 +653,30 @@ __ESBMC_HIDE:;
     return -1;
   __esbmc_set_variable(__esbmc_copy_text(name), NULL);
   return 0;
+}
+
+int clearenv(void)
+{
+__ESBMC_HIDE:;
+  __esbmc_environment = NULL;
+  __esbmc_environment_cleared = 1;
+  return 0;
+}
+
+/* getenv(), but a null pointer in a program that runs with the privileges of
+ * another user, which does not change during the run. */
+char *secure_getenv(const char *name)
+{
+__ESBMC_HIDE:;
+  static enum
+  {
+    UNKNOWN,
+    NORMAL,
+    PRIVILEGED
+  } mode = UNKNOWN;
+  if (mode == UNKNOWN)
+    mode = nondet_bool() ? NORMAL : PRIVILEGED;
+  return mode == NORMAL ? getenv(name) : NULL;
 }
 
 /* TEXT itself becomes part of the environment: changing it changes the value.
