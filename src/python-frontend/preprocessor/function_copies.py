@@ -8,7 +8,7 @@ calls that pass `one` use, the parameter is dropped and `f()` is the direct call
 import ast
 import copy
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import is_read, parent_map
 from preprocessor.function_value_dispatch import dispatch_mixed_function_values
 from preprocessor.function_value_methods import (_binding_count, _is_local_to, _module_scope_walk)
 from preprocessor.function_value_params import (_body_keeps, _bound_function,
@@ -113,10 +113,7 @@ class _Copies:
 
 
 def _reads(module, name):
-    return [
-        n for n in _module_scope_walk(module, name)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-    ]
+    return [n for n in _module_scope_walk(module, name) if is_read(n, name)]
 
 
 def _calls_through(reads, parents):
