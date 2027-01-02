@@ -6,6 +6,7 @@ from collections import Counter
 
 from preprocessor.binding_sites import has_yield, mentions, names_in
 from preprocessor.bound_method_dispatch import FUNCTION_VALUE, _scope_nodes
+from preprocessor.receiver_classes import _own_nodes
 # pylint: disable=too-many-locals,too-many-branches,too-many-statements,too-many-return-statements
 # pylint: disable=too-many-nested-blocks,too-many-boolean-expressions,no-else-return,no-else-raise
 # pylint: disable=import-outside-toplevel
@@ -2566,9 +2567,10 @@ class CoreVisitorsMixin:
             a.arg: a.annotation
             for a in scope.args.posonlyargs + scope.args.args + scope.args.kwonlyargs
         }
+        # Lambdas and class bodies are skipped: their own names may shadow a parameter.
         stored = {
             n.id
-            for n in self._own_scope(scope)
+            for n in _own_nodes(ast.iter_child_nodes(scope))
             if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)
         }
         sequence_params = {
@@ -2579,21 +2581,9 @@ class CoreVisitorsMixin:
                 and self._passed_sequence(scope.name, positional[xs], calls_to, loads)))
         }
         shadowed = stored | annotations.keys()
-        for n in self._own_scope(scope):
+        for n in _own_nodes(ast.iter_child_nodes(scope)):
             if self._starred_name_operand(n) in sequence_params and n.func.id not in shadowed:
                 n.esbmc_starred_sequence = True
-
-    @staticmethod
-    def _own_scope(root):
-        """Unlike _iter_own_scope_nodes, this skips lambdas and class bodies,
-        whose own names may shadow a parameter."""
-        nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
-        todo = list(ast.iter_child_nodes(root))
-        while todo:
-            n = todo.pop()
-            yield n
-            if not isinstance(n, nested):
-                todo.extend(ast.iter_child_nodes(n))
 
     @staticmethod
     def _starred_name_operand(n):
