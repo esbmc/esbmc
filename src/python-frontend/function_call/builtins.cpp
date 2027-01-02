@@ -42,7 +42,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -1101,6 +1103,95 @@ std::optional<exprt> function_call_expr::module_hasattr(
   return gen_boolean(present);
 }
 
+/// The builtin types that \p arg, typed \p type and named \p obj_type by the
+/// type handler, may have. A set and a deque share the list model, so a list
+/// variable may hold a deque unless its one binding tells.
+std::vector<std::string> function_call_expr::builtin_receivers(
+  const nlohmann::json &arg,
+  const std::string &obj_type,
+  const typet &type) const
+{
+  if (tuple_handler::is_tuple_type(type))
+    return {"tuple"};
+  if (type_utils::is_bytes_array(type) || obj_type == "bytes")
+    return {"bytes"};
+  // A char of a str is a signedbv too, which obj_type tells apart.
+  static const std::map<std::string, std::string> scalars = {
+    {"bool", "bool"}, {"floatbv", "float"}, {"signedbv", "int"}};
+  if (
+    const auto scalar = scalars.find(type.id().as_string());
+    scalar != scalars.end() && (obj_type.empty() || obj_type == scalar->second))
+    return {scalar->second};
+  if (arg["_type"] == "List")
+    return {"list"};
+  if (obj_type == "list")
+    return json_utils::is_name(arg) ? list_or_deque(arg)
+                                    : std::vector<std::string>{"list", "deque"};
+  if (obj_type == "set" || obj_type == "deque")
+    return {obj_type};
+  if (obj_type == "str" && type_utils::is_string_type(type))
+    return {"str"};
+  return {};
+}
+
+/// The type of the list variable \p name: its one binding's, else either.
+std::vector<std::string>
+function_call_expr::list_or_deque(const nlohmann::json &name) const
+{
+  const std::string id = name["id"].get<std::string>();
+  const nlohmann::json scope = json_utils::find_var_function(
+    id, converter_.current_function_name(), converter_.ast());
+  if (
+    json_utils::count_name_bindings(
+      scope.empty() ? converter_.ast() : scope, id) == 1)
+  {
+    const nlohmann::json value = bound_value(name);
+    const std::string kind = value.value("_type", "");
+    if (kind == "List" || kind == "ListComp")
+      return {"list"};
+    if (
+      kind == "Call" && value["func"].value("_type", "") == "Name" &&
+      value["func"].value("id", "") == "deque")
+      return {"deque"};
+  }
+  return {"list", "deque"};
+}
+
+/// Whether every type in \p types has \p attr, by the names the parsing
+/// interpreter gave; nullopt when there is none to ask.
+std::optional<bool> function_call_expr::builtin_attribute(
+  const std::vector<std::string> &types,
+  const std::string &attr) const
+{
+  // The parser writes the table beside the AST, not inside it, so that no walk
+  // of the AST takes its names for the program's own.
+  static std::map<std::string, nlohmann::json> tables;
+  const std::string path =
+    converter_.ast().value("ast_output_dir", "") + "/builtin_attributes.json";
+  auto [it, inserted] = tables.try_emplace(path, nlohmann::json::object());
+  if (inserted)
+  {
+    std::ifstream in(path);
+    if (in)
+      it->second = nlohmann::json::parse(in, nullptr, false);
+  }
+  const nlohmann::json &table = it->second;
+  std::optional<bool> found;
+  for (const std::string &type : types)
+  {
+    if (!table.contains(type))
+      return std::nullopt;
+    const nlohmann::json &names = table[type];
+    const bool has = std::find(names.begin(), names.end(), attr) != names.end();
+    if (found && *found != has)
+      throw std::runtime_error(
+        "unsupported: hasattr() of '" + attr + "' on a list that may be a " +
+        type);
+    found = has;
+  }
+  return found;
+}
+
 exprt function_call_expr::handle_hasattr() const
 {
   const auto &args = call_["args"];
@@ -1125,23 +1216,18 @@ exprt function_call_expr::handle_hasattr() const
 
   const exprt obj_expr =
     to_value_expr(converter_.get_expr(args[0]), converter_.ns);
-  // Symex sees a list as the model's struct and a str as chars, neither of
-  // which carries the methods, so answer for their public names here. A deque
-  // is also a "list" here, and has every list method but sort. A name rebound
-  // to another type has no answer here, as its type is not tracked per path.
+  // Symex sees a builtin value as the model's struct, chars or a number, none
+  // of which carries the attributes, so answer for the type here. A name
+  // rebound to another type has no answer here, as its type is not tracked per
+  // path.
   const std::string obj_type =
     json_utils::is_name(args[0])
       ? type_handler_.get_stable_var_type(args[0]["id"].get<std::string>())
       : type_handler_.get_operand_type(args[0]);
-  if (!attr_name.starts_with('_'))
-  {
-    if (
-      obj_type == "list" && attr_name != "sort" &&
-      type_handler::is_list_type(obj_expr.type()))
-      return gen_boolean(type_utils::is_list_method(attr_name));
-    if (obj_type == "str" && type_handler_.is_string_type(obj_expr.type()))
-      return gen_boolean(type_utils::is_str_only_method(attr_name));
-  }
+  if (
+    std::optional<bool> known = builtin_attribute(
+      builtin_receivers(args[0], obj_type, obj_expr.type()), attr_name))
+    return gen_boolean(*known);
   typet attr_type = array_typet(
     unsigned_char_type(), from_integer(attr_name.size() + 1, size_type()));
   string_constantt attr_expr(attr_name, attr_type, string_constantt::k_default);

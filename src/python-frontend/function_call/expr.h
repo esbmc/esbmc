@@ -429,6 +429,14 @@ private:
   exprt isinstance_str_as_type(const exprt &obj_expr) const;
 
   exprt handle_hasattr() const;
+  std::vector<std::string> builtin_receivers(
+    const nlohmann::json &arg,
+    const std::string &obj_type,
+    const typet &type) const;
+  std::vector<std::string> list_or_deque(const nlohmann::json &name) const;
+  std::optional<bool> builtin_attribute(
+    const std::vector<std::string> &types,
+    const std::string &attr) const;
 
   /// getattr(obj, "name"[, default]) with a literal name, lowered to the
   /// attribute read or the default when every instance of obj's class is
