@@ -1,0 +1,5 @@
+CORE
+main.rs
+--loop-invariant-check
+FAILED .*assertion failed: i < 10
+^VERIFICATION FAILED$

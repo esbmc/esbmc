@@ -26,6 +26,7 @@ import ast
 import copy
 from collections import Counter
 
+from preprocessor.binding_sites import is_read
 from preprocessor.rejection import attach_location
 from preprocessor.unbound_locals import _NESTED_SCOPES, _global_error, _local_error, _located
 
@@ -46,10 +47,6 @@ def _scope_nodes(scope):
 # The statements that bind a name once each time they run.
 _SIMPLE_BINDINGS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.Import, ast.ImportFrom,
                     ast.FunctionDef, ast.ClassDef)
-
-
-def _reads(node, name):
-    return isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
 
 
 def _method_binding(node):
@@ -343,7 +340,7 @@ class _Rebound:
         return self._other_read(node, name, expected, scope)
 
     def _other_read(self, node, name, expected, scope):
-        return (_reads(node, name) and id(node) not in expected
+        return (is_read(node, name) and id(node) not in expected
                 and not self._bound_around(node, scope, name))
 
     def _check_call(self, call, name, last_binding, return_types):

@@ -1468,6 +1468,20 @@ class GeneratorMixin:
         ast.fix_missing_locations(call)
         return call
 
+    @staticmethod
+    def _spread_min_max_tuples(call_node):
+        """``min``/``max([t, u, ...])`` of tuple displays as ``min``/``max(t, u, ...)``,
+        which CPython defines to be the same: the converter orders several tuples, and
+        the model of the one-iterable form takes numbers and strs."""
+        if not (isinstance(call_node.func, ast.Name) and call_node.func.id in ("min", "max")
+                and len(call_node.args) == 1 and not call_node.keywords
+                and isinstance(call_node.args[0], ast.List)):
+            return call_node
+        elts = call_node.args[0].elts
+        if len(elts) > 1 and all(isinstance(elt, ast.Tuple) for elt in elts):
+            call_node.args = elts
+        return call_node
+
     def _lower_min_max_with_key_call(self, call_node):  # pylint: disable=too-many-return-statements,too-many-locals,too-many-branches
         """Lower min/max(iterable, key=...) for literal-list iterables with a
         constant-foldable key.

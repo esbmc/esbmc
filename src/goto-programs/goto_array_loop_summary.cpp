@@ -35,101 +35,6 @@ struct loopt
   bool nondet = false;
 };
 
-const irep_idt verifier_assert = "c:@F@__VERIFIER_assert";
-
-/// Whether calling f changes no state that outlives the call: it writes no
-/// variable of static lifetime, and every function it calls is the same, or
-/// is abort(), which ends the path. The summary runs such a call for one
-/// index instead of every index, which loses nothing only then.
-bool keeps_state(
-  const irep_idt &f,
-  const goto_functionst &goto_functions,
-  const contextt &context,
-  unsigned depth = 0)
-{
-  if (f == "c:@F@abort")
-    return true;
-  auto it = goto_functions.function_map.find(f);
-  if (
-    depth > 4 || it == goto_functions.function_map.end() ||
-    !it->second.body_available)
-    return false;
-  for (const auto &ins : it->second.body.instructions)
-  {
-    if (ins.is_assign())
-    {
-      const expr2tc &target = to_code_assign2t(ins.code).target;
-      const symbolt *s = is_symbol2t(target)
-                           ? context.find_symbol(to_symbol2t(target).thename)
-                           : nullptr;
-      if (!s || s->static_lifetime)
-        return false;
-    }
-    else if (ins.is_function_call())
-    {
-      const expr2tc &callee = to_code_function_call2t(ins.code).function;
-      if (
-        !is_symbol2t(callee) ||
-        !keeps_state(
-          to_symbol2t(callee).thename, goto_functions, context, depth + 1))
-        return false;
-    }
-    else if (ins.is_other() || ins.type == THROW)
-      return false;
-  }
-  return true;
-}
-
-/// Whether calling f can fail an assertion: its body, or that of a function
-/// it calls, holds an ASSERT. Without one (an empty reach_error(), or
-/// --no-assertions, which drops every assert at conversion), the abort() in
-/// __VERIFIER_assert only assumes its condition, and the summary would assume
-/// it for one index instead of every index (#13379).
-bool may_fail(
-  const irep_idt &f,
-  const goto_functionst &goto_functions,
-  unsigned depth = 0)
-{
-  auto it = goto_functions.function_map.find(f);
-  if (
-    depth > 4 || it == goto_functions.function_map.end() ||
-    !it->second.body_available)
-    return false;
-  for (const auto &ins : it->second.body.instructions)
-  {
-    if (ins.is_assert())
-      return true;
-    if (!ins.is_function_call())
-      continue;
-    const expr2tc &callee = to_code_function_call2t(ins.code).function;
-    if (
-      is_symbol2t(callee) &&
-      may_fail(to_symbol2t(callee).thename, goto_functions, depth + 1))
-      return true;
-  }
-  return false;
-}
-
-/// Whether the summary may run a __VERIFIER_assert call for one index only:
-/// the call changes no lasting state and can fail an assertion.
-bool asserts_alone(
-  const goto_functionst &goto_functions,
-  const contextt &context)
-{
-  return keeps_state(verifier_assert, goto_functions, context) &&
-         may_fail(verifier_assert, goto_functions);
-}
-
-bool is_verifier_assert(const goto_programt::instructiont &ins)
-{
-  if (!ins.is_function_call())
-    return false;
-  const code_function_call2t &call = to_code_function_call2t(ins.code);
-  return is_nil_expr(call.ret) && is_symbol2t(call.function) &&
-         to_symbol2t(call.function).thename == verifier_assert &&
-         call.operands.size() == 1;
-}
-
 bool is_counter_index(const expr2tc &index, const expr2tc &i)
 {
   if (index == i)
@@ -203,7 +108,7 @@ bool mentions(const expr2tc &e, const expr2tc &sym)
 bool match(
   goto_programt &body,
   targett back,
-  bool assert_keeps_state,
+  const goto_functionst &goto_functions,
   bool exact_wrap,
   loopt &loop)
 {
@@ -267,7 +172,8 @@ bool match(
       reads.push_back(it->guard);
       loop.checks = true;
     }
-    else if (assert_keeps_state && is_verifier_assert(*it))
+    else if (
+      it->is_function_call() && asserts_argument(it->code, goto_functions))
     {
       reads.push_back(to_code_function_call2t(it->code).operands.front());
       loop.checks = true;
@@ -643,7 +549,6 @@ unsigned goto_array_loop_summary(
                        options.get_bool_option("ub-shift-check") ||
                        options.get_bool_option("nan-check") ||
                        options.get_bool_option("clz-zero-check");
-  const bool assert_keeps_state = asserts_alone(goto_functions, context);
   // Closed forms count in unsigned arithmetic: an overflow check would flag
   // it, and --ir does not wrap it.
   const bool exact_wrap = !options.get_bool_option("overflow-check") &&
@@ -674,7 +579,7 @@ unsigned goto_array_loop_summary(
       loopt loop;
       if (
         !it->is_backwards_goto() || it->pragma_unroll_count != 0 ||
-        !match(body, it, assert_keeps_state, exact_wrap, loop) ||
+        !match(body, it, goto_functions, exact_wrap, loop) ||
         (!assert_loops && is_nil_expr(loop.array)))
         continue;
       targett exit = std::next(it);

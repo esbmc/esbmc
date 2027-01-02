@@ -561,14 +561,11 @@ void build_abort_summary(
 ///     ASSERT(false). The call unconditionally exits, so the marker
 ///     fires unconditionally on the abort path.
 ///
-///   * Calls to `__VERIFIER_assert(cond)`: emit ASSERT(cond). The
-///     SV-COMP wrapper aborts iff cond is false, so the marker fires
-///     exactly when the abort path would be taken. The call-site
+///   * Calls to `assert(cond)`: emit ASSERT(cond), which fires exactly
+///     when the abort path would be taken. A function of the program that
+///     aborts has its marker inside abort() instead. The call-site
 ///     argument is already expressed in caller-local terms, so no
-///     parameter substitution is needed — we don't inspect the
-///     wrapper's body at all. The wrapper's SV-COMP definition is
-///     fixed; recognising it by name is sound across the entire
-///     benchmark set.
+///     parameter substitution is needed.
 ///
 /// Without these markers, programs whose only real loop exit is via
 /// the call would produce a vacuous IS counterexample — the natural-
@@ -586,20 +583,7 @@ void insert_abort_call_markers_for_function(
   goto_functiont &goto_function,
   const abort_sett &aborts)
 {
-  // Conditional-abort wrappers: functions of shape
-  //   void name(T cond) { if (!cond) abort(); }
-  // SV-COMP and its derivative benchmarks ship several such wrappers
-  // under different names. We recognise them by name and emit
-  // ASSERT(cond) before each call. Both bare and clang-mangled forms
-  // are listed to match the convention in seed_abort_set.
-  const abort_sett conditional_abort_wrappers = {
-    "__VERIFIER_assert",
-    "c:@F@__VERIFIER_assert",
-    "assume_abort_if_not",
-    "c:@F@assume_abort_if_not",
-    "assert",
-    "c:@F@assert",
-  };
+  const abort_sett asserts = {"assert", "c:@F@assert"};
 
   goto_programt &body = goto_function.body;
   goto_loopst loops(function_name, goto_functions, goto_function);
@@ -650,16 +634,9 @@ void insert_abort_call_markers_for_function(
         continue;
       }
 
-      // Conditional-abort wrappers: shape `void name(T cond) { if
-      // (!cond) abort(); }`. SV-COMP and its derivative benchmarks
-      // ship several such wrappers under different names — recognise
-      // them by name and emit ASSERT(cond) before each call. The
-      // call-site argument is already the caller's expression for
-      // cond, so no parameter substitution is needed. For integer
-      // cond (the typical signature in SV-COMP), coerce to bool via
-      // `cond != 0` so the assertion guard has bool type downstream
-      // in the solver.
-      if (conditional_abort_wrappers.contains(callee))
+      // An integer cond is coerced to bool via `cond != 0`, so the
+      // assertion guard has bool type downstream in the solver.
+      if (asserts.contains(callee))
       {
         if (call.operands.empty() || is_nil_expr(call.operands[0]))
           continue;
@@ -707,7 +684,11 @@ void record_iterations(goto_functionst &goto_functions, const expr2tc &iterated)
                                goto_programt::instructiont i) {
     i.location = at->location;
     if (i.is_assert())
+    {
       i.location.comment("termination abort-call marker");
+      // --no-assertions drops the assertions of the user.
+      i.location.user_provided(false);
+    }
     i.function = at->function;
     i.inductive_step_instruction = true;
     body.insert_swap(at, i);

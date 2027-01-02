@@ -2079,43 +2079,8 @@ smt_astt smt_solver_baset::convert_ast_node(const expr2tc &expr)
     break;
   }
   case expr2t::array_lambda_id:
-  {
-    // Reads reduce in the simplifier; only a use of the whole array gets
-    // here. Name it and define every element with a quantifier.
-    const array_lambda2t &lambda = to_array_lambda2t(expr);
-    // Spelling out the elements instead measured slower on TRUE tasks
-    // (k-induction re-encodes them every step), as slow as unwinding.
-    const expr2tc array = symbol2tc(
-      expr->type, fmt::format("__ESBMC_array_lambda_{}", quantifier_counter));
-    a = convert_ast(array);
-    if (a->constrained_at_recorded_indexes())
-    {
-      ++quantifier_counter;
-      flattened_lambdas.push_back({expr, a, ctx_level, {}});
-      break;
-    }
-    const expr2tc bound = symbol2tc(
-      lambda.binder->type,
-      fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
-    expr2tc body = lambda.body->clone();
-    replace_name_in_body(lambda.binder, bound, body);
-    const array_type2t &arr_type = to_array_type(expr->type);
-    const expr2tc element = index2tc(arr_type.subtype, array, bound);
-    expr2tc definition = equality2tc(element, body);
-    // The solver narrows the index to the bits the size needs, so indices
-    // past the end alias real elements: define only those inside it.
-    if (!is_nil_expr(arr_type.array_size))
-    {
-      const expr2tc zero = gen_zero(bound->type);
-      const expr2tc size = typecast2tc(bound->type, arr_type.array_size);
-      definition = implies2tc(
-        and2tc(lessthanequal2tc(zero, bound), lessthan2tc(bound, size)),
-        definition);
-    }
-    assert_ast(
-      mk_quantifier(true, {convert_ast(bound)}, convert_ast(definition)));
+    a = convert_array_lambda(expr);
     break;
-  }
   case expr2t::uninterpreted_func_id:
   {
     const uninterpreted_func2t &uf = to_uninterpreted_func2t(expr);
@@ -3623,6 +3588,78 @@ bool smt_solver_baset::decompose_stores(
 
   expand_row_stores(w.update_value, origin, stores);
   return true;
+}
+
+smt_astt smt_solver_baset::convert_native_lambda(
+  const array_lambda2t &lambda,
+  const expr2tc &array,
+  smt_sortt sort)
+{
+  // A flattener may hold an array of tuples or of arrays as several terms.
+  const type2tc &element = to_array_type(array->type).subtype;
+  if (
+    !has_native_lambdas() ||
+    !(is_number_type(element) || is_bool_type(element)))
+    return nullptr;
+  // The array's own index domain, narrower than the binder if the size is.
+  const expr2tc index = symbol2tc(
+    unsignedbv_type2tc(sort->get_domain_width()),
+    fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+  expr2tc body = lambda.body->clone();
+  replace_name_in_body(
+    lambda.binder, typecast2tc(lambda.binder->type, index), body);
+  const array_type2t &type = to_array_type(array->type);
+  // Elements past the end stay unconstrained.
+  if (!is_nil_expr(type.array_size))
+    body = if2tc(
+      type.subtype,
+      lessthan2tc(
+        typecast2tc(size_type2(), index),
+        typecast2tc(size_type2(), type.array_size)),
+      body,
+      index2tc(type.subtype, array, index));
+  return mk_array_lambda(convert_ast(index), convert_ast(body), sort);
+}
+
+smt_astt smt_solver_baset::convert_array_lambda(const expr2tc &expr)
+{
+  // Reads reduce in the simplifier; only a use of the whole array gets
+  // here. Name it and define every element with a quantifier.
+  const array_lambda2t &lambda = to_array_lambda2t(expr);
+  // Spelling out the elements instead measured slower on TRUE tasks
+  // (k-induction re-encodes them every step), as slow as unwinding.
+  const expr2tc array = symbol2tc(
+    expr->type, fmt::format("__ESBMC_array_lambda_{}", quantifier_counter));
+  const smt_astt a = convert_ast(array);
+  if (a->constrained_at_recorded_indexes())
+  {
+    ++quantifier_counter;
+    flattened_lambdas.push_back({expr, a, ctx_level, {}});
+    return a;
+  }
+  if (smt_astt native = convert_native_lambda(lambda, array, a->sort))
+    return native;
+  const expr2tc bound = symbol2tc(
+    lambda.binder->type,
+    fmt::format("__ESBMC_quantifier_{}", quantifier_counter++));
+  expr2tc body = lambda.body->clone();
+  replace_name_in_body(lambda.binder, bound, body);
+  const array_type2t &arr_type = to_array_type(expr->type);
+  const expr2tc element = index2tc(arr_type.subtype, array, bound);
+  expr2tc definition = equality2tc(element, body);
+  // The solver narrows the index to the bits the size needs, so indices
+  // past the end alias real elements: define only those inside it.
+  if (!is_nil_expr(arr_type.array_size))
+  {
+    const expr2tc zero = gen_zero(bound->type);
+    const expr2tc size = typecast2tc(bound->type, arr_type.array_size);
+    definition = implies2tc(
+      and2tc(lessthanequal2tc(zero, bound), lessthan2tc(bound, size)),
+      definition);
+  }
+  assert_ast(
+    mk_quantifier(true, {convert_ast(bound)}, convert_ast(definition)));
+  return a;
 }
 
 /* A whole row of a flattened multi-dimensional array read as a value (`s =
