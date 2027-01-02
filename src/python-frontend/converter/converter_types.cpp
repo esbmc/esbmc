@@ -924,7 +924,8 @@ typet python_converter::get_type_from_annotation(
 
 typet python_converter::infer_tuple_struct_from_value(
   const nlohmann::json &value_node,
-  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+  const nlohmann::json &method)
 {
   if (!value_node.is_object() || !value_node.contains("_type"))
     return empty_typet();
@@ -937,7 +938,7 @@ typet python_converter::infer_tuple_struct_from_value(
 
   for (const auto &elt : value_node["elts"])
   {
-    const typet elem_type = tuple_element_type(elt, param_annotations);
+    const typet elem_type = tuple_element_type(elt, param_annotations, method);
     elem_types.push_back(
       elem_type.is_nil() || elem_type.id().empty() ? any_type() : elem_type);
   }
@@ -958,7 +959,8 @@ static bool decay_str_operand(typet &type)
 /// not known from the literal and @p param_annotations alone.
 typet python_converter::tuple_element_type(
   const nlohmann::json &elt,
-  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+  const nlohmann::json &method)
 {
   const std::string kind = elt.value("_type", "");
   if (kind == "Constant" && elt.contains("value"))
@@ -978,14 +980,16 @@ typet python_converter::tuple_element_type(
   {
     auto it = param_annotations.find(elt.value("id", ""));
     if (it == param_annotations.end())
-      return typet();
+      return local_element_type(elt, param_annotations, method);
     // A str parameter has the type of a str literal: its annotation names an
     // array of no particular length.
     typet type = get_type_from_annotation(it->second, elt);
     decay_str_operand(type);
     return type;
   }
-  return kind == "BinOp" ? tuple_binop_type(elt, param_annotations) : typet();
+  return kind == "BinOp"
+           ? tuple_binop_type(elt, param_annotations, method)
+           : computed_element_type(elt, param_annotations, method);
 }
 
 /// `(a, a + 1)`: arithmetic on numbers has the type Python gives it. A slot
@@ -993,10 +997,11 @@ typet python_converter::tuple_element_type(
 /// handles far more slowly (#8918's hexiom).
 typet python_converter::tuple_binop_type(
   const nlohmann::json &binop,
-  const std::unordered_map<std::string, nlohmann::json> &param_annotations)
+  const std::unordered_map<std::string, nlohmann::json> &param_annotations,
+  const nlohmann::json &method)
 {
-  const typet l = tuple_element_type(binop["left"], param_annotations);
-  const typet r = tuple_element_type(binop["right"], param_annotations);
+  const typet l = tuple_element_type(binop["left"], param_annotations, method);
+  const typet r = tuple_element_type(binop["right"], param_annotations, method);
   const std::string op = binop["op"].value("_type", "");
   const type2tc l2 = python_expr::scalar_probe_type(l);
   const type2tc r2 = python_expr::scalar_probe_type(r);

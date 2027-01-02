@@ -6822,19 +6822,26 @@ void convertert::rc_strong(const rust_statementt &object)
 
 // `Box::from_raw` takes a pointer from `Box::into_raw` (or an allocation of
 // `T`'s layout from the global allocator): the start of a live heap object of
-// `object.overflow` bytes and alignment `object.rhs`.
+// `object.operands[0]` bytes and alignment `object.rhs`. A slice of no bytes
+// owns no memory.
 void convertert::box_raw(const rust_statementt &object)
 {
   const expr2tc pointer = operand(object.lhs).first;
   if (!is_pointer_type(pointer->type))
     invalid("box_raw of a non-pointer");
-  const expr2tc size = constant_int2tc(size_type2(), BigInt(object.overflow));
+  validate_slice(object.operands);
+  if (object.operands.size != 1)
+    invalid("box_raw without a size");
+  const expr2tc size = operand(object.operands.data[0]).first;
+  const expr2tc empty = equality2tc(size, gen_zero(size_type2()));
   body.push_back(assertion(
-    allocation_start(pointer, size),
+    or2tc(empty, allocation_start(pointer, size)),
     "the pointer is not the start of a heap allocation of the box's size",
     location(object.line)));
   body.push_back(assertion(
-    equality2tc(allocated_alignment(pointer), operand(object.rhs).first),
+    or2tc(
+      empty,
+      equality2tc(allocated_alignment(pointer), operand(object.rhs).first)),
     "the layout's alignment differs from the allocation's",
     location(object.line)));
 }

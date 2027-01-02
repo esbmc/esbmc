@@ -3287,8 +3287,8 @@ exprt python_converter::tag_runtime_str(
   const locationt location = get_location_from_decl(element);
   if (op != "Eq" && op != "NotEq")
     emit_guarded_raise(
-      python_expr::build_not(type_handler_.tagged_scalar_type_matches(
-        python_expr::build_member(tagged, "type_id", size_type()),
+      not2tc(type_handler_.tagged_scalar_has_type(
+        python_expr::build_member2(tagged, "type_id", size_type()),
         pointer_typet(char_type()))),
       "TypeError",
       "unsupported operand type(s) for a str",
@@ -3418,10 +3418,10 @@ exprt python_converter::tagged_key_membership(
   const nlohmann::json &element,
   bool invert)
 {
-  const exprt type_id =
-    python_expr::build_member(tagged, "type_id", size_type());
   const exprt is_num =
-    type_handler_.tagged_scalar_type_matches(type_id, long_long_int_type());
+    migrate_expr_back(type_handler_.tagged_scalar_type_matches(
+      python_expr::build_member2(tagged, "type_id", size_type()),
+      long_long_int_type()));
   const exprt payload =
     python_expr::build_member(tagged, "value", pointer_typet(empty_typet()));
   exprt num_view = python_expr::build_if(

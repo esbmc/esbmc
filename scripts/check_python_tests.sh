@@ -256,9 +256,10 @@ if ! $PYTHON_CMD -c "import sklearn" > /dev/null 2>&1; then
   ignored_prefixes+=("sklearn_")
 fi
 
-# The irep2_numpy_ tests import numpy, which the CI runtime does not install.
+# The CI runtime does not install numpy.
+has_numpy=true
 if ! $PYTHON_CMD -c "import numpy" > /dev/null 2>&1; then
-  ignored_prefixes+=("irep2_numpy_")
+  has_numpy=false
 fi
 
 for dir in */; do
@@ -291,6 +292,14 @@ for dir in */; do
   if sed 's/#.*//' "$dir/main.py" |
     grep -qE '__ESBMC|__VERIFIER_|nondet_'; then
     echo "🚫 IGNORED: $dir (uses ESBMC intrinsics, not runnable under CPython)"
+    continue
+  fi
+
+  # Without numpy a test that imports it stops there, which would even pass a
+  # _fail test.
+  if ! $has_numpy &&
+    grep -qE '^[[:space:]]*(import|from)[[:space:]]+numpy' "$dir/main.py"; then
+    echo "🚫 IGNORED: $dir (imports numpy, which is not installed)"
     continue
   fi
 
