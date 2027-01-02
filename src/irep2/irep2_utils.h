@@ -529,6 +529,10 @@ bool pointer_survives_bitcast(const expr2tc &e);
 /// something else, e.g. a dereference, is under them.
 expr2tc root_symbol(const expr2tc &e);
 
+/// Whether an object of @p type can hold a pointer. Conservative on an
+/// unresolved tag.
+bool holds_pointer(const type2tc &type);
+
 /// @p e without the typecasts around it.
 expr2tc strip_typecasts(const expr2tc &e);
 
