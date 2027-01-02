@@ -1,0 +1,3 @@
+regression/esbmc/flexible_array_init
+regression/esbmc/flexible_array_init_index_fail
+regression/esbmc/flexible_array_init_pointer_fail

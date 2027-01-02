@@ -626,8 +626,9 @@ bool clang_c_convertert::get_static_var_init(
     context.erase_symbol(symbol.id);
 
   aggregate_without_init &= !dynamic_local_init;
+  if (convert_initializer_type(vd, t, symbol, val))
+    return true;
   added_symbol = context.move_symbol_to_context(symbol);
-  gen_typecast(ns, val, t);
   if (!aggregate_without_init && !dynamic_local_init)
     added_symbol->set_value(val);
 
@@ -2269,6 +2270,62 @@ void clang_c_convertert::size_flexible_array_member(
     to_array_type(t).size() = gen_zero(size_type());
 }
 
+bool clang_c_convertert::get_flexible_object(
+  const clang::VarDecl &vd,
+  exprt &object)
+{
+  object.make_nil();
+  const clang::VarDecl *definition = nullptr;
+  const clang::Expr *const init = vd.getAnyInitializer(definition);
+  if (
+    init == nullptr || init->isValueDependent() ||
+    !definition->hasFlexibleArrayInit(*ASTContext))
+    return false;
+
+  const auto &list = llvm::cast<clang::InitListExpr>(*init->IgnoreParens());
+  typet elements;
+  typet type;
+  if (
+    get_type(list.getInit(list.getNumInits() - 1)->getType(), elements) ||
+    get_type(vd.getType(), type))
+    return true;
+
+  std::string id;
+  std::string name;
+  get_decl_name(vd, name, id);
+  type = get_complete_type(type, ns);
+  // Padding may already follow the member.
+  struct_union_typet::componentst &components =
+    to_struct_type(type).components();
+  std::find_if(
+    components.rbegin(),
+    components.rend(),
+    [](const struct_union_typet::componentt &c) { return !c.get_is_padding(); })
+    ->type() = elements;
+  object = symbol_exprt(id, type);
+  object.name(name);
+  return false;
+}
+
+bool clang_c_convertert::convert_initializer_type(
+  const clang::VarDecl &vd,
+  const typet &type,
+  symbolt &symbol,
+  exprt &value)
+{
+  exprt object;
+  if (get_flexible_object(vd, object))
+    return true;
+  if (object.is_nil())
+  {
+    gen_typecast(ns, value, type);
+    return false;
+  }
+  symbol.set_type(object.type());
+  value.type() = object.type();
+  return false;
+}
+
 bool clang_c_convertert::get_bitfield_type(
   const clang::FieldDecl &fd,
   const typet &orig_type,
@@ -3455,7 +3512,14 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
         else
           elem_type = to_vector_type(t).subtype();
 
-        gen_typecast(ns, init, elem_type);
+        // The elements of a flexible array member (see get_flexible_object)
+        // would be lost in its type, which has none.
+        if (
+          t.is_struct() && elem_type.is_array() && init.type().is_array() &&
+          to_array_type(elem_type).size().is_zero())
+          to_struct_type(inits.type()).components()[i].type() = init.type();
+        else
+          gen_typecast(ns, init, elem_type);
         inits.operands().at(i) = init;
       }
 
@@ -4608,6 +4672,20 @@ bool clang_c_convertert::get_decl_ref(const clang::Decl &d, exprt &new_expr)
       (!context.find_symbol(id) && add_template_param_object(*tpo, name, id)))
       return true;
 #endif
+
+    if (const auto *vd = llvm::dyn_cast<clang::VarDecl>(nd))
+    {
+      exprt object;
+      if (get_flexible_object(*vd, object))
+        return true;
+      if (object.is_not_nil())
+      {
+        // Only a member access names the larger type (see get_member_expr).
+        new_expr = dereference_exprt(
+          typecast_exprt(address_of_exprt(object), pointer_typet(type)), type);
+        return false;
+      }
+    }
 
     new_expr = exprt("symbol", type);
     new_expr.identifier(id);
@@ -5953,7 +6031,19 @@ bool clang_c_convertert::get_member_expr(
   if (!is_member_decl_static(memb))
   {
     exprt base;
-    if (get_expr(*memb.getBase(), base))
+    base.make_nil();
+    const auto *const var =
+      llvm::dyn_cast<clang::DeclRefExpr>(memb.getBase()->IgnoreParens());
+    if (
+      const auto *vd =
+        llvm::dyn_cast_or_null<clang::VarDecl>(var ? var->getDecl() : nullptr);
+      vd && !memb.isArrow() &&
+      llvm::isa<clang::FieldDecl>(memb.getMemberDecl()) &&
+      get_flexible_object(*vd, base))
+      return true;
+    if (base.is_not_nil())
+      comp_type = to_struct_type(base.type()).component_type(id);
+    else if (get_expr(*memb.getBase(), base))
       return true;
 
     assert(!id.empty());

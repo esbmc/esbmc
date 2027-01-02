@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 10 column \d+ function main$
+^  array bounds violated: array upper bound$
+^VERIFICATION FAILED$
