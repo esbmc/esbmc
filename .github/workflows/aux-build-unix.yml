@@ -113,6 +113,14 @@ jobs:
         ccache --show-stats
         ccache --zero-stats
 
+    # PRs build on top of the latest master, so only its objects are worth
+    # keeping. A hit refreshes an entry's age; no build here takes two hours.
+    - name: Drop the entries this build did not use
+      if: ${{ inputs.save-cache }}
+      run: |
+        ccache --evict-older-than 2h
+        ccache --show-stats
+
     - name: Save ccache
       if: ${{ inputs.save-cache }}
       uses: actions/cache/save@v6

@@ -74,7 +74,7 @@ grouping available:
 
 | Prefix | Trigger |
 |---|---|
-| `ci-` | The scheduled and event-driven gates: `ci-pull-request`, `ci-master`, `ci-nightly`, `ci-weekly`, plus release and stats refresh |
+| `ci-` | The scheduled and event-driven gates: `ci-pull-request`, `ci-master`, `ci-ccache`, `ci-nightly`, `ci-weekly`, plus release and stats refresh |
 | `aux-` | Reusable workflows invoked with `workflow_call` — the per-platform builds, build info, and the symex oracles |
 | `dispatch-` | Manual dispatch only — BenchExec runs and their diffs, benchmark bring-up, witness validation |
 | `bot-` | Automation |
