@@ -5636,7 +5636,8 @@ expected verdict on 20 of 20. With the full range CBMC stops with `vector::reser
 
 | First obstacle | Crates |
 |---|---|
-| a copy falls back to the byte loop, which has no bound: `insert`, `append`, `extend_from_slice`, `extend_from_within`; `push_front`, `push_back`, `insert`, `append`, `make_contiguous` of `VecDeque` | 36 |
+| a copy falls back to the byte loop, as its destination may be any of 2 or 4 heap arrays after a growth (esbmc#14390): `insert`, `append`, `extend_from_slice`, `extend_from_within`; `push_front`, `push_back`, `insert`, `append` of `VecDeque` | 32 |
+| a copy falls back to the byte loop, as its source is the stack buffer of core's `ptr_rotate_memmove`, a struct: `make_contiguous` of `VecDeque` | 4 |
 | `extend_with`, a loop in alloc: `resize` to a shorter length | 4 |
 | the solver, after symex: `remove`, `split_off`, `drain` of a middle range; `remove`, `rotate_left`, `split_off` of `VecDeque` | 11 |
 
@@ -5646,5 +5647,11 @@ the elements and have no undefined behaviour that ESBMC checks. Of Ch23's list: 
 **What is not.** A `Vec` with more than one value that is not zero, a generic `T`, elements with drop glue, and the crates in the table above. The functions have no contract annotations. No
 challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
-Next: the copy of a symbolic length whose pointer has two possible targets, which the growth of a `Vec` leaves and the byte loop then handles (esbmc#14390; 36 crates here at most, the cause was
-not checked for each).
+The cause was traced 2027-01-02 in `memcpy_dynamic`, for the 34 crates without `_fail` that had no verdict in 10 s, on this PR merged with esbmc#14661 and esbmc#14683; a `_fail` twin is the same program but for its assertion.
+
+**Gate that fails.** The CI job has Z3 4.8.12, not the 4.13.3 of the table. With it, `format_debug_binary_heap_fail` loses its verdict (`unknown: incomplete`): the buffer of `format!` grows by a
+symbolic size, and the lambda is a quantified axiom for Z3. With master's copy it is FAILED in 4 s. Of the 1265 Rust fixtures that name a growable collection or `realloc`, this PR takes
+the verdict of that one only. `box_from_slice_float_symbolic_length_pass` (198 s) and `rc_from_slice_float_symbolic_length_pass` (none in 300 s) exceed the limits of the CI job with master's copy too.
+
+Next: that gate. Then the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
+verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.

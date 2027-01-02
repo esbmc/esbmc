@@ -6,5 +6,5 @@ fn main() {
     let mut v = vec![0u8; n];
     v[j] = 7;
     v.reserve(1);
-    assert!(v[j] == 0);
+    assert!(v.capacity() > n && v[j] == 0);
 }
