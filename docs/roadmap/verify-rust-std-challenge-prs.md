@@ -5831,3 +5831,7 @@ CBMC was not run on them again. **Bounded evidence**, with the bounds of each cr
 
 Next: esbmc#14390, the copy of a symbolic length through a pointer with several targets (32 crates of Ch17, Ch23, Ch24 and Ch25, by the entry of esbmc#14645), if no other PR claims it; else
 `Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates).
+
+### Challenge 29 (`Box`): `from_raw` of slices and `str` (PR vrs/box-slice-from-raw)
+
+Status: in progress (this PR). Named next by the entries of esbmc#14723 and esbmc#14790; esbmc#14390, ranked first, is claimed by esbmc#14797.
