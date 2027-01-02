@@ -1,0 +1,6 @@
+CORE
+main.c
+
+^  file .*main\.c line 8 column \d+ function main$
+^  assertion environ\[0\] == 0$
+^VERIFICATION FAILED$

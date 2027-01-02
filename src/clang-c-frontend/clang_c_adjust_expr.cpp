@@ -2173,6 +2173,31 @@ void clang_c_adjust::adjust_expr_binary_boolean(exprt &expr)
   gen_typecast_bool(ns, expr.op1());
 }
 
+void declare_envp(
+  contextt &context,
+  const type2tc &count_type,
+  const type2tc &string_type)
+{
+  symbolt envp_size_symbol;
+  envp_size_symbol.name = "envp_size";
+  envp_size_symbol.id = "envp_size'";
+  envp_size_symbol.set_type(count_type);
+  envp_size_symbol.static_lifetime = true;
+
+  symbolt *envp_new_size_symbol;
+  context.move(envp_size_symbol, envp_new_size_symbol);
+
+  symbolt envp_symbol;
+  envp_symbol.name = "envp";
+  envp_symbol.id = "envp'";
+  envp_symbol.set_type(
+    array_type2tc(string_type, symbol_expr2tc(*envp_new_size_symbol), false));
+  envp_symbol.static_lifetime = true;
+
+  symbolt *envp_new_symbol;
+  context.move(envp_symbol, envp_new_symbol);
+}
+
 void declare_argc_argv(contextt &context, const symbolt &main_symbol)
 {
   // Both call sites match a *prefix* of `main`, so `main_loop(int, int)` and a
@@ -2221,28 +2246,7 @@ void declare_argc_argv(contextt &context, const symbolt &main_symbol)
   context.move(argv_symbol, argv_new_symbol);
 
   if (arguments.size() == 3)
-  {
-    symbolt envp_size_symbol;
-    envp_size_symbol.name = "envp_size";
-    envp_size_symbol.id = "envp_size'";
-    envp_size_symbol.set_type(arguments[0]);
-    envp_size_symbol.static_lifetime = true;
-
-    symbolt *envp_new_size_symbol;
-    context.move(envp_size_symbol, envp_new_size_symbol);
-
-    symbolt envp_symbol;
-    envp_symbol.name = "envp";
-    envp_symbol.id = "envp'";
-    envp_symbol.set_type(array_type2tc(
-      to_pointer_type(arguments[2]).subtype,
-      symbol_expr2tc(*envp_new_size_symbol),
-      false));
-    envp_symbol.static_lifetime = true;
-
-    symbolt *envp_new_symbol;
-    context.move(envp_symbol, envp_new_symbol);
-  }
+    declare_envp(context, arguments[0], to_pointer_type(arguments[2]).subtype);
 }
 
 void clang_c_adjust::adjust_comma(exprt &expr)
