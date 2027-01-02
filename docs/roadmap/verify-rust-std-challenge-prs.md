@@ -5673,3 +5673,8 @@ ESBMC checks. **What is not.** Any length, and other types. No challenge is solv
 as for Challenge 30. Still laid out differently from Rust: enums with a pointer in one of several payloads (esbmc#13622), and types that hold one.
 
 Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
+
+### Challenges 26, 27 and 29: `make_mut`, `try_from`, `Weak`, `clone` and strings of any length (PR vrs/any-length-slice-operations)
+
+Status: in progress (this PR). Named next by the entry of esbmc#14614. `scripts/vrs/any_length_slice_harnesses.py` gains 130 crates; run natively on 200 seeds with lengths up to 6,
+all 130 have the expected verdict. Not measured with ESBMC yet.

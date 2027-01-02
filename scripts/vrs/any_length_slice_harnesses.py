@@ -60,6 +60,97 @@ fn main() {LENGTH
 }
 """
 
+# A borrowed slice `v` of any length, zero but for one value, for the crates below.
+SOURCE = FROM[:FROM.index("    let r: ")].replace("use PATH;",
+                                                  "#[allow(unused_imports)]\nuse PATH;")
+# Each body ends with the condition to assert; OP is `!=` in the `_fail` twin.
+SHARED_BODIES = {
+    "make_mut_shared": (
+        """let y = esbmc::any_TYPE();
+    let mut r: OWNER<[TYPE]> = OWNER::from(v);
+    let s = r.clone();
+    OWNER::make_mut(&mut r)[i] = y;""",
+        "r[i] OP y && s[i] == v[i] && r.len() == n && OWNER::strong_count(&s) == 1",
+    ),
+    "make_mut_weak": (
+        """let y = esbmc::any_TYPE();
+    let mut r: OWNER<[TYPE]> = OWNER::from(v);
+    let w = OWNER::downgrade(&r);
+    OWNER::make_mut(&mut r)[j] = y;""",
+        "r[i] OP (if i == j { y } else { 0 }) && r.len() == n && w.upgrade().is_none()",
+    ),
+    "make_mut_unique": (
+        """let y = esbmc::any_TYPE();
+    let mut r: OWNER<[TYPE]> = OWNER::from(v);
+    OWNER::make_mut(&mut r)[i] = y;""",
+        "r[i] OP y && r.len() == n && OWNER::strong_count(&r) == 1",
+    ),
+    "weak": (
+        """let r: OWNER<[TYPE]> = OWNER::from(v);
+    let w = OWNER::downgrade(&r);
+    let s = w.upgrade().unwrap();
+    drop(r);""",
+        "s[i] OP v[i] && s.len() == n && OWNER::strong_count(&s) == 1",
+    ),
+    "from_box": (
+        """let b: Box<[TYPE]> = Box::from(v);
+    let r: OWNER<[TYPE]> = OWNER::from(b);""",
+        "r[i] OP v[i] && r.len() == n",
+    ),
+}
+COMMON_BODIES = {
+    "try_from": (
+        """let r: OWNER<[TYPE]> = OWNER::from(v);
+    let k = i % 4;
+    let a = <OWNER<[TYPE; 4]>>::try_from(r);""",
+        "match a { Ok(a) => n == 4 && a[k] OP v[k], Err(r) => n != 4 && r[i] OP v[i] }",
+    ),
+    "zeroed": (
+        """let mut r = unsafe { OWNER::<[TYPE]>::new_zeroed_slice(n).assume_init() };
+    OWNER_GET_MUT[j] = x;""",
+        "r[i] OP v[i] && r.len() == n",
+    ),
+}
+BOX_BODIES = {
+    "clone": ("let b: Box<[TYPE]> = Box::from(v);\n    let r = b.clone();",
+              "r[i] OP b[i] && r[i] == v[i] && r.len() == n"),
+    "into_vec": ("let b: Box<[TYPE]> = Box::from(v);\n    let r = b.into_vec();",
+                 "r[i] OP v[i] && r.len() == n"),
+}
+STR = """esbmc::assume(x < 0x80);
+    let t = unsafe { std::str::from_utf8_unchecked(v) };
+    """
+STR_CONDITION = "r.as_bytes()[i] OP v[i] && r.len() == n"
+STR_BODIES = {
+    "from_str": (STR + "let r: OWNER<str> = OWNER::from(t);", STR_CONDITION),
+    "from_string":
+    (STR + "let s = String::from(t);\n    let r: OWNER<str> = OWNER::from(s);", STR_CONDITION),
+    "str_bytes": (
+        STR + "let s: OWNER<str> = OWNER::from(t);\n    let r: OWNER<[u8]> = OWNER::from(s);",
+        "r[i] OP v[i] && r.len() == n",
+    ),
+}
+BOX_STR_BODIES = {
+    "str_clone": (STR + "let b: Box<str> = Box::from(t);\n    let r = b.clone();", STR_CONDITION),
+    "into_string":
+    (STR + "let b: Box<str> = Box::from(t);\n    let r = b.into_string();", STR_CONDITION),
+}
+
+
+def operations(owner):
+    """The crates of `owner` that call a function on a slice or a string of any length."""
+    bodies = {**COMMON_BODIES, **(BOX_BODIES if owner == "Box" else SHARED_BODIES)}
+    strings = {**STR_BODIES, **(BOX_STR_BODIES if owner == "Box" else {})}
+    cases = [(f"{n}_{t}", b, t) for n, b in bodies.items() for t in ("u8", "u32", "i64")]
+    cases += [(n, b, "u8") for n, b in strings.items()]
+    get_mut = "r" if owner == "Box" else f"{owner}::get_mut(&mut r).unwrap()"
+    for name, (body, condition), rust_type in cases:
+        for suffix, op in (("", "=="), ("_fail", "!=")):
+            source = SOURCE + f"    {body}\n    assert!({condition.replace('OP', op)});\n}}\n"
+            source = source.replace("LENGTH", LENGTH).replace("PATH", OWNERS[owner])
+            source = source.replace("OWNER_GET_MUT", get_mut).replace("OWNER", owner)
+            yield f"{owner.lower()}_{name}{suffix}", source.replace("TYPE", rust_type)
+
 
 def crates():
     for owner, path in OWNERS.items():
@@ -81,6 +172,7 @@ def crates():
                 ):
                     source = source.replace(key, value)
                 yield f"{owner.lower()}_{name}{suffix}", source
+        yield from operations(owner)
 
 
 def main():
