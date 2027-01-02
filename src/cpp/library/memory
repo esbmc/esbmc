@@ -519,10 +519,33 @@ struct default_delete<T[]>
   }
 };
 
+namespace __unique_ptr_detail
+{
+/* [unique.ptr.single.general]/3: a deleter may name another pointer type. */
+template <class T, class D, class = void>
+struct pointer_of
+{
+  using type = T *;
+};
+
+template <class T, class D>
+struct pointer_of<T, D, void_t<typename D::pointer>>
+{
+  using type = typename D::pointer;
+};
+} // namespace __unique_ptr_detail
+
 template <class T, class D = default_delete<T> >
 class unique_ptr
 {
-  T *ptr;
+public:
+  using pointer = typename __unique_ptr_detail::
+    pointer_of<T, typename remove_reference<D>::type>::type;
+  using element_type = T;
+  using deleter_type = D;
+
+private:
+  pointer ptr;
   D deleter;
 
 public:
@@ -533,7 +556,7 @@ public:
   {
   }
 
-  explicit unique_ptr(T *p, D del = D()) : ptr(p), deleter(del)
+  explicit unique_ptr(pointer p, D del = D()) : ptr(p), deleter(del)
   {
   }
 
@@ -599,7 +622,7 @@ public:
       deleter(ptr);
   }
 
-  T *operator->() const
+  pointer operator->() const
   {
     return ptr;
   }
@@ -609,23 +632,23 @@ public:
     return *ptr;
   }
 
-  T *release()
+  pointer release()
   {
-    T *temp = ptr;
+    pointer temp = ptr;
     ptr = nullptr;
     return temp;
   }
 
   // [unique.ptr.single.modifiers]/4
-  void reset(T *p = nullptr)
+  void reset(pointer p = pointer())
   {
-    T *old = ptr;
+    pointer old = ptr;
     ptr = p;
     if (old)
       deleter(old);
   }
 
-  T *get() const
+  pointer get() const
   {
     return ptr;
   }
@@ -657,7 +680,14 @@ public:
 template <class T, class D>
 class unique_ptr<T[], D>
 {
-  T *ptr;
+public:
+  using pointer = typename __unique_ptr_detail::
+    pointer_of<T, typename remove_reference<D>::type>::type;
+  using element_type = T;
+  using deleter_type = D;
+
+private:
+  pointer ptr;
   D deleter;
 
 public:
@@ -668,7 +698,7 @@ public:
   {
   }
 
-  explicit unique_ptr(T *p, D del = D()) : ptr(p), deleter(del)
+  explicit unique_ptr(pointer p, D del = D()) : ptr(p), deleter(del)
   {
   }
 
@@ -732,22 +762,22 @@ public:
     return ptr[i];
   }
 
-  T *get() const
+  pointer get() const
   {
     return ptr;
   }
 
-  T *release()
+  pointer release()
   {
-    T *temp = ptr;
+    pointer temp = ptr;
     ptr = nullptr;
     return temp;
   }
 
   // [unique.ptr.single.modifiers]/4
-  void reset(T *p = nullptr)
+  void reset(pointer p = pointer())
   {
-    T *old = ptr;
+    pointer old = ptr;
     ptr = p;
     if (old)
       deleter(old);

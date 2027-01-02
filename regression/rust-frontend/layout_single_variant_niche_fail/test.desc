@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+^VERIFICATION FAILED$
+^  FAILED .*assertion failed: v\[0\].is_some\(\)

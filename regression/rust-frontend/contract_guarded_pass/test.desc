@@ -1,0 +1,4 @@
+CORE
+main.rs
+--enforce-contract rust::ratio --enforce-contract rust::scaled
+^VERIFICATION SUCCESSFUL$
