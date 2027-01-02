@@ -759,8 +759,7 @@ exprt tuple_handler::handle_tuple_subscript(
 
     raise_index_error(
       element,
-      migrate_expr_back(or2tc(
-        lessthan2tc(idxnorm2, zero2), greaterthanequal2tc(idxnorm2, n2))));
+      migrate_expr_back(python_expr::build_out_of_range2(idxnorm2, n2)));
 
     // Build chain: i==n-1 ? element_(n-1) : (... ? ... : element_0)
     // A lone element is no chain, and keeps its exact type.
