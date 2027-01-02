@@ -5,8 +5,11 @@
  * one type, so a guard around this file must not stop the second include. */
 #include_next <stddef.h>
 
-/* In C++ the library adds nullptr_t to clang's header (C++17 21.2.1). */
-#if defined(__cplusplus) && __cplusplus >= 201103L
+/* In C++ the library adds nullptr_t to clang's header (C++17 21.2.1). Only
+ * once: clang cannot merge two source files that declare it again in
+ * extern "C", as <pthread.h> does by including <time.h>. */
+#if defined(__cplusplus) && __cplusplus >= 201103L && !defined(__ESBMC_NULLPTR_T)
+#define __ESBMC_NULLPTR_T
 typedef decltype(nullptr) nullptr_t;
 #endif
 
