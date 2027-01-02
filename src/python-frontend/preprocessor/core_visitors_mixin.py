@@ -412,47 +412,26 @@ class CoreVisitorsMixin:
         for part in ([node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]):
             self._rename_free_name(part, old, new)
 
-    def _dictcomp_needs_loop(self, comp):
+    @staticmethod
+    def _dictcomp_needs_loop(comp):
         """True when the converter's dict-comprehension handler cannot iterate
-        the first generator of @p comp, but a for-loop can."""
+        the first generator of @p comp, but a for-loop can. The handler knows the
+        type of the items for range() only: it reads the strs of a list as void*,
+        and refuses a dict, a dict view and a str."""
         gen = comp.generators[0]
-        outer = gen.iter
-        is_items_call = (isinstance(outer, ast.Call) and isinstance(outer.func, ast.Attribute)
-                         and outer.func.attr == "items")
-        # Iterating a known dict directly (``for k in d``) or via ``d.keys()``
-        # yields its keys; the C++ dict-comp handler cannot consume the dict
-        # struct, so route these through the for-loop key-iteration path too.
-        is_dict_iter = (isinstance(outer, ast.Name) and self._is_known_dict_name(outer.id))
-        is_keys_call = (isinstance(outer, ast.Call) and isinstance(outer.func, ast.Attribute)
-                        and outer.func.attr == "keys" and isinstance(outer.func.value, ast.Name)
-                        and self._is_known_dict_name(outer.func.value.id))
-        # The converter finds a tuple target's element type only for a named
-        # local list, so a list parameter is refused; a for-loop unpacks it.
-        is_tuple_target = isinstance(gen.target, ast.Tuple) and (
-            isinstance(outer, ast.Name) or isinstance(outer, ast.Call)
-            and isinstance(outer.func, ast.Name) and outer.func.id in ("enumerate", "zip"))
-        # The handler's loop variable has no declaration to read its type from,
-        # so an item of it (``r["a"]``) cannot be typed; a for-loop types it.
-        reads_item = isinstance(gen.target, ast.Name) and any(
-            isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name)
-            and n.value.id == gen.target.id for part in [comp.key, comp.value] + gen.ifs
-            for n in ast.walk(part))
-        return is_items_call or is_dict_iter or is_keys_call or is_tuple_target or reads_item
+        is_range = (isinstance(gen.iter, ast.Call) and isinstance(gen.iter.func, ast.Name)
+                    and gen.iter.func.id == "range")
+        return not is_range or not isinstance(gen.target, ast.Name)
 
     def _maybe_lower_dictcomp_over_items(self, node):
-        """Lower a dict comprehension whose iterable is a dict view into ``x = {}``
-        followed by a population loop, e.g.
+        """Lower a dict comprehension into ``x = {}`` followed by a population
+        loop, unless it iterates a range(), e.g.
         ``x = {key: val for k, v in d.items()}`` ->
         ``x = {}; for k, v in d.items(): x[key] = val``, and
         ``x = {v: val for u, v in d}`` -> ``x = {}; for u, v in d: x[v] = val``.
 
-        The converter's dict-comprehension handler models a list-of-tuples
-        iterable but not a dict view: ``d.items()`` returns the keys list as a
-        placeholder (so the (k, v) tuple target cannot be unpacked), and a bare
-        dict / ``d.keys()`` iterable is a struct it rejects outright. Reusing the
-        for-loop lowering (visit_For -> _transform_items_for / dict-key
-        iteration) gives the comprehension the bindings it needs. A tuple target
-        over a name or an enumerate/zip call takes the same lowering.
+        Reusing the for-loop lowering (visit_For -> _transform_items_for /
+        dict-key iteration) gives the comprehension the bindings it needs.
         """
         if len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
             return None

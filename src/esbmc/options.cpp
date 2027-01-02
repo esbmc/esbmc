@@ -1122,7 +1122,7 @@ const struct group_opt_templ all_cmd_options[] = {
     {"max-symbolic-realloc-copy",
      boost::program_options::value<int>()->default_value(128)->value_name("nr"),
      "Set maximum number of elements realloc copies when their count is not "
-     "a constant (default is 128)"},
+     "a constant and they cannot be copied at once (default is 128)"},
     {"max-quantifier-summary-nodes",
      boost::program_options::value<int>()->value_name("nr"),
      "Set maximum expression size when summarizing a function called inside "
@@ -1341,10 +1341,7 @@ const struct group_opt_templ all_cmd_options[] = {
      nullptr,
      "Adds intermediate variables to precompute common sub-expressions between "
      "assignments"},
-    {"add-symex-value-sets",
-     nullptr,
-     "Enable value-set analysis for pointers and add assumes to the "
-     "program"},
+    {"add-symex-value-sets", nullptr, "Enable value-set analysis for pointers"},
     {"segfault-handler",
      nullptr,
      "Print a backtrace and memory map on a fatal signal"}}},
