@@ -1133,6 +1133,23 @@ expand_python_check_exceptions(const contextt &context, optionst &options)
     options.set_option("python-ignore-assertions", true);
 }
 
+static void output_parse_tree(
+  const cmdlinet &cmdline,
+  const language_uit::langmapt &languages)
+{
+  if (cmdline.isset("parse-only"))
+    exit(0);
+  if (!cmdline.isset("parse-tree-only") && !cmdline.isset("parse-tree-too"))
+    return;
+
+  std::ostringstream oss;
+  for (const auto &it : languages)
+    it.second->show_parse(oss);
+  log_status("{}", oss.str());
+  if (cmdline.isset("parse-tree-only"))
+    exit(0);
+}
+
 // This method creates a GOTO program by parsing the input program files.
 //
 // \param options - options to be passed to the program parser,
@@ -1146,18 +1163,7 @@ bool esbmc_parseoptionst::parse_goto_program(
     if (parse(cmdline))
       return true;
 
-    if (cmdline.isset("parse-only"))
-      exit(0);
-
-    if (cmdline.isset("parse-tree-too") || cmdline.isset("parse-tree-only"))
-    {
-      std::ostringstream oss;
-      for (auto &it : langmap)
-        it.second->show_parse(oss);
-      log_status("{}", oss.str());
-      if (cmdline.isset("parse-tree-only"))
-        exit(0);
-    }
+    output_parse_tree(cmdline, langmap);
 
     // Typechecking (old frontend) or adjust (clang frontend)
     if (typecheck())
