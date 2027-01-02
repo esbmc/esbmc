@@ -1,5 +1,5 @@
 union Bits {
-    some: std::num::NonZeroU8,
+    some: Option<std::num::NonZeroU8>,
     byte: u8,
 }
 
