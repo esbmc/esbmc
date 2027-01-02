@@ -1,0 +1,5 @@
+CORE
+main.rs
+--replace-call-with-contract rust::scale
+FAILED .*assertion failed: scale\(x\) < LIMITS\[1\] \* 3
+^VERIFICATION FAILED$
