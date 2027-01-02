@@ -1132,10 +1132,6 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     options.get_bool_option("coverage-measurement");
   options.set_option("suppress-bounded-success", true);
 
-  // --multi-property drops a claim once a round leaves it unknown, so no later
-  // round can settle it.
-  bool has_unknown_claim = false;
-
   for (int cb = 1; cb <= max_cb; ++cb)
   {
     options.set_option("context-bound", std::to_string(cb));
@@ -1153,15 +1149,14 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     if (res != P_UNSATISFIABLE)
       return res;
 
-    // start_bmc maps an unknown verdict to UNSAT for the exit code.
-    has_unknown_claim |= bmc.violates_only_the_abstraction();
-
     if (!bmc.cs_bound_pruned)
     {
       options.set_option("suppress-bounded-success", false);
       // The probes of a coverage run say nothing about the program's claims.
+      // start_bmc maps an unknown verdict to UNSAT for the exit code.
       if (
-        !measures_coverage && (has_unknown_claim || !bmc.proves_the_program()))
+        !measures_coverage &&
+        (bmc.violates_only_the_abstraction() || !bmc.proves_the_program()))
       {
         log_fail("\nVERIFICATION UNKNOWN");
         return 0;
