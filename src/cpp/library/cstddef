@@ -15,10 +15,10 @@ typedef decltype(nullptr) nullptr_t;
 
 namespace std
 {
-using ::max_align_t;
 using ::ptrdiff_t;
 using ::size_t;
 #if __cplusplus >= 201103L
+using ::max_align_t;
 typedef ::nullptr_t nullptr_t;
 #endif
 
