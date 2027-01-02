@@ -836,3 +836,30 @@ TEST_CASE("a large array is left unpropagated", "[symex][constant-propagation]")
   REQUIRE(is_nil_expr(e.state().pin_symbolic_updates(
     with_index(big, int_const(0), refused), big)));
 }
+
+TEST_CASE(
+  "the address of a constant array is immutable",
+  "[symex][constant-propagation]")
+{
+  // The Python frontend makes a str literal `&{102, 97, 0}[0]`.
+  engine e;
+  const type2tc chars = array_type2tc(get_int8_type(), gen_ulong(3), false);
+  const auto address_of_first = [&](const expr2tc &last) {
+    const expr2tc literal = constant_array2tc(
+      chars,
+      std::vector<expr2tc>{
+        constant_int2tc(get_int8_type(), BigInt(102)),
+        constant_int2tc(get_int8_type(), BigInt(97)),
+        last});
+    return address_of2tc(
+      get_int8_type(), index2tc(get_int8_type(), literal, gen_ulong(0)));
+  };
+
+  REQUIRE(e.state().constant_propagation(
+    address_of_first(constant_int2tc(get_int8_type(), BigInt(0)))));
+
+  // An element that is a name is not a fixed value.
+  const expr2tc named = symbol_at(
+    get_int8_type(), "c:test.c@F@main@c", symbol_renaming_level::level1);
+  REQUIRE_FALSE(e.state().constant_propagation(address_of_first(named)));
+}
