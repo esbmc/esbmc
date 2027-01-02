@@ -73,6 +73,16 @@ __ESBMC_HIDE:;
   return 0;
 }
 
+#  ifdef __APPLE__
+int getdomainname(char *name, int len)
+#  else
+int getdomainname(char *name, size_t len)
+#  endif
+{
+__ESBMC_HIDE:;
+  return gethostname(name, len);
+}
+
 /* Like gethostname, but these return the error. */
 static int __esbmc_read_name(char *name, size_t len)
 {

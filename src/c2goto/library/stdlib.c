@@ -921,6 +921,22 @@ __ESBMC_HIDE:;
   return rand();
 }
 
+int getloadavg(double loadavg[], int nelem)
+{
+__ESBMC_HIDE:;
+  int samples = nondet_int();
+  __ESBMC_assume(samples == -1 || (samples >= 0 && samples <= nelem));
+  __ESBMC_assume(samples <= 3);
+  for (int i = 0; i < 3; i++)
+    if (i < samples)
+    {
+      double load = nondet_double();
+      __ESBMC_assume(load >= 0);
+      loadavg[i] = load;
+    }
+  return samples;
+}
+
 void *reallocarray(void *ptr, size_t nmemb, size_t size)
 {
 __ESBMC_HIDE:;
