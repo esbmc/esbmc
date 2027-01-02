@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant --k-induction --no-pointer-check
+^VERIFICATION SUCCESSFUL$

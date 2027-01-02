@@ -1,0 +1,5 @@
+CORE
+main.c
+--termination --max-inductive-step 1 --max-k-step 6
+^Recurrent state shows a non-terminating execution
+^VERIFICATION FAILED$
