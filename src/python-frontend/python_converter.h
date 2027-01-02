@@ -2593,6 +2593,7 @@ private:
   /// name has, such as append of a list, else empty.
   std::string builtin_method_read(const nlohmann::json &element) const;
   void reject_builtin_method_value(const nlohmann::json &element) const;
+  bool has_no_effect(const nlohmann::json &value) const;
   nlohmann::json builtin_exception_args(const nlohmann::json &node) const;
   exprt read_undefined_attribute(
     const nlohmann::json &element,

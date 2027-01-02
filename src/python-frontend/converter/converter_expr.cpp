@@ -2683,6 +2683,14 @@ python_converter::builtin_method_read(const nlohmann::json &element) const
   return type_utils::has_public_method(type, attr) ? type + "." + attr : "";
 }
 
+/// Whether the expression statement @p value has no effect: a yield, which the
+/// preprocessor inlines into assignments, or a method read it drops, as in
+/// `a.append`.
+bool python_converter::has_no_effect(const nlohmann::json &value) const
+{
+  return value["_type"] == "Yield" || !builtin_method_read(value).empty();
+}
+
 /// A bound method of a builtin type has no value here.
 void python_converter::reject_builtin_method_value(
   const nlohmann::json &element) const
