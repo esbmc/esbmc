@@ -2131,10 +2131,14 @@ exprt python_list::build_pop_list_call(
     }
   }
 
-  // If all type inference failed, use a generic fallback type
-  // The runtime assertion in __ESBMC_list_pop will catch actual errors
   if (elem_type == typet())
   {
+    const typet guess = attribute_elem_type_guess(list.get_value());
+    if (guess != typet())
+      return guessed_element(pop_call, guess);
+
+    // If all type inference failed, use a generic fallback type
+    // The runtime assertion in __ESBMC_list_pop will catch actual errors
     // Use any_type() for cases such as empty lists with no annotation
     elem_type = any_type();
   }

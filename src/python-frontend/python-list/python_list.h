@@ -1195,6 +1195,21 @@ public:
   /// The element type of @p array's attribute annotation, or Any without one.
   typet attribute_elem_type_or_any(const exprt &array) const;
 
+  /// The element type that the annotation of instance-attribute list @p array
+  /// names or, without one, the only type stored in or added to it so far. A
+  /// later method may add another type, so each read has to check it; empty
+  /// when nothing is known, or the read cannot tell a value of the type from
+  /// another.
+  typet attribute_elem_type_guess(const exprt &array) const;
+  bool is_checkable_elem_type(const typet &type, bool annotated) const;
+  std::string attribute_id(const exprt &array) const;
+  /// Records that an element of @p type is added to @p list, when that is a
+  /// temporary that holds an instance-attribute list.
+  void note_added_element(const symbolt &list, const typet &type);
+  /// The value of the element @p popped, checked to have the type @p type that
+  /// attribute_elem_type_guess gave.
+  exprt guessed_element(const exprt &popped, const typet &type);
+
   // True when the list's recorded element types include a tagged scalar, whose
   // payload width is per-element and symbolic (#7716).
   bool has_tagged_elements(const exprt &list) const;
@@ -1281,6 +1296,9 @@ private:
 
   typet noted_member_elem_type(const exprt &array, typet &elem_type);
   exprt check_noted_element(const exprt &list_at_call, const typet &noted);
+  /// @p list_at_call, held in a temporary checked to hold an int, a float or a
+  /// bool.
+  exprt check_number_element(const exprt &list_at_call);
 
   /// The same for an element of @p list read as @p elem_type, when @p list has
   /// held elements of other types (element_type_registry::is_mixed). A read

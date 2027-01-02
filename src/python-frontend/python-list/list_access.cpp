@@ -4972,6 +4972,86 @@ python_list::recorded_elem_types(const exprt &array) const
            : nullptr;
 }
 
+bool python_list::is_checkable_elem_type(const typet &type, bool annotated)
+  const
+{
+  if (tuple_handler::is_tuple_type(type))
+  {
+    // An annotation does not give the size of a str that a tuple holds.
+    const auto &members = to_struct_type(type).components();
+    return !annotated ||
+           std::all_of(members.begin(), members.end(), [](const auto &member) {
+             return type_utils::is_number_type(member.type());
+           });
+  }
+  if (python_dict_handler::is_dict_type(type))
+    return annotated;
+  return !type_handler::is_list_type(type) &&
+         !converter_.get_type_handler().type_to_string(type).empty();
+}
+
+/// The id under which the types of the elements that a method adds to the
+/// attribute @p id are recorded. They belong to some instance, so their
+/// positions mean nothing.
+static std::string added_elements_id(const std::string &id)
+{
+  return id + "$added";
+}
+
+std::string python_list::attribute_id(const exprt &array) const
+{
+  // A temporary that holds the attribute does not keep its list id.
+  const member_exprt &member = to_member_expr(array);
+  return converter_.attribute_list_id(
+    converter_.class_name_of(converter_.ns.follow(member.struct_op().type())),
+    member.get_component_name().as_string());
+}
+
+typet python_list::attribute_elem_type_guess(const exprt &array) const
+{
+  if (
+    array.id() != exprt::member ||
+    !(converter_.can_emit_runtime_guard() || converter_.in_type_probe()))
+    return typet();
+  typet type = attribute_elem_type(array);
+  const bool annotated = type != typet();
+  if (!annotated)
+  {
+    const std::string id = attribute_id(array);
+    type = elem_types().uniform_element_type(added_elements_id(id));
+    const auto *stored_types = elem_types().find(id);
+    if (stored_types && !stored_types->empty())
+    {
+      const typet stored = elem_types().uniform_element_type(id);
+      if (type != typet() && type != stored)
+        return typet();
+      type = stored;
+    }
+  }
+  return is_checkable_elem_type(type, annotated) ? type : typet();
+}
+
+void python_list::note_added_element(const symbolt &list, const typet &type)
+{
+  const exprt &attribute = list.get_value();
+  if (attribute.id() != exprt::member)
+    return;
+  // Strings of different lengths are all str.
+  elem_types().record(
+    added_elements_id(attribute_id(attribute)),
+    "",
+    type_utils::is_string_type(type) ? gen_pointer_type(char_type()) : type);
+}
+
+exprt python_list::guessed_element(const exprt &popped, const typet &type)
+{
+  // A list[float] may hold ints.
+  const bool is_float = is_floatbv_type(python_expr::scalar_probe_type(type));
+  const exprt item =
+    is_float ? check_number_element(popped) : check_noted_element(popped, type);
+  return extract_pyobject_value(item, type, is_float);
+}
+
 typet python_list::attribute_elem_type_or_any(const exprt &array) const
 {
   const typet elem_type = attribute_elem_type(array);
@@ -5080,7 +5160,10 @@ typet python_list::noted_member_elem_type(const exprt &array, typet &elem_type)
     source.is_not_nil() && elem_types().uniform_element_type(
                              source.identifier().as_string()) == typet())
     return typet();
-  const typet noted = converter_.tuple_member_list_elem_type(array);
+  typet noted = converter_.tuple_member_list_elem_type(array);
+  // An annotation is trusted, while the type that appends recorded is not.
+  if (noted == typet() && attribute_elem_type(array) == typet())
+    noted = attribute_elem_type_guess(array);
   if (noted != typet())
     elem_type = noted;
   return noted;
@@ -5137,8 +5220,14 @@ exprt python_list::check_mixed_element(
     isinstance_reads_stored_type(elem_type) ||
     !converter_.can_emit_runtime_guard())
     return list_at_call;
-  if (!numeric)
-    return check_noted_element(list_at_call, elem_type);
+  return numeric ? check_number_element(list_at_call)
+                 : check_noted_element(list_at_call, elem_type);
+}
+
+exprt python_list::check_number_element(const exprt &list_at_call)
+{
+  if (!converter_.can_emit_runtime_guard())
+    return list_at_call;
   const exprt item =
     list_at_call.is_symbol() ? list_at_call : bind_list_element(list_at_call);
   check_stored_type(

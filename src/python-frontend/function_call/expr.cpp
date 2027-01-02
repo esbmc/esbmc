@@ -2812,6 +2812,7 @@ exprt function_call_expr::handle_list_insert() const
     position.to_uint64(),
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
+  list.note_added_element(*list_symbol, value_to_insert.type());
 
   return list.build_insert_list_call(
     *list_symbol, index_expr, call_, value_to_insert);
@@ -2957,6 +2958,7 @@ exprt function_call_expr::handle_list_appendleft() const
     0,
     value_to_insert.identifier().as_string(),
     value_to_insert.type());
+  list.note_added_element(*list_symbol, value_to_insert.type());
 
   return list.build_insert_list_call(
     *list_symbol, index_expr, call_, value_to_insert);
@@ -4897,6 +4899,7 @@ exprt function_call_expr::handle_list_append() const
   value_to_append = list.as_object_reference(call_, value_to_append);
 
   record_appended_type(*list_symbol, args[0], value_to_append);
+  list.note_added_element(*list_symbol, value_to_append.type());
 
   return list.build_push_list_call(*list_symbol, call_, value_to_append);
 }
