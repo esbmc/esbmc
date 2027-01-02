@@ -84,15 +84,31 @@ public:
         _goto_function,
         loop_walkt::cycling),
       context(_context),
-      use_frame_rule(_use_frame_rule)
+      use_frame_rule(_use_frame_rule),
+      writes_checked(config.options.get_bool_option("loop-write-check"))
   {
     if (!function_loops.empty())
       goto_loop_invariant();
   }
 
 protected:
+  /// For a derived pass, which drives the transformation itself.
+  goto_loop_invariantt(
+    const irep_idt &_function_name,
+    goto_functionst &_goto_functions,
+    goto_functiont &_goto_function,
+    contextt &_context)
+    : goto_loopst(_function_name, _goto_functions, _goto_function),
+      context(_context),
+      use_frame_rule(false),
+      writes_checked(false)
+  {
+  }
+
   contextt &context;
   bool use_frame_rule;
+  /// --loop-write-check reports a write outside the havoc as an unmet claim.
+  bool writes_checked;
   /// The claim number of the current loop's first invariant.
   unsigned first_claim = 0;
   /// The id of the current loop's write region, and the next one to hand out
@@ -173,9 +189,6 @@ protected:
   /// loop to the unwinder.
   std::optional<std::vector<expr2tc>> written_targets(const loopst &loop);
 
-  // Insert HAVOC and ASSUME at \p loop_head, which must be the loop head's own
-  // instruction, so that everything the guard evaluates runs after the havoc
-  // (inserts side_effects between the HAVOC block and the ASSUME).
   /// Havoc the objects \p targets point to, or, when it is null, what the loop
   /// contract's assigns clause names.
   void havoc_pointees(
@@ -206,8 +219,13 @@ protected:
     const std::vector<expr2tc> *targets,
     goto_programt &dest);
 
+  /// Append to \p dest the havoc of all \p loop writes and the assumption of
+  /// \p invariants, with \p side_effects between the two. It belongs right
+  /// before \p loop_head, which must be the loop head's own instruction, so
+  /// that everything the guard evaluates runs after the havoc.
   void insert_havoc_and_assume_before_condition(
-    goto_programt::targett loop_head,
+    goto_programt &dest,
+    goto_programt::const_targett loop_head,
     const loopst &loop,
     const std::vector<expr2tc> &invariants,
     const std::vector<expr2tc> &loop_assigns,
@@ -236,7 +254,7 @@ protected:
  *
  *   IF !nondet_bool() GOTO original_loop_head   [skip Branch 1]
  *   ASSERT(INV)          [base case  – tagged property="invariant-base-case"]
- *   HAVOC(loop_vars)
+ *   HAVOC(all the loop writes)
  *   ASSUME(INV)
  *   ASSUME(loop_entry_cond)
  *   <copy of one loop-body iteration>
@@ -249,7 +267,7 @@ protected:
  * existing backward-GOTO targets (which point to original_loop_head) are
  * not disturbed.
  */
-class goto_loop_invariant_combinedt : public goto_loopst
+class goto_loop_invariant_combinedt : public goto_loop_invariantt
 {
 public:
   goto_loop_invariant_combinedt(
@@ -257,16 +275,17 @@ public:
     goto_functionst &_goto_functions,
     goto_functiont &_goto_function,
     contextt &_context)
-    : goto_loopst(_function_name, _goto_functions, _goto_function),
-      context(_context)
+    : goto_loop_invariantt(
+        _function_name,
+        _goto_functions,
+        _goto_function,
+        _context)
   {
     if (!function_loops.empty())
       process_loops_combined();
   }
 
 private:
-  contextt &context;
-
   void process_loops_combined();
 
   /// Insert the Branch 1 verification block before @p loop.

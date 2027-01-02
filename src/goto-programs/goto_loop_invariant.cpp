@@ -606,6 +606,9 @@ static const char *untracked_change(
   return nullptr;
 }
 
+static const char *const uncovered_write =
+  "the loop writes through a pointer the havoc cannot cover";
+
 void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
 {
   // Get current loop head and loop exit
@@ -670,11 +673,10 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
     config.options.get_bool_option("loop-declared-assigns") &&
     !loop_assigns.empty();
   std::optional<std::vector<expr2tc>> targets{std::in_place};
-  if (!declared && loop.writes_through_pointer())
-    targets = loop.pointer_array_write_unresolvable() ? std::nullopt
-                                                      : written_targets(loop);
+  if (!declared)
+    targets = written_targets(loop);
   if (!targets)
-    uncovered = "the loop writes through a pointer the havoc cannot cover";
+    uncovered = uncovered_write;
   else if (past_head_entry)
     uncovered =
       "a jump from outside the loop enters it past its head, "
@@ -691,13 +693,20 @@ void goto_loop_invariantt::convert_loop_with_invariant(loopst &loop)
   }
 
   // 2. Insert HAVOC and ASSUME at the loop head, ahead of the guard
+  const goto_programt::targett head = std::prev(after_head);
+  goto_programt havoc;
+  add_region_marker(
+    havoc, "c:@F@__ESBMC_loop_region_begin", region_id, head->location);
   insert_havoc_and_assume_before_condition(
-    std::prev(after_head),
+    havoc,
+    head,
     loop,
     invariants,
     loop_assigns,
     side_effects,
     declared ? nullptr : &*targets);
+  snapshot_variant(havoc, head->location);
+  goto_function.body.insert_swap(head, havoc);
 
   // 3. Insert inductive step verification and loop termination
   for (const goto_programt::targett back_edge : back_edges)
@@ -1470,10 +1479,13 @@ private:
 std::optional<std::vector<expr2tc>>
 goto_loop_invariantt::written_targets(const loopst &loop)
 {
+  if (!loop.writes_through_pointer())
+    return std::vector<expr2tc>{};
+  if (loop.pointer_array_write_unresolvable())
+    return std::nullopt;
   const auto &written = loop.get_pointer_array_write_ptrs();
   std::vector<expr2tc> targets(written.begin(), written.end());
-  // --loop-write-check reports a write outside the havoc as an unmet claim.
-  if (!config.options.get_bool_option("loop-write-check"))
+  if (!writes_checked)
   {
     function_summaryt callees;
     for (goto_programt::const_targett it = loop.get_original_loop_head();
@@ -1701,8 +1713,6 @@ goto_programt goto_loop_invariantt::save_pointers(
   goto_programt &dest)
 {
   goto_programt restore;
-  if (config.options.get_bool_option("add-symex-value-sets"))
-    return restore;
   for (const auto &lhs : loop.get_modified_loop_vars())
   {
     if (!is_symbol2t(lhs) || !is_pointer_type(lhs))
@@ -1759,7 +1769,8 @@ void goto_loop_invariantt::assume_frame(
 }
 
 void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
-  goto_programt::targett loop_head,
+  goto_programt &dest,
+  goto_programt::const_targett loop_head,
   const loopst &loop,
   const std::vector<expr2tc> &invariants,
   const std::vector<expr2tc> &loop_assigns,
@@ -1773,13 +1784,6 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // between the two; havoc'ing after them leaves the IF testing a pre-havoc
   // temporary, which makes the loop-exit edge infeasible and silently drops
   // every claim after the loop (issue #7478).
-  goto_programt::targett insert_point = loop_head;
-
-  goto_programt dest;
-
-  add_region_marker(
-    dest, "c:@F@__ESBMC_loop_region_begin", region_id, loop_head->location);
-
   auto const &loop_vars = loop.get_modified_loop_vars();
 
   // =========================================================
@@ -1812,13 +1816,6 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // =========================================================
   for (auto const &lhs : loop_vars)
   {
-    // do not assign nondeterministic value to pointers if we assume
-    // objects extracted from the value set analysis
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(lhs))
-      continue;
-
     // Generate a nondeterministic value for the loop variable
     expr2tc rhs = gen_nondet(lhs->type);
 
@@ -1967,11 +1964,6 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
   // Note: active_frame_enforcer is NOT deleted here.
   // It is reused in insert_inductive_step_and_termination for the ASSERT
   // compliance check, then freed in convert_loop_with_invariant.
-
-  snapshot_variant(dest, loop_head->location);
-
-  // Insert before the loop condition
-  goto_function.body.insert_swap(insert_point, dest);
 }
 
 void goto_loop_invariantt::snapshot_variant(
@@ -2261,6 +2253,21 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
   if (invariants.empty())
     return;
 
+  // Branch 2 assumes the invariant, so Branch 1 has to cover every iteration.
+  const char *uncovered =
+    untracked_change(goto_functions, goto_function.body, loop);
+  const std::optional<std::vector<expr2tc>> targets = written_targets(loop);
+  if (!targets)
+    uncovered = uncovered_write;
+  if (uncovered)
+  {
+    log_warning(
+      "loop invariant at {} not used: {}",
+      loop_head->location.as_string(),
+      uncovered);
+    return;
+  }
+
   // Reuse the legacy side-effect extraction so that any temporaries or
   // function calls used in the invariant are re-evaluated in Branch 1 and
   // when inserting ASSUME(INV) for Branch 2.
@@ -2278,7 +2285,6 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
     loop_head, loop_body_begin(loop_head, entry_cond), loop_exit, body_copy);
 
   // ── 4. Build Branch 1 ─────────────────────────────────────────────────────
-  const auto &loop_vars = loop.get_modified_loop_vars();
   goto_programt branch1;
 
   // [4a] Base-case ASSERT(INV)
@@ -2294,30 +2300,9 @@ void goto_loop_invariant_combinedt::insert_invariant_verification_branch(
     t->location.set(invariant_claim_key, first_claim + i);
   }
 
-  // [4b] HAVOC(loop_vars)
-  for (const auto &var : loop_vars)
-  {
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(var))
-      continue;
-
-    auto t = branch1.add_instruction(ASSIGN);
-    t->code = code_assign2tc(var, gen_nondet(var->type));
-    t->location = loop_head->location;
-    t->location.comment("loop invariant havoc (verification branch)");
-    t->loop_invariant_havoc = true;
-  }
-
-  // [4c] ASSUME(INV)  — constrain the havoc'd state
-  append_side_effects(branch1, side_effects);
-  for (const auto &inv : invariants)
-  {
-    auto t = branch1.add_instruction(ASSUME);
-    t->guard = inv;
-    t->location = loop_head->location;
-    t->location.comment("loop invariant assume (verification branch)");
-  }
+  // [4b] HAVOC all the loop writes, [4c] ASSUME(INV)
+  insert_havoc_and_assume_before_condition(
+    branch1, loop_head, loop, invariants, {}, side_effects, &*targets);
 
   // [4d] ASSUME(entry_cond)  — model being inside the loop
   if (!is_nil_expr(entry_cond) && !is_true(entry_cond))

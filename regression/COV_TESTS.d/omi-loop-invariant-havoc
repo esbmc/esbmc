@@ -1,0 +1,13 @@
+regression/loop-invariants/combined_callee_write_fail
+regression/loop-invariants/combined_kind_pointer_havoc_fail
+regression/loop-invariants/combined_loop_frees
+regression/loop-invariants/combined_loop_frees_fail
+regression/loop-invariants/combined_pointer_targets
+regression/loop-invariants/combined_pointer_write
+regression/loop-invariants/combined_pointer_write_fail
+regression/loop-invariants/combined_uncovered_write_fail
+regression/loop-invariants/combined_write_check_fail
+regression/loop-invariants/value_sets_out_of_bounds_fail
+regression/loop-invariants/value_sets_pointer_havoc
+regression/loop-invariants/value_sets_pointer_havoc_fail
+regression/loop-invariants/value_sets_pointer_targets
