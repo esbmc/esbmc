@@ -1,0 +1,4 @@
+regression/esbmc/wi4_carried_element
+regression/esbmc/wi4_carried_element_fail
+regression/esbmc/wi4_carried_element_literal_fail
+regression/esbmc/wi4_carried_element_twice_fail
