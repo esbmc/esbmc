@@ -1,7 +1,7 @@
 #ifndef __STL_MAP
 #define __STL_MAP
 
-#include <stdlib.h>
+#include <cstdlib>
 
 #include "memory" /* std::allocator, for the Allocator parameter */
 #include "utility"

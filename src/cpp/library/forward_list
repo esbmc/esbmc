@@ -1,7 +1,7 @@
 #ifndef __STL_FORWARD_LIST
 #define __STL_FORWARD_LIST
 
-#include <stdlib.h>
+#include <cstdlib>
 
 #include "definitions.h"
 #include "functional"

@@ -1,7 +1,7 @@
 #ifndef __STL_VECTOR
 #define __STL_VECTOR
 
-#include <stdlib.h>
+#include <cstdlib>
 /* Not required by [vector.syn], but the toolchains this model stands in for
  * make errno visible through <vector>, and code relies on it: nlohmann's
  * lexer sets errno around strtod having included only <vector> and <cstdlib>.

@@ -2,7 +2,7 @@
 #  define __DEVICE_LAUNCH_PARAMETERS_H__
 
 #  include <stddef.h>
-#  include <stdlib.h>
+#  include <cstdlib>
 #  include "vector_types.h"
 
 #  include <pthread.h>
