@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant --max-k-step 8
+^VERIFICATION FAILED$
+^  FAILED +\[main\.assertion\.1\] +line 6 +i is not 2$
+^  FAILED +\[main\.assertion\.2\] +line 9 +i is below 3$
