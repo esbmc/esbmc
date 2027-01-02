@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: w\[1\] != w\[2\]$
+^VERIFICATION FAILED$

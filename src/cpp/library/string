@@ -1858,7 +1858,9 @@ __ESBMC_HIDE:
   __ESBMC_assert(s != NULL, "The parameter must be different than NULL");
   __ESBMC_assert(n <= strlen(s), "basic_string overflow");
   this->_size = (n);
-  strncpy(this->str, s, n);
+  // Ascending, so that s may point into *this.
+  for (size_t i = 0; i < n; i++)
+    this->str[i] = s[i];
   this->str[n] = '\0';
   return *this;
 }

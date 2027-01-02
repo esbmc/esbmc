@@ -1,0 +1,5 @@
+CORE
+main.c
+--restrict-check --multi-property
+^  PASSED .*restrict pointer aliasing$
+^VERIFICATION SUCCESSFUL$
