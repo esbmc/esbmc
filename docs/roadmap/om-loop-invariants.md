@@ -590,7 +590,7 @@ with pointer checks on (`kind_lost_read*`).
   proved at k = 3 and is now `UNKNOWN`, as is one that reads through a pointer in an
   array of structs. No existing test loses a proof: not in `k-induction`,
   `k-induction-parallel`, `loop-invariants`, `termination` and `synth_loop_invariant_*`,
-  nor in the other suites that induct (579 tests, 15 s), nor in 772 C tests that call a string, memory or output function, run with
+  nor in 400 tests of other suites that induct (15 s), nor in 772 C tests that call a string, memory or output function, run with
   `--k-induction --max-k-step 12` (8 s, Bitwuzla only).
 - *Since step 1.* A loop whose condition makes the read, such as `while (*v.p) v.p++`
   over a heap object, was refuted only by the check that step 1 removed
