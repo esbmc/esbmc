@@ -4,8 +4,10 @@
 /*! \defgroup gr_goto_programs Goto programs */
 
 #include <cassert>
+#include <optional>
 #include <ostream>
 #include <set>
+#include <utility>
 #include <vector>
 #include <irep2/irep2_utils.h>
 #include <util/irep/location.h>
@@ -475,6 +477,7 @@ public:
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(other.source_loop),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -511,6 +514,7 @@ public:
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(std::move(other.source_loop)),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -556,6 +560,7 @@ public:
       std::swap(instruction.location_number, location_number);
       std::swap(instruction.loop_number, loop_number);
       std::swap(instruction.pragma_unroll_count, pragma_unroll_count);
+      std::swap(instruction.source_loop, source_loop);
       std::swap(target_number, instruction.target_number);
       std::swap(scope_id, instruction.scope_id);
       std::swap(parent_scope_id, instruction.parent_scope_id);
@@ -603,6 +608,11 @@ public:
 
     //! Pragma-specified unroll count (0 = not specified, UINT_MAX = unlimited)
     unsigned pragma_unroll_count;
+
+    //! The function and index that CBMC names this back edge's loop by, set
+    //! when a CBMC goto-binary is read. Later passes may remove other loops of
+    //! the function or inline it, so neither can be recomputed (#14392).
+    std::optional<std::pair<irep_idt, unsigned>> source_loop;
 
     //! A number to identify branch targets.
     //! This is -1 if it's not a target.

@@ -607,6 +607,8 @@ library models. Both runs verify:
 esbmc file.c --unwind 4 --unwindsetname main:1:11
 ```
 
+When ESBMC reads a CBMC goto-binary, `f:N` is the loop that CBMC calls `f.N`.
+
 A bound of 1 for a loop disables the inductive step of `--k-induction` and of the
 other modes that run it, as the step needs two iterations of every loop.
 
