@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+unsupported Rust get_mut_unchecked in a program with an Rc or Arc of a str or CStr at .*main\.rs:10:
+\A(?![\s\S]*VERIFICATION (?:SUCCESSFUL|FAILED|UNKNOWN))[\s\S]*\Z

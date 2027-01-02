@@ -5896,3 +5896,31 @@ contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for
 too, and in C). Still open from esbmc#14390: a struct as the destination, and `memset` with two targets.
 
 Next: esbmc#14800, a wrong verdict. Then the copy out of the struct buffer in `ptr_rotate_memmove` (`make_contiguous`, 4 crates), which is the struct case of esbmc#14390, and the loop of `extend_with` (`resize`, 4).
+
+### Challenges 26 and 27: `get_mut_unchecked` of slices and `str` (PR vrs/rc-arc-get-mut-unchecked-slice)
+
+Status: done in this PR (`vrs/rc-arc-get-mut-unchecked-slice`, esbmc#14821). Named next by the entry of esbmc#14808. esbmc#14390, ranked first there, was addressed in part by esbmc#14797, which found esbmc#14800.
+
+`Rc::get_mut_unchecked` and `Arc::get_mut_unchecked` are in the lists of unsafe functions of the two challenges. They take a `T: ?Sized` and were rejected for a slice or a `str`; alloc's own bodies run now. Their
+contract wants every other pointer to the value to have its exact type, and std's example of a breach is a write of bytes to an `Rc<[u8]>` made from an `Rc<str>`. ESBMC does not check that a `str` is UTF-8 when it is
+read, so a program that calls the function and has an `Rc`, `Arc` or `Weak` of another type that is a `str` or `CStr` is rejected. Master proves such a program if the bytes are written through a sized type; that is rejected too.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 24 crates: a write through one of two pointers to `[u8]` to `[u128]` or a `str`, read through the other, each with a `_fail` twin. As in the older crates the length is
+any from 1 to the largest that fits in an allocation, and the value holds zeros and one nondeterministic value at a nondeterministic index.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `05089c897` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged, nothing is copied).
+Plain `esbmc main.rs`, 7 GB, 2 jobs beside other runs (Bitwuzla), 3 jobs (Z3):
+
+| Expected verdict (24 new crates) | Master | This PR, Bitwuzla, 60 s | This PR, Z3, 20 s |
+|---|---|---|---|
+| Ch26 `Rc`, 12 crates | 0, rejected | 12 (100%), at most 25.2 s | 0, out of time |
+| Ch27 `Arc`, 12 crates | 0, rejected | 12 (100%), at most 17.7 s | 0, out of time |
+
+None has a wrong verdict. In 120 s (2 jobs) Z3 decides 1 of 4 tried, `Arc` of `u32`, as expected. But for that one the results for any length rest on Bitwuzla alone. CBMC was not run on these crates, for the reason in the entry of esbmc#14614. Kani 0.69.0 agrees with 11 of the 18 new fixtures
+that have a verdict (see `COVERAGE.md`).
+
+**What is proved**, with the allocator `Global`, **with no bound on the length**, for the unsigned integers and two pointers to one value: the write is seen through both, the other elements, the length and the strong
+count stay, and there is no undefined behaviour that ESBMC checks. **What is not.** That no other borrow is active, a `dyn` and a struct with a slice tail, which stay rejected, and a value with more than
+one element that is not zero. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: esbmc#14800, a wrong verdict; then, by the survey of esbmc#14723, the `dyn` forms of the raw-pointer functions (Ch26, Ch27 and Ch29, 24 crates).

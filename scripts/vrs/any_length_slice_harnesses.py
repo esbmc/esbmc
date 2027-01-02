@@ -5,7 +5,8 @@ each with a main.rs.
 
 `*_from_*` makes an `Rc`, `Arc` or `Box` of a slice of each primitive type,
 `*_vec_*` of a `Vec`, and `*_uninit_*` calls `new_uninit_slice`. `*_raw_*` passes the
-pointer of an `Rc`, `Arc` or `Box` to one of the functions that take one. The length is
+pointer of an `Rc`, `Arc` or `Box` to one of the functions that take one.
+`*_get_mut_unchecked_*` writes through one of two pointers to a slice or `str`. The length is
 nondeterministic, from 1 to the largest one that fits in an allocation. The
 source holds zeros and one nondeterministic value at a nondeterministic index,
 and the assertions are on a nondeterministic index, so there is no loop and no
@@ -203,6 +204,26 @@ def box_raw():
                 yield f"box_raw_{name}_{kind}{suffix}", source.replace("TYPE", rust_type)
 
 
+def get_mut_unchecked(owner):
+    """The crates that write to a shared `owner<[T]>` or `owner<str>` and read the other pointer."""
+    write = "let s = r.clone();\n    "
+    write += f"let m = unsafe {{ {owner}::get_mut_unchecked(&mut r) }};\n    "
+    make = f"let y = esbmc::any_TYPE();\n    let mut r: {owner}<[TYPE]> = {owner}::from(v);\n    "
+    counts = f" && s.len() == n && {owner}::strong_count(&s) == 2"
+    cases = [(t, make + write + "m[j] = y;", "s[i] OP (if i == j { y } else { 0 })", t)
+             for t in TYPES[:5]]
+    text = f"let mut r: {owner}<str> = {owner}::from(t);\n    "
+    cases.append(("str", STR + text + write + "m[j..j + 1].make_ascii_uppercase();",
+                  "s.as_bytes()[i] OP v[i].to_ascii_uppercase()", "u8"))
+    for kind, body, condition, rust_type in cases:
+        for suffix, op in (("", "=="), ("_fail", "!=")):
+            source = "#![feature(get_mut_unchecked)]\n" + SOURCE + f"    {body}\n"
+            source += f"    assert!({condition.replace('OP', op)}{counts});\n}}\n"
+            source = source.replace("LENGTH", LENGTH).replace("PATH", OWNERS[owner])
+            yield (f"{owner.lower()}_get_mut_unchecked_{kind}{suffix}",
+                   source.replace("TYPE", rust_type))
+
+
 def crates():
     for owner, path in OWNERS.items():
         shared = f"{owner}::get_mut(&mut r).unwrap()"
@@ -229,6 +250,8 @@ def crates():
                     source = source.replace(key, value)
                 yield f"{owner.lower()}_{name}{suffix}", source
         yield from operations(owner)
+        if owner != "Box":
+            yield from get_mut_unchecked(owner)
     yield from box_raw()
 
 
