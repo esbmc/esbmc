@@ -129,14 +129,15 @@ static void report_no_answer(int pipe_fd, resultt &r, uint64_t k)
 }
 
 /** Whether a base-case run found a bug. Records \p k in \p r if the run refuted
- *  the base case. A run that the solver did not decide (#8044), or that only
- *  refutes the loop-invariant abstraction (#7516), does neither. */
+ *  the base case. A run that the solver did not decide (#8044), that checked no
+ *  LTL property (#14765), or that only refutes the loop-invariant abstraction
+ *  (#7516), does neither. */
 static bool
 base_case_found_bug(smt_resultt res, const bmct &bmc, uint64_t k, resultt &r)
 {
   if (bmc.violates_only_the_abstraction())
     return false;
-  if (res == P_UNSATISFIABLE)
+  if (res == P_UNSATISFIABLE && !bmc.ltl_uninstrumented)
     r.refuted_k = k;
   return res == P_SATISFIABLE;
 }
@@ -624,8 +625,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       if (options.get_bool_option("disable-forward-condition"))
         break;
 
-      // Send information to parent if no bug was found
-      if (res == P_UNSATISFIABLE)
+      // Send information to parent if no bug was found. A run that checked no
+      // LTL property finds none either (#14765).
+      if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
         r.k = k_step;
 
@@ -697,8 +699,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       if (options.get_bool_option("disable-inductive-step"))
         break;
 
-      // Send information to parent if no bug was found
-      if (res == P_UNSATISFIABLE)
+      // Send information to parent if no bug was found. A run that checked no
+      // LTL property finds none either (#14765).
+      if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
         r.k = k_step;
 
