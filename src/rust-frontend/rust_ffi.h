@@ -289,7 +289,9 @@ enum class rust_opt : uint32_t
   has_tag = 120,
   // lhs, a pointer to the value of an Rc or Arc, `variant` bytes after the
   // strong count, which must not be zero. Asserted.
-  rc_strong = 121
+  rc_strong = 121,
+  // Whether the raw pointers lhs and rhs point into one object.
+  same_object = 122
 };
 
 template <typename T>
@@ -336,7 +338,8 @@ struct rust_validityt
 // in pointee. An enum has its discriminant type as field 0 and the payload
 // struct of variant v as field v + 1, with one discriminant per variant as two
 // words: bits 0 to 63, then bits 64 to 127.
-// The discriminant type of an enum without variants is the unit type.
+// The discriminant type of an enum without variants is the unit type, and so is
+// that of an enum without a tag, as only its variant `untagged` has values.
 // offsets, if not empty, are rustc's byte offsets of the fields of a tuple,
 // struct or enum, which is then length bytes long. The payloads of such an enum
 // all start at one offset and span the rest of it, if they have a sized field.
