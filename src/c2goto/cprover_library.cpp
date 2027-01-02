@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <goto-programs/goto_binary_reader.h>
+#include <util/arith/arith_tools.h>
 #include <util/expr/expr_util.h>
 #include <util/irep/std_expr.h>
 #include <util/symtab/context.h>
@@ -14,10 +15,14 @@
 #include <util/base/time_stopping.h>
 #include <util/irep/migrate.h>
 #include <util/lang/c_link.h>
+#include <util/lang/c_types.h>
 #include <util/config/config.h>
 #include <util/lang/language.h>
 #include <goto-programs/goto_functions.h>
+#include <algorithm>
 #include <list>
+#include <map>
+#include <optional>
 #include <unordered_set>
 
 #ifdef ENABLE_PYTHON_FRONTEND
@@ -715,14 +720,119 @@ void assert_no_pruned_calls(const goto_functionst &functions)
     }
 }
 
+static exprt nondet_value(const typet &type, const namespacet &ns)
+{
+  exprt value("sideeffect", get_complete_type(type, ns));
+  value.statement("nondet");
+  return value;
+}
+
 /// Gives @p symbol a nondeterministic initial value.
 static void set_nondet_value(symbolt &symbol, const namespacet &ns)
 {
-  exprt value("sideeffect", get_complete_type(symbol.get_type(), ns));
-  value.statement("nondet");
-  symbol.set_value(value);
+  symbol.set_value(nondet_value(symbol.get_type(), ns));
   // No harness feeds this value, so it is not a test input (#10132).
   symbol.location.set("#decl_nondet", true);
+}
+
+/// Adds an object of the model with unknown contents to @p context.
+static symbolt &add_nondet_object(
+  contextt &context,
+  const std::string &name,
+  const typet &type,
+  const locationt &location)
+{
+  symbolt object;
+  object.name = name;
+  object.id = "c:@" + name;
+  object.set_type(type);
+  object.location = location;
+  object.static_lifetime = true;
+  object.lvalue = true;
+  set_nondet_value(object, namespacet(context));
+  symbolt *added = nullptr;
+  context.move(object, added);
+  return *added;
+}
+
+/// The pointers of glibc's FILE into its buffer. The offset of each is the sum
+/// of the listed steps, so that base <= next character <= end in every area.
+static const std::map<std::string, std::vector<unsigned>> stream_pointers = {
+  {"_IO_read_base", {0}},
+  {"_IO_read_ptr", {0, 1}},
+  {"_IO_read_end", {0, 1, 2}},
+  {"_IO_write_base", {3}},
+  {"_IO_write_ptr", {3, 4}},
+  {"_IO_write_end", {3, 5}},
+  {"_IO_buf_base", {6}},
+  {"_IO_buf_end", {6, 7}},
+  {"_IO_save_base", {8}},
+  {"_IO_backup_base", {8, 9}},
+  {"_IO_save_end", {8, 9, 10}}};
+
+/// The initial value of a standard stream of type @p file, glibc's FILE: what
+/// the program did to the stream before is unknown, but its buffer pointers
+/// point into one buffer, and those of an area that is not in use are NULL.
+static exprt stream_value(
+  contextt &context,
+  const std::string &name,
+  const struct_typet &file,
+  const locationt &location)
+{
+  const unsigned int step_limit = 1U << 20; // must be a power of 2
+  const typet step_type = size_type();
+  const exprt limit = from_integer(step_limit, step_type);
+  const exprt mask = from_integer(step_limit - 1, step_type);
+  const exprt steps = symbol_expr(add_nondet_object(
+    context,
+    name + "_steps",
+    array_typet(step_type, from_integer(11, index_type())),
+    location));
+  const exprt buffer = symbol_expr(add_nondet_object(
+    context,
+    name + "_buffer",
+    array_typet(char_type(), from_integer(3 * step_limit, index_type())),
+    location));
+  const exprt start =
+    gen_address_of(index_exprt(buffer, gen_zero(index_type()), char_type()));
+  const auto step = [&](unsigned int i) {
+    return index_exprt(steps, from_integer(i, index_type()), step_type);
+  };
+
+  const namespacet ns(context);
+  struct_exprt value(file);
+  for (const auto &member : file.components())
+  {
+    const auto pointer = stream_pointers.find(id2string(member.get_name()));
+    if (pointer == stream_pointers.end() || !member.type().is_pointer())
+    {
+      value.copy_to_operands(nondet_value(member.type(), ns));
+      continue;
+    }
+    // Written so that it makes no claim about bounds or an overflow.
+    exprt address = start;
+    for (const unsigned int i : pointer->second)
+      address = binary_exprt(
+        address,
+        exprt::plus,
+        binary_exprt(step(i), "bitand", mask, step_type),
+        start.type());
+    const exprt in_use =
+      binary_relation_exprt(step(pointer->second.front()), "<", limit);
+    value.copy_to_operands(if_exprt(
+      in_use, typecast_exprt(address, member.type()), gen_zero(member.type())));
+  }
+  return value;
+}
+
+/// Whether @p type is a struct with a buffer pointer of glibc's FILE.
+static bool has_stream_pointers(const typet &type)
+{
+  return type.is_struct() &&
+         std::ranges::any_of(
+           to_struct_type(type).components(), [](const auto &member) {
+             return stream_pointers.contains(id2string(member.get_name()));
+           });
 }
 
 /// Points each standard stream that the program declares and does not define
@@ -746,18 +856,17 @@ static void define_standard_streams(contextt &context)
     const bool opaque = followed.incomplete() || followed.is_empty() ||
                         followed.id() == "incomplete_struct";
 
-    symbolt object;
-    object.name = "__ESBMC_" + name;
-    object.id = "c:@__ESBMC_" + name;
-    object.set_type(opaque ? char_type() : file);
-    object.location = stream->location;
-    object.static_lifetime = true;
-    object.lvalue = true;
-    set_nondet_value(object, ns);
-    symbolt *added = nullptr;
-    context.move(object, added);
+    const std::string object_name = "__ESBMC_" + name;
+    std::optional<exprt> value;
+    if (has_stream_pointers(followed))
+      value = stream_value(
+        context, object_name, to_struct_type(followed), stream->location);
+    symbolt &object = add_nondet_object(
+      context, object_name, opaque ? char_type() : file, stream->location);
+    if (value)
+      object.set_value(*value);
 
-    exprt address = gen_address_of(symbol_expr(*added));
+    exprt address = gen_address_of(symbol_expr(object));
     if (opaque)
       address = typecast_exprt(address, stream->get_type());
     stream->set_value(address);
