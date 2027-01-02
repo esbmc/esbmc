@@ -54,7 +54,7 @@ jobs:
         key: vcpkg-archives-2026.07.29-${{ hashFiles('scripts/build.ps1') }}
         restore-keys: vcpkg-archives-2026.07.29-
     - name: Configure ESBMC
-      run: ./scripts/build.ps1
+      run: ./scripts/build.ps1 -Testing ${{ inputs.testing && 'On' || 'Off' }}
     # Default: upload the raw build folder under the fixed name release.yml downloads.
     - name: Upload build artifact
       if: ${{ !inputs.canon-names }}
