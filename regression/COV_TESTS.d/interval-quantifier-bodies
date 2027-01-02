@@ -1,0 +1,7 @@
+regression/esbmc/interval_quantifier_forall_fail
+regression/esbmc/interval_quantifier_exists
+regression/esbmc/interval_quantifier_array_fail
+regression/esbmc/interval_quantifier_overflow_check_fail
+regression/esbmc/interval_quantifier_nested_fail
+regression/esbmc/interval_quantifier_assume_fail
+regression/esbmc/interval_quantifier_pointer_fail

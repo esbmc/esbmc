@@ -1341,6 +1341,9 @@ bool goto_symex_statet::constant_propagation_reference(
   }
   else if (is_constant_string2t(expr))
     return true;
+  // The Python frontend makes a str literal a constant array.
+  if (is_constant_array2t(expr))
+    return constant_propagation(expr);
 
   return false;
 }

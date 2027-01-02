@@ -230,15 +230,24 @@ bool assigns_array_to_pointer(const expr2tc &expr)
          is_array_type(to_code_assign2t(expr).source->type);
 }
 
-/// A declaration whose initialiser is an array while its own type is not.
-bool declares_scalar_from_array(const expr2tc &expr)
+/// An integer and a pointer, in either order.
+bool is_int_pointer_pair(const type2tc &a, const type2tc &b)
+{
+  return (is_bv_type(a) && is_pointer_type(b)) ||
+         (is_pointer_type(a) && is_bv_type(b));
+}
+
+/// A declaration of a scalar whose initialiser is an array, or of an integer
+/// whose initialiser is a pointer, or the reverse.
+bool needs_decl_init_cast(const expr2tc &expr)
 {
   if (!is_code_decl2t(expr))
     return false;
 
   const code_decl2t &d = to_code_decl2t(expr);
-  return !is_nil_expr(d.init) && is_array_type(d.init->type) &&
-         !is_array_type(expr->type);
+  return !is_nil_expr(d.init) &&
+         ((is_array_type(d.init->type) && !is_array_type(expr->type)) ||
+          is_int_pointer_pair(expr->type, d.init->type));
 }
 
 /// An assignment whose source is a bare code-typed designator.
@@ -689,7 +698,7 @@ void python_adjust::adjust_expr(expr2tc &expr)
       address_of2tc(pointee, index2tc(elem, a.source, gen_zero(index_type2())));
     expr = code_assign2tc(a.target, decayed, a.location);
   }
-  else if (declares_scalar_from_array(expr))
+  else if (needs_decl_init_cast(expr))
   {
     // A declaration whose initialiser is an array but whose type is not: a
     // Python list element is stored as a pointer-sized integer, so appending a
@@ -698,8 +707,10 @@ void python_adjust::adjust_expr(expr2tc &expr)
     // c_typecastt::do_typecast, then the integer conversion -- and left as a
     // bare array the declaration and its value reach the solver with different
     // sorts, which bitwuzla rejects as "terms with mismatching sort"
-    // (docs/roadmap/scope-python-irep2.md §1). This is clang_c_adjust_irep2's
-    // adjust_decl_init narrowed to the one shape the Python converter builds.
+    // (docs/roadmap/scope-python-irep2.md §1). Appending a list declares
+    // `signed long v = y` from a pointer in the same way. This is
+    // clang_c_adjust_irep2's adjust_decl_init narrowed to the shapes the Python
+    // converter builds.
     decay_scalar_decl_init(expr, ns);
   }
   else if (assigns_code_designator(expr))
@@ -783,20 +794,14 @@ void python_adjust::adjust_expr(expr2tc &expr)
              is_bool_type(t);
     };
 
-    // A pointer-sized integer bound to a pointer, or the reverse: the Python
-    // list model stores an element as `signed long` and reads it back as a
-    // pointer. Legacy's gen_typecast emits the integer<->pointer cast; without
-    // it symex renames an integer value into a pointer-typed symbol and aborts
-    // (github_3866).
-    auto int_ptr_pair = [](const type2tc &t, const type2tc &u) {
-      return is_bv_type(t) && is_pointer_type(u);
-    };
-
+    // The int-pointer pair: the Python list model stores an element as `signed
+    // long` and reads it back as a pointer. Legacy's gen_typecast emits the
+    // integer<->pointer cast; without it symex renames an integer value into a
+    // pointer-typed symbol and aborts (github_3866).
     if (
       (numeric(a.target->type) && numeric(a.source->type)) ||
       (is_bool_type(a.target->type) && is_pointer_type(a.source->type)) ||
-      int_ptr_pair(a.target->type, a.source->type) ||
-      int_ptr_pair(a.source->type, a.target->type))
+      is_int_pointer_pair(a.target->type, a.source->type))
     {
       expr2tc source = a.source;
       c_implicit_typecast(source, a.target->type, ns);

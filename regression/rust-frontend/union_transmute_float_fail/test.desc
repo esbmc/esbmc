@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ u\.f \} != 1\.5$
+^VERIFICATION FAILED$
