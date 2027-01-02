@@ -44,7 +44,7 @@ smt_solver_baset *create_new_yices_solver(
 }
 
 yices_convt::yices_convt(const namespacet &ns, const optionst &options)
-  : smt_solver_baset(ns, options), array_iface(false, false), fp_convt(this)
+  : smt_solver_baset(ns, options), array_iface(true, false), fp_convt(this)
 {
   yices_init();
 
