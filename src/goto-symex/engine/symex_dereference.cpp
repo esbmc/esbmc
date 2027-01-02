@@ -159,7 +159,8 @@ static bool is_element_access(const type2tc &type, const expr2tc &descriptor)
 
 void symex_dereference_statet::get_value_set(
   const expr2tc &expr,
-  value_setst::valuest &value_set)
+  value_setst::valuest &value_set,
+  bool may_fold)
 {
   const expr2tc pointer = goto_symex.split_rewrite(expr);
   state.value_set.get_value_set(pointer, value_set, true);
@@ -167,7 +168,7 @@ void symex_dereference_statet::get_value_set(
   // Only for whole-element reads of arrays: a known offset into an aggregate,
   // or one cutting across elements, takes dereference paths that the symbolic
   // offset has kept out of reach, and the latter slows the solver.
-  if (!is_pointer_type(pointer))
+  if (!may_fold || !is_pointer_type(pointer))
     return;
   const type2tc &type = to_pointer_type(pointer->type).subtype;
   if (

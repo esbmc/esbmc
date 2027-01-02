@@ -412,8 +412,9 @@ static void generate_symbol_deps(
 
 /// Models later passes look up by name, which no expression in the user of them
 /// mentions: the byte loops symex's memory intrinsics fall back to, the
-/// function mutex_kind() reads the mutex type from, and the dispatcher
-/// remove_exceptions calls once a program has set its own unexpected handler.
+/// function mutex_kind() reads the mutex type from, the dispatcher
+/// remove_exceptions calls once a program has set its own unexpected handler,
+/// and the checks add_restrict_assertions calls.
 static void add_by_name_deps(
   const contextt &library,
   std::multimap<irep_idt, irep_idt> &deps)
@@ -421,6 +422,10 @@ static void add_by_name_deps(
   for (const std::string name :
        {"memcpy", "memmove", "memset", "memcmp", "memchr"})
     deps.emplace("c:@F@__ESBMC_" + name, "c:@F@__" + name + "_impl");
+
+  if (config.options.get_bool_option("restrict-check"))
+    for (const std::string name : {"strncpy", "strncat"})
+      deps.emplace("c:@F@" + name, "c:@F@__" + name + "_restrict_check");
 
   library.foreach_operand([&deps](const symbolt &s) {
     if (has_prefix(id2string(s.id), "c:@F@pthread_mutex_"))
