@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: !shown\.0\.get\(\)
+^VERIFICATION FAILED$

@@ -1,5 +1,5 @@
-fn show(_d: &dyn std::fmt::Debug) {}
+fn show(_d: &dyn std::fmt::Pointer) {}
 
 fn main() {
-    show(&1u8);
+    show(&&1u8);
 }

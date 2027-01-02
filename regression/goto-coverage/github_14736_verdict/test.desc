@@ -1,0 +1,4 @@
+CORE
+main.c
+--incremental-context-bound
+^VERIFICATION SUCCESSFUL$

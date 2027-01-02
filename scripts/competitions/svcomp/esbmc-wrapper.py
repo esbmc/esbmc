@@ -536,8 +536,8 @@ def partial_order_command_line(command_line, strat):
           + "--partial-order --memlimit " + PARTIAL_ORDER_MEMLIMIT + " ")
 
 
-def partial_order_verdict(output, prop):
-  """A TRUE or FALSE verdict from the --partial-order run, or None for anything
+def conclusive_verdict(output, prop):
+  """A TRUE or FALSE verdict from a round of its own, or None for anything
   else (a rejected task, a timeout, running out of memory or a crash)."""
   res = parse_result(output, prop)
   return res if res == Result.success or Result.is_fail(res) else None
@@ -555,7 +555,7 @@ def verify_partial_order(requested, command_line, strat, prop, benchmark, witnes
   if po_command_line is None:
     return None
   output = run(po_command_line, partial_order_timeout(time_limit))
-  return partial_order_verdict(output.decode(), prop)
+  return conclusive_verdict(output.decode(), prop)
 
 
 def python_exception_flags(prop):
@@ -722,6 +722,14 @@ SHALLOW_TIMEOUT = 60
 SHALLOW_MEMLIMIT = "4g"
 SHALLOW_SEARCH = "--k-step 1 --max-k-step 2 "
 
+# valid-memsafety then runs as the main command does, but at k = 1, 3, 13, 53, 213
+# instead of 1, 3, 5, ..., so a loop over a buffer of 200 bytes ends after five
+# rounds. The main command still follows: a larger k can skip the bound at which
+# a task is easy (#13693). Wall-clock seconds and memory cap for that round.
+LARGE_STEP_TIMEOUT = 90
+LARGE_STEP_MEMLIMIT = "4g"
+LARGE_STEP_SEARCH = "--k-step 1 --k-step-factor 4 "
+
 # An ESBMC without #13363 labels a memory-safety witness as a reach_error one
 # unless it runs with --memory-leak-check.
 WITNESS_SPECIFICATIONS = (
@@ -804,6 +812,18 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
   return res if keep else None
+
+
+def verify_with_large_steps(command_line, prop, witness_path, time_limit):
+  """The verdict of a valid-memsafety task with k growing by a factor, or None.
+  Every check and unwinding assertion of the main command is kept, so TRUE is a
+  proof here too."""
+  if prop != Property.memory or witness_path:
+    return None
+  command_line = (command_line.replace("--k-step 2 ", LARGE_STEP_SEARCH)
+                  + "--memlimit " + LARGE_STEP_MEMLIMIT + " ")
+  output = run(command_line, min(LARGE_STEP_TIMEOUT, time_limit // 4))
+  return conclusive_verdict(output.decode(), prop)
 
 
 def violated_at_small_bound(command_line, strat, prop, benchmark, witness, witness_path,
@@ -1405,6 +1425,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     return result
   result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
                                      witness_name(benchmark, esbmc_ci), witness_path)
+  if result:
+    return result
+  result = verify_with_large_steps(esbmc_command_line, prop, witness_path, time_limit)
   if result:
     return result
   if violated_at_small_bound(esbmc_command_line, strat, prop, benchmark,
