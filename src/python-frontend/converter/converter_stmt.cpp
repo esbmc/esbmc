@@ -1384,7 +1384,7 @@ void python_converter::read_str_variable(
     if (!decays && lhs.id() != "member")
       adopt_array_type(symbol, lhs, rhs, takes_other_strs(symbol, rhs.type()));
   }
-  if (decays && rhs.type().is_array())
+  if (lhs.type().is_pointer() && rhs.type().is_array())
     rhs =
       string_handler_.get_array_base_address(detach_argument(ast_node, rhs));
 }
