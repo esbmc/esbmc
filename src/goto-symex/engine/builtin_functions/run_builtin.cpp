@@ -262,7 +262,7 @@ bool goto_symext::run_builtin(
   // va_start/va_copy are kept in the GOTO program purely so that symex can
   // track which va_lists have been initialised, and where each reads; a
   // va_arg on an unstarted va_list is then flagged in symex_va_arg.
-  if (symname == "c:@F@__builtin_va_start" && !func_call.operands.empty())
+  if (is_va_start(symname) && !func_call.operands.empty())
   {
     va_list_start(func_call.operands[0]);
     return true;

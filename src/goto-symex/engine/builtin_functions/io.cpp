@@ -122,7 +122,9 @@ bool goto_symext::recover_va_list_args(
       const code_function_call2t &fc = to_code_function_call2t(insn.code);
       if (mentions_symbol(fc.ret, ap_id))
         return false;
-      if (is_symbol_named(fc.function, "c:@F@__builtin_va_start"))
+      if (
+        is_symbol2t(fc.function) &&
+        is_va_start(to_symbol2t(fc.function).thename))
         continue;
       if (is_symbol_named(fc.function, "c:@F@__builtin_va_copy"))
       {

@@ -2171,7 +2171,8 @@ void goto_convertt::do_function_call_symbol(
       t->location = function.location();
     }
   }
-  else if (base_name == "__builtin_va_start")
+  else if (
+    base_name == "__builtin_va_start" || base_name == "__builtin_c23_va_start")
   {
     // For Clang fontend, no assignment is needed
     // just check the type
