@@ -152,25 +152,39 @@ static void throw_negative_integer_power_error()
     "ValueError: Integers to negative integer powers are not allowed");
 }
 
+/// Whether an out-of-range numpy integer result is checked at all: the two
+/// overflow flags have always checked both ends of the dtype here.
 static bool overflow_checks_enabled()
 {
   return config.options.get_bool_option("overflow-check") ||
          config.options.get_bool_option("unsigned-overflow-check");
 }
 
+/// Whether a result below the minimum is checked for @p is_unsigned: included
+/// in the overflow flags, or asked for by the flag of its own signedness.
+static bool underflow_checks_enabled(bool is_unsigned)
+{
+  return overflow_checks_enabled() ||
+         config.options.get_bool_option(
+           is_unsigned ? "unsigned-underflow-check" : "signed-underflow-check");
+}
+
 static void emit_numpy_overflow_assertion(
   python_converter &converter,
   const nlohmann::json &call,
-  const symbol_id &function_id)
+  const symbol_id &function_id,
+  bool underflow,
+  bool check)
 {
-  if (!overflow_checks_enabled())
+  if (!check)
     return;
 
   // V.3: build the always-fail overflow assert condition in IREP2.
   code_assertt overflow_assert(migrate_expr_back(gen_false_expr()));
   overflow_assert.location() = converter.get_location_from_decl(call);
   overflow_assert.location().comment(
-    "Integer overflow detected in " + function_id.get_function() + "() call");
+    "Integer " + std::string(underflow ? "underflow" : "overflow") +
+    " detected in " + function_id.get_function() + "() call");
   converter.add_instruction(overflow_assert);
 }
 
@@ -5944,14 +5958,6 @@ size_t numpy_call_expr::get_dtype_size() const
   if (!parsed || parsed->kind == numpy_dtypet::kindt::string)
     throw std::runtime_error("Unsupported dtype value: " + dtype);
   return parsed->bits;
-}
-
-size_t count_effective_bits(const std::string &binary)
-{
-  size_t first_one = binary.find('1');
-  if (first_one == std::string::npos)
-    return 1;
-  return binary.size() - first_one;
 }
 
 // Any double within `radius` of `exact`, the result a LAPACK routine may
@@ -15487,15 +15493,39 @@ static BigInt wrap_integer(BigInt value, std::size_t bits, bool is_unsigned)
   return value;
 }
 
-void numpy_call_expr::report_integer_overflow()
+void numpy_call_expr::report_integer_overflow(bool underflow, bool check)
 {
+  const std::string kind = underflow ? "underflow" : "overflow";
   log_warning(
-    "{}:{}: Integer overflow detected in {}() call. Consider using a larger "
+    "{}:{}: Integer {} detected in {}() call. Consider using a larger "
     "integer type.",
     converter_.current_python_file,
     call_["end_lineno"].get<int>(),
+    kind,
     function_id_.get_function());
-  emit_numpy_overflow_assertion(converter_, call_, function_id_);
+  emit_numpy_overflow_assertion(
+    converter_, call_, function_id_, underflow, check);
+}
+
+// @p exact stored in the integer dtype: wrapped, with a value outside it
+// reported. Every dtype's minimum is <= 0 and its maximum >= 0, so the sign
+// tells which end was crossed.
+exprt numpy_call_expr::integer_in_dtype(const BigInt &exact, const typet &t)
+{
+  const std::string dtype = get_dtype();
+  const bool is_unsigned = !dtype.empty() && dtype[0] == 'u';
+  const BigInt wrapped = wrap_integer(exact, get_dtype_size(), is_unsigned);
+  if (wrapped != exact)
+  {
+    const bool underflow = exact < 0;
+    report_integer_overflow(
+      underflow,
+      underflow ? underflow_checks_enabled(is_unsigned)
+                : overflow_checks_enabled());
+  }
+  exprt value = from_integer(wrapped, t);
+  value.cformat(integer2string(wrapped));
+  return value;
 }
 
 // The type a scalar call with `dtype=` produces, recorded on the assigned
@@ -15518,10 +15548,7 @@ std::optional<exprt> numpy_call_expr::fold_scalar_binary(
   const numeric_value &rhs,
   const typet &t)
 {
-  const std::string dtype = get_dtype();
-  const std::size_t bits = get_dtype_size();
-  const bool is_unsigned = !dtype.empty() && dtype[0] == 'u';
-  if (is_numpy_integer_dtype(dtype))
+  if (is_numpy_integer_dtype(get_dtype()))
   {
     const std::optional<BigInt> exact =
       lhs.is_int && rhs.is_int
@@ -15529,12 +15556,7 @@ std::optional<exprt> numpy_call_expr::fold_scalar_binary(
         : std::nullopt;
     if (!exact)
       return std::nullopt;
-    const BigInt wrapped = wrap_integer(*exact, bits, is_unsigned);
-    if (wrapped != *exact)
-      report_integer_overflow();
-    exprt folded = from_integer(wrapped, t);
-    folded.cformat(integer2string(wrapped));
-    return folded;
+    return integer_in_dtype(*exact, t);
   }
   if (function == "power")
     return bounded_math(converter_, call_)
@@ -15577,23 +15599,28 @@ exprt numpy_call_expr::unfolded_scalar_binary(
     wide.type() = t;
     return wide;
   }
-  if (
-    overflow_checks_enabled() &&
-    !is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
+  if (!is_floatbv_type(python_expr::scalar_probe_type(wide.type())))
   {
     const std::size_t bits = get_dtype_size();
     const bool is_unsigned = is_unsignedbv_type(kind);
-    const BigInt low = is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1);
-    const BigInt high =
-      is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1;
-    code_assertt fits(and_exprt(
-      binary_relation_exprt(wide, ">=", from_integer(low, wide.type())),
-      binary_relation_exprt(wide, "<=", from_integer(high, wide.type()))));
-    fits.location() = converter_.get_location_from_decl(call_);
-    fits.location().comment(
-      "Integer overflow detected in " + function_id_.get_function() +
-      "() call");
-    converter_.add_instruction(fits);
+    auto add_bound_check =
+      [&](const BigInt &bound, const char *relation, const char *kind_name) {
+        code_assertt fits(binary_relation_exprt(
+          wide, relation, from_integer(bound, wide.type())));
+        fits.location() = converter_.get_location_from_decl(call_);
+        fits.location().comment(
+          "Integer " + std::string(kind_name) + " detected in " +
+          function_id_.get_function() + "() call");
+        converter_.add_instruction(fits);
+      };
+    if (overflow_checks_enabled())
+      add_bound_check(
+        is_unsigned ? BigInt::power2(bits) - 1 : BigInt::power2(bits - 1) - 1,
+        "<=",
+        "overflow");
+    if (underflow_checks_enabled(is_unsigned))
+      add_bound_check(
+        is_unsigned ? BigInt(0) : -BigInt::power2(bits - 1), ">=", "underflow");
   }
   return typecast_exprt(wide, t);
 }
@@ -17423,47 +17450,19 @@ exprt numpy_call_expr::get()
 
     exprt expr = create_expr_from_call();
 
-    auto dtype_size(get_dtype_size());
-    if (dtype_size)
-    {
-      typet t = get_typet_from_dtype();
-      if (converter_.current_lhs)
-      {
-        // Update variable (lhs)
-        converter_.current_lhs->type() = t;
-        converter_.update_symbol(*converter_.current_lhs);
-
-        // Update rhs expression
-        expr.type() = converter_.current_lhs->type();
-
-        // Update all operands' types safely
-        for (auto &operand : expr.operands())
-          operand.type() = expr.type();
-
-        std::string value_str = expr.value().as_string();
-        size_t value_size = count_effective_bits(value_str);
-
-        if (value_size > dtype_size)
-        {
-          log_warning(
-            "{}:{}: Integer overflow detected in {}() call. Consider using a "
-            "larger integer type.",
-            converter_.current_python_file,
-            call_["end_lineno"].get<int>(),
-            function_id_.get_function());
-          emit_numpy_overflow_assertion(converter_, call_, function_id_);
-        }
-
-        if (!expr.value().empty())
-        {
-          auto length = value_str.length();
-          expr.value(value_str.substr(length - dtype_size));
-          value_str = expr.value().as_string();
-          expr.cformat(std::to_string(std::stoll(value_str, nullptr, 2)));
-        }
-      }
-    }
-
+    const typet t = scalar_dtype_result();
+    if (t.id().empty())
+      return expr;
+    // Operands resolved to literals fold to a constant of the operation's
+    // own type, which still holds the exact result.
+    BigInt exact;
+    if (is_numpy_integer_dtype(get_dtype()) && !to_integer(expr, exact))
+      return integer_in_dtype(exact, t);
+    if (expr.is_constant())
+      return typecast_exprt(expr, t);
+    expr.type() = t;
+    for (auto &operand : expr.operands())
+      operand.type() = t;
     return expr;
   }
 

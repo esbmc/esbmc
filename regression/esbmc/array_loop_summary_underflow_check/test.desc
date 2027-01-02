@@ -1,0 +1,5 @@
+CORE
+main.c
+--no-standard-checks --signed-underflow-check
+^VERIFICATION FAILED$
+arithmetic underflow on sub

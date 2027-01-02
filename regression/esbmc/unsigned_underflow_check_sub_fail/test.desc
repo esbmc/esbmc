@@ -1,0 +1,5 @@
+CORE
+main.c
+--unsigned-underflow-check
+^VERIFICATION FAILED$
+arithmetic underflow on sub

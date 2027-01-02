@@ -685,9 +685,10 @@ bool regime_admits_counter(
     return false;
 
   // goto_check instruments the guards this pass emits, and
-  // --unsigned-overflow-check widens what it instruments to unsigned
-  // arithmetic as well, leaving no integer type the closed form could be
-  // emitted at without inventing claims. Decline outright.
+  // --unsigned-overflow-check and --unsigned-underflow-check widen what it
+  // instruments to unsigned arithmetic as well, leaving no integer type the
+  // closed form could be emitted at without inventing claims. Decline
+  // outright.
   if (overflow.unsigned_arith)
     return false;
 

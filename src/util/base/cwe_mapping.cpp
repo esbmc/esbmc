@@ -104,6 +104,8 @@ const std::vector<entry_t> &rules_table()
        {"cast-arithmetic-overflow", "Cast arithmetic overflow", {190, 191}}},
       {"arithmetic overflow",
        {"arithmetic-overflow", "Arithmetic overflow", {190, 191}}},
+      {"arithmetic underflow",
+       {"arithmetic-underflow", "Arithmetic underflow", {191}}},
       {"division by zero", {"division-by-zero", "Division by zero", {369}}},
       {"NaN on", {"nan", "NaN result", {681}}},
       {"undefined behavior on shift operation",

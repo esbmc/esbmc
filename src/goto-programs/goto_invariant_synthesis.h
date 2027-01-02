@@ -10,11 +10,12 @@
 /// never wrote.
 struct overflow_checkst
 {
-  /// --overflow-check: signed arithmetic is instrumented.
+  /// Signed arithmetic is instrumented: --overflow-check or
+  /// --signed-underflow-check.
   bool signed_arith = false;
-  /// --unsigned-overflow-check: unsigned arithmetic is instrumented too
-  /// (goto_check.cpp, `enable_unsigned_overflow_check`). Under it no integer
-  /// type is safe to emit the closed form at, so synthesis declines outright.
+  /// Unsigned arithmetic is instrumented too: --unsigned-overflow-check or
+  /// --unsigned-underflow-check. Under it no integer type is safe to emit the
+  /// closed form at, so synthesis declines outright.
   bool unsigned_arith = false;
 };
 

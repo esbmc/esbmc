@@ -1,0 +1,4 @@
+CORE
+main.py
+--incremental-bmc --unsigned-underflow-check
+^VERIFICATION SUCCESSFUL$
