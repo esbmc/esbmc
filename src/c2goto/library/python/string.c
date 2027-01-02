@@ -1300,9 +1300,9 @@ __ESBMC_HIDE:;
     k++;
   }
   buf[tok_len] = '\0';
-  items[*count].value = buf;
-  items[*count].type_id = 0;
-  items[*count].size = tok_len + 1;
+  // One store: field by field at a symbolic index, each field is a whole
+  // array update, and the symbolic split solves several times slower.
+  items[*count] = (PyObject){buf, 0, 0, tok_len + 1};
   (*count)++;
 }
 
