@@ -1,0 +1,6 @@
+CORE
+main.c
+--partial-order --spin-loop-reduction --data-races-check-only --incremental-bmc --unlimited-k-steps
+^--spin-loop-reduction replaced 1 loops$
+^  FAILED .* R/W data race on c:@hint$
+^VERIFICATION FAILED$

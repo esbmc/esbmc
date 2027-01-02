@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --unwindsetname main:0:2 --max-k-step 3
+^VERIFICATION SUCCESSFUL$

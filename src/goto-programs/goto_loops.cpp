@@ -756,6 +756,48 @@ static expr2tc base_pointer(expr2tc ptr)
   return ptr;
 }
 
+/// The pointer a sprintf call stores its output through, nil when \p instr
+/// makes no such call. Symex runs the call, which is an expression.
+static expr2tc printed_through(const goto_programt::instructiont &instr)
+{
+  const expr2tc &code =
+    instr.is_assign() ? to_code_assign2t(instr.code).source : instr.code;
+  if (is_nil_expr(code) || !is_code_printf2t(code))
+    return expr2tc();
+  const code_printf2t &call = to_code_printf2t(code);
+  switch (call.kind)
+  {
+  case printf_kindt::PRINTF:
+  case printf_kindt::FPRINTF:
+  case printf_kindt::DPRINTF:
+  case printf_kindt::VPRINTF:
+  case printf_kindt::VFPRINTF:
+    return expr2tc();
+  case printf_kindt::SPRINTF:
+  case printf_kindt::SNPRINTF:
+  case printf_kindt::VSPRINTF:
+  case printf_kindt::VSNPRINTF:
+  case printf_kindt::ASPRINTF:
+  case printf_kindt::VASPRINTF:
+    return call.operands.front();
+  }
+  return expr2tc();
+}
+
+/// The variable \p ptr points into, which a havoc can name. Nil when it may
+/// hold an address: the analyses of a pointer's targets follow assignments, so
+/// they miss the one asprintf makes.
+static expr2tc printed_variable(const expr2tc &ptr)
+{
+  const expr2tc base = base_pointer(ptr);
+  if (!is_address_of2t(base))
+    return expr2tc();
+  const expr2tc object = whole_object(to_address_of2t(base).ptr_obj);
+  return check_var_name(object) && !carries_address(object->type, false)
+           ? object
+           : expr2tc();
+}
+
 /// The caller havocs what a call's pointer arguments point to, which covers a
 /// write through a pointer parameter, or through a local that only ever holds
 /// one (#13877), and nothing else: not a global pointer, nor a pointer loaded
@@ -854,6 +896,36 @@ void goto_loopst::note_pointer_write(
   written_ptrs.push_back(extract_queried_pointer(target));
 }
 
+void goto_loopst::note_intrinsic_write(
+  const expr2tc &ptr,
+  function_summaryt &local,
+  std::vector<expr2tc> &written_ptrs)
+{
+  local.writes_through_pointer = true;
+  local.modifies_pointer_array = true;
+  local.written_pointers.insert(ptr);
+  written_ptrs.push_back(ptr);
+}
+
+void goto_loopst::note_printed_write(
+  const goto_programt::instructiont &instr,
+  const std::unordered_set<irep_idt, irep_id_hash> &locals,
+  function_summaryt &local,
+  std::vector<expr2tc> &written_ptrs)
+{
+  const expr2tc ptr = printed_through(instr);
+  if (is_nil_expr(ptr))
+    return;
+  const expr2tc variable = printed_variable(ptr);
+  if (is_nil_expr(variable))
+    note_intrinsic_write(ptr, local, written_ptrs);
+  else if (!locals.contains(to_symbol2t(variable).thename))
+  {
+    local.writes_through_pointer = true;
+    local.modified.insert(variable);
+  }
+}
+
 /// The calls --loop-write-check puts around a loop's abstract iteration: symex
 /// reads them, they have no body and write nothing.
 static bool is_loop_region_marker(const irep_idt &name)
@@ -884,12 +956,7 @@ bool goto_loopst::summarise_call(
   if (is_loop_region_marker(callee))
     return true;
   for (const expr2tc &arg : written_arguments(callee, call.operands))
-  {
-    local.writes_through_pointer = true;
-    local.modifies_pointer_array = true;
-    local.written_pointers.insert(arg);
-    written_ptrs.push_back(arg);
-  }
+    note_intrinsic_write(arg, local, written_ptrs);
   // Cycle cut: matches the legacy "do nothing on recursion" behaviour. The
   // result is incomplete so it is not cached — the missing recursive
   // contributions are call-site dependent.
@@ -958,6 +1025,7 @@ bool goto_loopst::compute_function_summary(
     // that address, which collect_lhs_symbols does not see.
     get_address_taken(instr.code, local.address_taken);
     get_address_taken(instr.guard, local.address_taken);
+    note_printed_write(instr, locals, local, written_ptrs);
     if (instr.is_assign())
     {
       const expr2tc &target = to_code_assign2t(instr.code).target;
@@ -1042,11 +1110,37 @@ void goto_loopst::apply_callee_summary(
     loop.set_pointer_array_write_unresolvable();
 }
 
+static void record_intrinsic_write(loopst &loop, const expr2tc &ptr)
+{
+  loop.set_writes_through_pointer();
+  loop.set_pointer_array_write_unresolvable();
+  loop.add_written_pointer(ptr);
+}
+
+/// Flagged as a pointer write even when a variable is named, for the passes
+/// that only look for assignments to variables (goto_recurrent_state).
+static void
+record_printed_write(loopst &loop, const goto_programt::instructiont &instr)
+{
+  const expr2tc ptr = printed_through(instr);
+  if (is_nil_expr(ptr))
+    return;
+  if (const expr2tc variable = printed_variable(ptr))
+  {
+    loop.set_writes_through_pointer();
+    loop.add_modified_var_to_loop(variable);
+  }
+  else
+    record_intrinsic_write(loop, ptr);
+}
+
 void goto_loopst::get_modified_variables(
   goto_programt::instructionst::iterator instruction,
   function_loopst::iterator loop,
   std::vector<irep_idt> &function_names)
 {
+  record_printed_write(*loop, *instruction);
+
   if (instruction->is_assign())
   {
     const code_assign2t &assign = to_code_assign2t(instruction->code);
@@ -1080,11 +1174,7 @@ void goto_loopst::get_modified_variables(
       return;
     for (const expr2tc &arg :
          written_arguments(identifier, function_call.operands))
-    {
-      loop->set_writes_through_pointer();
-      loop->set_pointer_array_write_unresolvable();
-      loop->add_written_pointer(arg);
-    }
+      record_intrinsic_write(*loop, arg);
 
     // This means recursion, do nothing — matches legacy behaviour.
     if (

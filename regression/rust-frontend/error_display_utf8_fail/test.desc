@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: text == "incomplete utf-8 byte sequence from index 1"
+^VERIFICATION FAILED$

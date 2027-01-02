@@ -1,0 +1,5 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5 --incremental-context-bound
+^The result within the current context bound is unknown$
+^VERIFICATION UNKNOWN$

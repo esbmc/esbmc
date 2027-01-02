@@ -140,10 +140,11 @@ public:
   /**
    *  Rewrite an expression onto the canonical basis of its copy chains:
    *  every L2 symbol with an entry in copy_definitions is replaced by
-   *  the value it was assigned. Used by path-guard subsumption to
-   *  compare branch conditions from different scopes structurally; the
-   *  result is for comparison only and is never fed back into the
-   *  symex state or the SSA equation.
+   *  the value it was assigned, and a cast of a choice of constants,
+   *  or arithmetic on one, by the choice of the results. Used by
+   *  path-guard subsumption to compare branch conditions from different
+   *  scopes structurally; the result is for comparison only and is never
+   *  fed back into the symex state or the SSA equation.
    *  @param expr Expression to rewrite; modified in place.
    *  @return true if any substitution was made.
    */
@@ -1222,7 +1223,8 @@ protected:
 
   /**
    *  Copy the contents of the old allocation to the new one, up to the smaller
-   *  of the two element counts. If that is not constant, at most
+   *  of the two element counts. If that is not constant, integers are copied
+   *  by one array lambda if the solver can encode it. Otherwise at most
    *  --max-symbolic-realloc-copy elements (128 by default) are copied, and the
    *  rest stay nondet.
    *  @param old_base_array The source object; nothing is copied if it, or
@@ -2204,6 +2206,9 @@ protected:
   bool forward_condition;
   /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
+  /** may_stay_unresolved of the instruction symex_step runs; an intrinsic runs
+   *  with source.pc already past its call. */
+  bool step_may_stay_unresolved = false;
 
   /** The objects assigned so far, on any path, to the variable that says which
    *  object the Rust frontend's tracked byte is in. */
@@ -2292,10 +2297,10 @@ protected:
 
   void dereference_assume(const guard2tc &guard) override;
 
+  void unresolved_write(const guard2tc &guard) override;
+
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
-
-  void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
 
   void rename(expr2tc &expr) override;
 
