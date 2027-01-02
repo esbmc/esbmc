@@ -1926,7 +1926,7 @@ void goto_loop_invariantt::insert_havoc_and_assume_before_condition(
     goto_programt::targett t = dest.add_instruction(ASSUME);
     t->guard = inst;
     t->location = loop_head->location;
-    t->location.comment("loop invariant step case");
+    t->location.comment(assume_comment);
   };
 
   // Assume pure conjuncts, run the side effects under those constraints, then

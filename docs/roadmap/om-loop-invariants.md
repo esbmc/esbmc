@@ -385,6 +385,15 @@ the loop, so the check saw the first iteration only, and a wrong invariant such 
 `--add-symex-value-sets`, which `--k-induction` sets, both schemas also left
 reassigned pointers out. The branch now uses the havoc of `--loop-invariant-check`
 and declines the loops that schema declines. Steps 2 and 3 need the same coverage.
+Two more loops were checked in part: a `do`-`while` whose body starts with an `if`,
+and a loop that calls its own function, which is now declined.
+
+- *Cost.* Of 342 annotated programs under `--loop-invariant --k-induction
+  --max-k-step 5`, three correct ones with a weak pointer invariant go from
+  SUCCESSFUL to UNKNOWN. A list walk `p = p->next` with an exact invariant goes to
+  FAILED, a false alarm that `--loop-invariant` alone already gave.
+- *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
+  locals of a C++ function with a class parameter are not havocked (#9701).
 
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume

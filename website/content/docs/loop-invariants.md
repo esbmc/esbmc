@@ -121,8 +121,13 @@ verified as if it were not annotated
 
 The havoc covers what the body writes through pointers and in callees, as under
 `--loop-invariant-check`. A loop it cannot cover, because a written pointer does
-not resolve or the loop may free memory, is also verified as if it were not
-annotated, with the warning `loop invariant at <location> not used: <reason>`.
+not resolve, the loop may free memory or it calls its own function, is also
+verified as if it were not annotated, with the warning `loop invariant at
+<location> not used: <reason>`.
+
+A pointer the body reassigns is havocked too, so the invariant has to say where it
+points. After `p = p->next` the check can report a false alarm even for an exact
+invariant, because the havocked pointer has lost its targets.
 
 ### `--loop-invariant-check` — Havoc Abstraction Mode
 

@@ -101,7 +101,8 @@ protected:
     : goto_loopst(_function_name, _goto_functions, _goto_function),
       context(_context),
       use_frame_rule(false),
-      writes_checked(false)
+      writes_checked(false),
+      assume_comment("loop invariant assume (verification branch)")
   {
   }
 
@@ -109,6 +110,7 @@ protected:
   bool use_frame_rule;
   /// --loop-write-check reports a write outside the havoc as an unmet claim.
   bool writes_checked;
+  const char *assume_comment = "loop invariant step case";
   /// The claim number of the current loop's first invariant.
   unsigned first_claim = 0;
   /// The id of the current loop's write region, and the next one to hand out
