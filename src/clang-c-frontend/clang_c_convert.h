@@ -297,6 +297,14 @@ protected:
    * Otherwise `object` is left nil. */
   bool get_flexible_object(const clang::VarDecl &vd, exprt &object);
 
+  /* Cast `value`, which initializes `vd`, to its `type`, or give both `symbol`
+   * and `value` the larger type that get_flexible_object finds. */
+  bool convert_initializer_type(
+    const clang::VarDecl &vd,
+    const typet &type,
+    symbolt &symbol,
+    exprt &value);
+
   virtual bool get_expr(const clang::Stmt &stmt, exprt &new_expr);
 
   /** Convert the body of a selection or loop statement. A body that is not a

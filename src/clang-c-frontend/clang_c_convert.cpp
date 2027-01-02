@@ -626,16 +626,9 @@ bool clang_c_convertert::get_static_var_init(
     context.erase_symbol(symbol.id);
 
   aggregate_without_init &= !dynamic_local_init;
-  exprt flexible;
-  if (get_flexible_object(vd, flexible))
+  if (convert_initializer_type(vd, t, symbol, val))
     return true;
-  if (flexible.is_not_nil())
-    symbol.set_type(flexible.type());
   added_symbol = context.move_symbol_to_context(symbol);
-  if (flexible.is_nil())
-    gen_typecast(ns, val, t);
-  else
-    val.type() = flexible.type();
   if (!aggregate_without_init && !dynamic_local_init)
     added_symbol->set_value(val);
 
@@ -2311,6 +2304,25 @@ bool clang_c_convertert::get_flexible_object(
     ->type() = elements;
   object = symbol_exprt(id, type);
   object.name(name);
+  return false;
+}
+
+bool clang_c_convertert::convert_initializer_type(
+  const clang::VarDecl &vd,
+  const typet &type,
+  symbolt &symbol,
+  exprt &value)
+{
+  exprt object;
+  if (get_flexible_object(vd, object))
+    return true;
+  if (object.is_nil())
+  {
+    gen_typecast(ns, value, type);
+    return false;
+  }
+  symbol.set_type(object.type());
+  value.type() = object.type();
   return false;
 }
 
