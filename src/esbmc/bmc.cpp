@@ -1,4 +1,5 @@
 #include <csignal>
+#include <limits>
 #include <memory>
 #ifdef _WIN32
 #  include <windows.h>
@@ -530,8 +531,11 @@ void bmct::record_violated_properties(
     const bool weak_invariant =
       abstraction_derived && !invariant_refutes(eq, claim_index);
     (weak_invariant ? weak_invariant_detected : program_refuted) = true;
+    const std::string key =
+      property_key(*step.source.pc, description, step.pointer);
+    violated_claims.insert(key);
     goto_functionst::property_verdicts.record(
-      property_key(*step.source.pc, description, step.pointer),
+      key,
       weak_invariant ? property_verdictt::Unknown : property_verdictt::Failed,
       property_location(*step.source.pc, description, step.pointer),
       weak_invariant ? weak_invariant_note : "");
@@ -542,16 +546,18 @@ void bmct::solve_past_the_abstraction(
   smt_resultt result,
   symex_target_equationt &eq)
 {
-  // Inductive-step and forward-condition models witness no violation, and a
-  // --smt-during-symex solver cannot be replaced by a fresh one.
+  // Inductive-step and forward-condition models witness no violation.
   if (
     result != P_SATISFIABLE || options.get_bool_option("inductive-step") ||
     options.get_bool_option("forward-condition") ||
-    options.get_bool_option("smt-during-symex") || !runtime_solver->has_model())
+    !runtime_solver->has_model())
     return;
 
   record_violated_properties(*runtime_solver, eq);
-  if (!violates_only_the_abstraction())
+  // The interleavings share one --smt-during-symex solver, so it stays.
+  if (
+    !violates_only_the_abstraction() ||
+    options.get_bool_option("smt-during-symex"))
     return;
 
   if (auto entry_model = solve_from_loop_entry(eq))
@@ -1036,7 +1042,7 @@ void bmct::report_trace(smt_resultt &res, const symex_target_equationt &eq)
       goto_functionst::property_verdicts.withdraw_passed();
     // A verdict can be reached without a solver having been kept — no model to
     // read, so there is no trace to build and dereferencing it would crash.
-    if (!runtime_solver)
+    if (!runtime_solver || failed_model_lost)
       break;
     if (is_violation)
       record_violated_properties(*runtime_solver, eq);
@@ -2493,7 +2499,7 @@ void bmct::report_vacuous_claims()
   {
     const std::string &key = id.first;
     if (
-      !probe.vacuous || probe.reached ||
+      !probe.vacuous || probe.reached || violated_claims.contains(key) ||
       (id.second.empty() && live_claims.contains(key)) ||
       !reported.insert(key).second)
       continue;
@@ -2800,8 +2806,9 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   // stopping here leaves it unreported (discussion #6391). Keep exploring
   // until this many consecutive interleavings reach a verdict on nothing the
   // run had not already reached one on.
-  const size_t barren_budget =
-    multi_property ? barren_interleaving_budget() : 0;
+  const size_t barren_budget = multi_property
+                                 ? barren_interleaving_budget()
+                                 : std::numeric_limits<size_t>::max();
   size_t barren_interleavings = 0;
   size_t verdicts_seen = 0;
   bool violation_seen = false;
@@ -2828,8 +2835,6 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
         config.options.get_bool_option("bidirectional") &&
         !solves_claims_separately(options))
         bidirectional_search(*runtime_solver, *eq);
-
-      keep_failed_interleaving(eq);
     }
 
     if (res)
@@ -2856,16 +2861,15 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
         // A violation already found stands: an undecided later interleaving
         // does not retract it. P_SMTLIB is excluded deliberately -- an
         // SMT-LIB-only emission must never be turned into a verdict.
-        if (!multi_property || res != P_SATISFIABLE)
-        {
-          const bool keep = violation_seen && res == P_ERROR;
-          report_incomplete = keep;
-          return keep ? P_SATISFIABLE : res;
-        }
+        if (violation_seen && res == P_ERROR)
+          break;
+        if (res != P_SATISFIABLE || !goes_on_past_violation())
+          return res;
 
         violation_seen = true;
       }
     }
+    keep_failed_interleaving(eq, res);
     fine_timet bmc_stop = current_time();
 
     log_status("BMC program time: {}s", time2string(bmc_stop - bmc_start));
@@ -2927,7 +2931,7 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
     }
   }
 
-  restore_failed_interleaving(eq);
+  restore_failed_interleaving(eq, res);
   report_incomplete = report_incomplete | undecided_seen;
   if (interleaving_failed > 0)
     return P_SATISFIABLE;
@@ -2938,12 +2942,23 @@ smt_resultt bmct::run(std::shared_ptr<symex_target_equationt> &eq)
   return res;
 }
 
-void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
+bool bmct::goes_on_past_violation() const
 {
+  return options.get_bool_option("multi-property") ||
+         (violates_only_the_abstraction() && symex->has_unexplored_schedule());
+}
+
+void bmct::keep_failed_interleaving(
+  std::shared_ptr<symex_target_equationt> &eq,
+  smt_resultt result)
+{
+  if (result != P_SATISFIABLE)
+    return;
   ++interleaving_failed;
   if (
-    interleaving_failed == 1 && options.get_bool_option("all-runs") &&
-    !options.get_bool_option("multi-property"))
+    interleaving_failed == 1 && !options.get_bool_option("multi-property") &&
+    (options.get_bool_option("all-runs") ||
+     !options.get_bool_option("smt-during-symex")))
   {
     failed_solver = std::move(runtime_solver);
     failed_eq = eq;
@@ -2951,10 +2966,14 @@ void bmct::keep_failed_interleaving(std::shared_ptr<symex_target_equationt> &eq)
 }
 
 void bmct::restore_failed_interleaving(
-  std::shared_ptr<symex_target_equationt> &eq)
+  std::shared_ptr<symex_target_equationt> &eq,
+  smt_resultt last_result)
 {
   if (!failed_solver)
+  {
+    failed_model_lost = interleaving_failed > 0 && last_result != P_SATISFIABLE;
     return;
+  }
   runtime_solver = std::move(failed_solver);
   eq = std::move(failed_eq);
 }
