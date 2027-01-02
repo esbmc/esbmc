@@ -730,6 +730,22 @@ LARGE_STEP_TIMEOUT = 90
 LARGE_STEP_MEMLIMIT = "4g"
 LARGE_STEP_SEARCH = "--k-step 1 --k-step-factor 4 "
 
+# unreach-call then unrolls completely the loops of the helpers that fill an object
+# with nondet values. Called with several sizes, they are neither unrolled nor
+# summarised in the GOTO program (#14798), and the main run raises k up to the
+# largest size. Wall-clock seconds and memory cap for that round.
+NONDET_FILL_TIMEOUT = 150
+NONDET_FILL_MEMLIMIT = "4g"
+# A function that is one loop from 0 to its last parameter. A match that is no fill
+# costs the time of the round, not soundness.
+COUNTED_LOOP_FUNCTION = re.compile(
+  r"^\w[\w\s*]{0,200}?\b(\w+)\s*\([^;{}]{0,500}\b(\w+)\s*\)\s*"
+  r"\{\s*for\s*\([\w\s]*\b(\w+)\s*=\s*0\s*;\s*\3\s*<\s*\2\s*;\s*\3\s*\+\+\s*\)\s*"
+  r"\{([^{}]*)\}\s*\}", re.MULTILINE)
+NONDET_CALL = re.compile(r"nondet\w*\s*\(", re.IGNORECASE)
+LOOP_KEYWORD = re.compile(r"\b(?:for|while|do|goto)\b")
+INTERVAL_FLAG = re.compile(r"--interval-analysis\S* ")
+
 # An ESBMC without #13363 labels a memory-safety witness as a reach_error one
 # unless it runs with --memory-leak-check.
 WITNESS_SPECIFICATIONS = (
@@ -826,15 +842,20 @@ def verify_with_large_steps(command_line, prop, witness_path, time_limit):
   return conclusive_verdict(output.decode(), prop)
 
 
+def takes_reach_round(command_line, prop, benchmark, witness_path):
+  """Whether an unreach-call task gets rounds before the main run. A witness to
+  validate goes to that run, and a dry run prints it."""
+  return (prop == Property.reach and not (args and args.dry_run) and not witness_path
+          and "--k-induction " in command_line
+          and not check_if_benchmark_contains_pthread(benchmark))
+
+
 def violated_at_small_bound(command_line, strat, prop, benchmark, witness, witness_path,
                             time_limit):
   """Whether a search at k = 1 and 2 reaches the error call. It proves nothing:
   only a violation counts. A program with threads gets no such round, because
-  the per-claim search goes on to further interleavings after a violation. A dry
-  run prints the main command."""
-  if (prop != Property.reach or (args and args.dry_run) or witness_path
-      or "--k-induction " not in command_line
-      or check_if_benchmark_contains_pthread(benchmark)):
+  the per-claim search goes on to further interleavings after a violation."""
+  if not takes_reach_round(command_line, prop, benchmark, witness_path):
     return False
   command_line = (command_line.replace(strategy_flags(strat), strategy_flags("falsi"))
                   .replace("--k-step 2 --unlimited-k-steps ", SHALLOW_SEARCH)
@@ -844,6 +865,36 @@ def violated_at_small_bound(command_line, strat, prop, benchmark, witness, witne
     return False
   rename_per_claim_witness(witness)
   return True
+
+
+def nondet_fill_functions(benchmark):
+  """The functions that are one loop up to a parameter and call a nondet function
+  in it, which is how an object is filled with nondet values."""
+  with open(benchmark, "r", encoding="utf-8", errors="replace") as f:
+    source = without_comments(f.read())
+  return [function.group(1) for function in COUNTED_LOOP_FUNCTION.finditer(source)
+          if NONDET_CALL.search(function.group(4))
+          and not LOOP_KEYWORD.search(function.group(4))]
+
+
+def verify_with_unrolled_fills(command_line, strat, prop, benchmark, witness_path, time_limit):
+  """The verdict of an unreach-call task with its nondet fill loops unrolled
+  completely, or None. Bound 0 means no bound, and every other loop keeps its
+  unwinding assertion, so TRUE is a proof here too. It runs without the interval
+  analysis: k-induction assumes the ranges in the inductive step only, but this
+  search would assume them everywhere, and under-approximated ranges rest on the
+  absence of overflow."""
+  if not takes_reach_round(command_line, prop, benchmark, witness_path):
+    return None
+  functions = nondet_fill_functions(benchmark)
+  if not functions:
+    return None
+  command_line = (INTERVAL_FLAG.sub("", command_line)
+                  .replace(strategy_flags(strat), strategy_flags("incr"))
+                  + "--unwindsetname " + ",".join(name + ":0:0" for name in functions)
+                  + " --memlimit " + NONDET_FILL_MEMLIMIT + " ")
+  output = run(command_line, min(NONDET_FILL_TIMEOUT, time_limit // 4))
+  return conclusive_verdict(output.decode(), prop)
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
@@ -1433,6 +1484,10 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
   if violated_at_small_bound(esbmc_command_line, strat, prop, benchmark,
                              witness_name(benchmark, esbmc_ci), witness_path, time_limit):
     return Result.fail_reach
+  result = verify_with_unrolled_fills(esbmc_command_line, strat, prop, benchmark, witness_path,
+                                      time_limit)
+  if result:
+    return result
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
     result = verify_overflow_by_k_induction(esbmc_command_line, benchmark, keep_loops)
     if result:
