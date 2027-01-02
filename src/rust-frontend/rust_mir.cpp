@@ -841,7 +841,9 @@ private:
   using castt = std::pair<std::optional<size_t>, std::optional<size_t>>;
   size_t content(size_t type) const;
   std::set<size_t> exposed_by(const castt &cast) const;
-  void find_exposed_padding(const std::set<castt> &casts, bool takes_rc);
+  std::set<size_t> exposed_by(const rust_statementt &object) const;
+  void
+  find_exposed_padding(const std::set<castt> &casts, std::set<size_t> exposed);
   std::optional<size_t> pointee(const rust_operandt &pointer) const;
   void scan_statements();
   expr2tc into_function(const expr2tc &pointer) const;
@@ -3519,7 +3521,8 @@ bool convertert::has_padding(size_t type) const
 }
 
 // The types of the values in a value of the type, itself included, and with
-// `pointees` those that can be reached from it through pointers.
+// `pointees` those that can be reached from it through pointers. A `dyn` value
+// has any of the types that the crate coerces to it.
 std::set<size_t> convertert::parts(size_t type, bool pointees) const
 {
   std::set<size_t> result;
@@ -3538,6 +3541,9 @@ std::set<size_t> convertert::parts(size_t type, bool pointees) const
     else if (info.kind != rust_typet::fn_pointer)
       next.insert(
         next.end(), info.fields.data, info.fields.data + info.fields.size);
+    if (info.kind == rust_typet::dyn_)
+      for (size_t i = 1; i < info.discriminants.size; i += 2)
+        next.push_back(type_index(info.discriminants.data[i]));
   }
   return result;
 }
@@ -3581,18 +3587,48 @@ std::set<size_t> convertert::exposed_by(const castt &cast) const
   return result;
 }
 
-// The size of an `Rc` or `Arc` made from a raw pointer is checked with the
-// padding at its end, which a pointer to a longer value reaches without a cast.
+// The types of the values that a pointer the statement makes reaches by steps
+// alone: for a borrow of a part of a struct, tuple or enum, those in the whole.
+// A value behind a pointer to an unsized struct was written with its sized
+// type.
+std::set<size_t> convertert::exposed_by(const rust_statementt &object) const
+{
+  if (object.op == rust_opt::unsize_tail_struct)
+  {
+    const std::optional<size_t> sized = pointee(object.lhs);
+    return sized ? parts(*sized, false) : std::set<size_t>{};
+  }
+  const rust_operandt &part = object.lhs;
+  if (object.op != rust_opt::ref || part.is_local != 1)
+    return {};
+  rust_operandt whole = part;
+  whole.projection.size = 0;
+  for (size_t i = 0; i < part.projection.size; ++i)
+  {
+    const rust_projection_kindt kind = part.projection.data[i].kind;
+    const bool element = kind != rust_projection_kindt::field &&
+                         kind != rust_projection_kindt::downcast;
+    if (
+      kind == rust_projection_kindt::deref ||
+      (element && whole.projection.size == i))
+      whole.projection.size = i + 1;
+  }
+  const size_t type = place(whole).second;
+  if (content(type) == content(place(part).second))
+    return {};
+  return parts(type, false);
+}
+
+// `exposed` are the types of the values that pointers reach without a cast.
 void convertert::find_exposed_padding(
   const std::set<castt> &casts,
-  bool takes_rc)
+  std::set<size_t> exposed)
 {
   leaves_padding.assign(types.size(), false);
   if (!mir.is_unsafe)
     return;
-  std::set<size_t> exposed;
   for (size_t i = 0; i < types.size(); ++i)
-    if (takes_rc || kind(i) == rust_typet::union_)
+    if (kind(i) == rust_typet::union_)
       exposed.merge(parts(i, false));
   for (const castt &cast : casts)
     exposed.merge(exposed_by(cast));
@@ -3617,7 +3653,7 @@ std::optional<size_t> convertert::pointee(const rust_operandt &pointer) const
 void convertert::scan_statements()
 {
   std::set<castt> casts;
-  bool takes_rc = false;
+  std::set<size_t> exposed;
   for (size_t i = 0; i < mir.functions.size; ++i)
   {
     const auto &function = mir.functions.data[i];
@@ -3647,7 +3683,7 @@ void convertert::scan_statements()
             mir.is_unsafe && s.op == rust_opt::union_aggregate && !s.variant;
           if (s.op == rust_opt::cast)
             casts.emplace(pointee(s.lhs), pointee(s.dst));
-          takes_rc |= s.op == rust_opt::rc_raw;
+          exposed.merge(exposed_by(s));
           identity |= s.op == rust_opt::offset_from && s.variant == 2;
           fn_to_pointer |= s.op == rust_opt::fn_to_pointer;
           wrapping_offset |= s.op == rust_opt::offset && !s.variant;
@@ -3656,7 +3692,7 @@ void convertert::scan_statements()
         });
     }
   }
-  find_exposed_padding(casts, takes_rc);
+  find_exposed_padding(casts, std::move(exposed));
 }
 
 // Whether `pointer` points into a function. Only a cast of a fn pointer makes

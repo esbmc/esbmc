@@ -677,7 +677,10 @@ void goto_symext::symex_assume()
 
   replace_nondet(cond);
   // The assert before an ends_path assume already checked these dereferences.
-  dereference(cond, dereferencet::READ, ends_path);
+  // The program makes no read where k-induction assumes the entry condition.
+  const bool skip_checks =
+    ends_path || cur_state->source.pc->location.get_bool("#kind_entry");
+  dereference(cond, dereferencet::READ, skip_checks);
   replace_dynamic_allocation(cond);
   // An assume can carry an assert's condition, so lower its Python predicates
   // as symex_assert does: no SMT rule converts them.

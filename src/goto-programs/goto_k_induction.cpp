@@ -19,6 +19,7 @@
 #include <util/symtab/symbol_generator.h>
 #include <util/message/message.h>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -27,10 +28,10 @@
 namespace
 {
 using instructiont = goto_programt::instructiont;
-// Keyed on the branch itself, so a branch visited twice contributes one
-// conjunct to the emitted ASSUME. location_number would not separate two
-// branches a previous loop's transformation displaced: both carry 0.
-using guardst = std::unordered_map<const instructiont *, guard2tc>;
+// Keyed on the place of the branch in the loop body, so a branch visited twice
+// contributes one conjunct to the emitted ASSUME, and a test comes before the
+// reads it protects.
+using guardst = std::map<size_t, guard2tc>;
 
 /// Cached result of expanding a forward GOTO branch during the entry-
 /// condition collection. The boolean is the recursion's return value at
@@ -363,13 +364,14 @@ bool get_entry_cond_rec(
       // the path inside the loop and reach the end of the loop body
 
       auto *const branch = &*tmp_head;
+      const size_t position = conditions.positions.at(branch);
 
       // Walk the true branch
       bool true_branch = true;
       guardst true_branch_guard;
       if (!is_false(g))
       {
-        true_branch_guard[branch].add(g);
+        true_branch_guard[position].add(g);
         true_branch = get_entry_cond_rec(
           tmp_head->targets.front(),
           loop_exit,
@@ -385,7 +387,7 @@ bool get_entry_cond_rec(
       {
         goto_programt::targett new_tmp_head = tmp_head;
         make_not(g);
-        false_branch_guard[branch].add(g);
+        false_branch_guard[position].add(g);
         false_branch = get_entry_cond_rec(
           ++new_tmp_head, loop_exit, conditions, false_branch_guard, cache);
       }
@@ -722,6 +724,12 @@ void assume_loop_entry_cond_before_loop(
   instruction.location = loop_head->location;
   // The head may be the ASSUME of an interval bound, which this is not.
   instruction.location.remove("comment");
+  // The program makes none of these reads here. Without the flag, a failed read
+  // could make the ASSUME drop a state the loop is entered in. Overwrites what
+  // the head's location may carry from another loop.
+  instruction.location.set(
+    "#kind_entry",
+    !is_nil_expr(flag) && !config.options.get_bool_option("termination"));
   goto_function.body.instructions.insert(loop_head, instruction);
 }
 
