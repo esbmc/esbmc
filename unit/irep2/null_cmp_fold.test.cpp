@@ -164,3 +164,20 @@ TEST_CASE("(usize)p compared with 0 must not fold", "[irep2][simplify]")
   if (!is_nil_expr(s))
     REQUIRE(!is_constant_bool2t(s));
 }
+
+TEST_CASE("&{...}[0] == NULL folds to false", "[irep2][simplify]")
+{
+  // The Python frontend makes a str literal a constant array.
+  const type2tc chr = get_int8_type();
+  const type2tc chr_ptr = pointer_type2tc(chr);
+  const expr2tc literal = constant_array2tc(
+    array_type2tc(chr, constant_int2tc(get_uint64_type(), BigInt(2)), false),
+    std::vector<expr2tc>{
+      constant_int2tc(chr, BigInt(97)), constant_int2tc(chr, BigInt(0))});
+  const expr2tc first = address_of2tc(
+    chr, index2tc(chr, literal, constant_int2tc(get_int32_type(), BigInt(0))));
+  expr2tc eq = equality2tc(first, symbol2tc(chr_ptr, irep_idt("NULL")));
+  expr2tc s = eq->simplify();
+  REQUIRE(is_constant_bool2t(s));
+  REQUIRE(!to_constant_bool2t(s).value);
+}

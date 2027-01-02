@@ -247,8 +247,9 @@ enum class rust_opt : uint32_t
   // `variant` bytes into an allocation of operands[0] bytes and alignment rhs,
   // or, if it has no bytes, into a static of the other operands.
   rc_raw = 105,
-  // lhs, a pointer: asserted to point to the start of a heap object of
-  // `overflow` bytes, allocated with alignment rhs (`Box::from_raw`).
+  // lhs, a thin pointer: asserted, unless operands[0] is 0, to point to the
+  // start of a heap object of operands[0] bytes, allocated with alignment rhs
+  // (`Box::from_raw`).
   box_raw = 106,
   // Asserts that the pointer lhs, of a reference or a box or, with variant 1,
   // an argument of ptr::swap, is not null.
