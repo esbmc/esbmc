@@ -1524,14 +1524,14 @@ void dereferencet::deref_invalid_ptr(
 {
   if (
     !is_nil_expr(resolved) &&
-    (is_write(mode) ||
-     (is_internal(mode) && (!block_assertions || mode.havoc))))
+    (is_write(mode) || mode.havoc || (!is_free(mode) && !block_assertions)))
   {
     guard2tc dropped(guard);
     dropped.add(not2tc(resolved));
     dropped.add(not2tc(same_object2tc(
       deref_expr, symbol2tc(pointer_type2tc(get_empty_type()), "NULL"))));
-    dereference_callback.unresolved_write(dropped);
+    dereference_callback.unresolved_access(
+      dropped, !is_write(mode) && !block_assertions, !is_read(mode));
   }
 
   if (is_internal(mode))
@@ -1541,6 +1541,8 @@ void dereferencet::deref_invalid_ptr(
 
   // A READ is checked per target, a WRITE or FREE once, after the loop.
   if (is_nil_expr(resolved) != is_read(mode))
+    return;
+  if (is_read(mode) && dereference_callback.assumes_read_claims())
     return;
 
   // constraint that it actually is an invalid pointer

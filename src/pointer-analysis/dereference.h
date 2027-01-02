@@ -91,10 +91,21 @@ public:
 
   virtual void dereference_assume(const guard2tc &guard) = 0;
 
-  /** Called when a write may reach an object outside the value set of its
-   *  pointer. The write is dropped where \p guard holds. */
-  virtual void unresolved_write(const guard2tc &guard [[maybe_unused]])
+  /** Called when an access may reach an object outside the value set of its
+   *  pointer. Where \p guard holds a write is dropped, and a read yields any
+   *  value without a check of its bounds. */
+  virtual void unresolved_access(
+    const guard2tc &guard [[maybe_unused]],
+    bool reads [[maybe_unused]],
+    bool writes [[maybe_unused]])
   {
+  }
+
+  /** Whether a claim on a read would be assumed, though the value set may miss
+   *  the object that the read was checked against. */
+  virtual bool assumes_read_claims() const
+  {
+    return false;
   }
 
   /** Fetch the set of values that the given pointer variable can point at.

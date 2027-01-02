@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction --multi-property
+^VERIFICATION FAILED$
+^  FAILED .*assertion i != 7$

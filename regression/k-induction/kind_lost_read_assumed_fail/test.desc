@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --conv-assert-to-assume
+^VERIFICATION FAILED$

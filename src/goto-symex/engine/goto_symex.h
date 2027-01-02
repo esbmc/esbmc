@@ -2290,7 +2290,10 @@ protected:
 
   void dereference_assume(const guard2tc &guard) override;
 
-  void unresolved_write(const guard2tc &guard) override;
+  void
+  unresolved_access(const guard2tc &guard, bool reads, bool writes) override;
+
+  bool assumes_read_claims() const override;
 
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;

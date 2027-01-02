@@ -14,21 +14,22 @@ times are indicative only.
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
 | 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
-| 0j | without pointer checks the invariant havoc loses later writes (soundness) | in review, branch `omi/lost-writes-no-pointer-check` |
+| 0j | without pointer checks the invariant havoc loses later writes (soundness) | merged, #14737 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
-| 0k | writes the inductive step drops without pointer checks (soundness) | in review, branch `omi/kind-lost-write` |
+| 0k | writes the inductive step drops without pointer checks (soundness) | merged, #14761 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 | 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 0f | entry conditions no reachable state satisfies, under `--termination` (soundness) | merged, #14616 |
-| 0g | an assumption on where a dereferenced pointer points (soundness) | in review, branch `omi/kind-integer-points-to` |
-| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | written and measured, not opened; needs 0g, see §7 |
+| 0g | an assumption on where a dereferenced pointer points (soundness) | merged, #14675 |
+| 0m | reads whose target the inductive step lost (soundness) | in review, branch `omi/kind-lost-read` |
+| 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | merged, #14796 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
-| 0i | the inductive step of a loop bounded to one iteration (soundness) | in review, branch `omi/kind-single-iteration-entry` |
+| 0i | the inductive step of a loop bounded to one iteration (soundness) | merged, #14697 |
 | 4 | nested loops | not started; needs 2 |
-| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | in review, branch `omi/kind-parallel-unknown-base` |
+| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | merged, #14764 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 
 ## Findings
@@ -357,8 +358,12 @@ excludes no state the step has to cover:
 - The checks on the assignment to the flag stay, and none is a hypothesis (step
   0d). They can fail where the program makes no such read, because a test on what
   the loop leaves alone is dropped from g. That costs a proof, not soundness.
+- The `ASSUME` also holds the exit tests that stay false at every later head. They
+  contain no dereference (`head_guards`), so they have no check to lose.
 - The havoc has to cover every state at the head. Where it does not, the step is
-  already disabled (steps 0 to 0c).
+  already disabled (steps 0 to 0c). Where it covers the value of a pointer but loses
+  its object, symex checks no bounds at a read through it. Step 0m makes that read
+  fail. Before it, the check on the `ASSUME` was all that refuted some loops.
 
 The base case and the forward condition do not execute these instructions
 (`execution_state.cpp`).
@@ -470,79 +475,37 @@ program reaches (`kind_integer_pointer_fail`). The assumption is removed. No tes
 marks the `ASSUME` of a loop that has an entry flag, and `symex_assume` raises no
 property check for its reads. `guardst` is ordered by the place of a test in the
 body, so a test comes before the reads it protects (step 1a). §6 has the argument.
-The third attempt (2027-01-01) is this change, without its comments:
+The mark is written for every such `ASSUME`, since the location it is copied from can
+be that of another loop's.
 
-  ```diff
-  +++ b/src/goto-programs/goto_k_induction.cpp
-  @@ -21,2 +21,3 @@
-   #include <iterator>
-  +#include <map>
-   #include <memory>
-  @@ -29,6 +30,7 @@ namespace
-   using instructiont = goto_programt::instructiont;
-  -using guardst = std::unordered_map<const instructiont *, guard2tc>;
-  +using guardst = std::map<size_t, guard2tc>;
-   
-  @@ -365,2 +367,3 @@ bool get_entry_cond_rec(
-         auto *const branch = &*tmp_head;
-  +      const size_t position = conditions.positions.at(branch);
-   
-  @@ -371,3 +374,3 @@ bool get_entry_cond_rec(
-         {
-  -        true_branch_guard[branch].add(g);
-  +        true_branch_guard[position].add(g);
-           true_branch = get_entry_cond_rec(
-  @@ -387,3 +390,3 @@ bool get_entry_cond_rec(
-           make_not(g);
-  -        false_branch_guard[branch].add(g);
-  +        false_branch_guard[position].add(g);
-           false_branch = get_entry_cond_rec(
-  @@ -724,2 +727,8 @@ void assume_loop_entry_cond_before_loop(
-     instruction.location.remove("comment");
-  +  if (!is_nil_expr(flag) && !config.options.get_bool_option("termination"))
-  +    instruction.location.set("#kind_entry", true);
-     goto_function.body.instructions.insert(loop_head, instruction);
-  +++ b/src/goto-symex/engine/symex_main.cpp
-  @@ -677,3 +677,6 @@ void goto_symext::symex_assume()
-     // The assert before an ends_path assume already checked these dereferences.
-  -  dereference(cond, dereferencet::READ, ends_path);
-  +  const bool skip_checks =
-  +    ends_path || cur_state->source.pc->location.get_bool("#kind_entry");
-  +  dereference(cond, dereferencet::READ, skip_checks);
-     replace_dynamic_allocation(cond);
-  ```
+It waited for step 0g, as it turned that defect into more false proofs: the failing
+check on the `ASSUME` had hidden them (`kind_entry_integer_pointer_fail`).
 
-It was not opened because it turned the defect of step 0g into more false proofs:
-the failing check on the `ASSUME` had hidden them. This loop over `char x[2] = {1, 1}`
-was proved, and is `FAILED` again with step 0g:
-
-  ```c
-  unsigned long b = (unsigned long)x, u = b;
-  while (u >= b + 2 || *(char *)u != 0)
-  {
-    u++;
-    assert(u != b + 9);
-  }
-  ```
-
-Evidence, before step 0g unless noted:
+Measured on 2027-01-02, at `938d6e2f9` with and without this step, in a build with
+assertions:
 
 - *Gain.* The first five rows of §2, and the loop of step 1a below, are proved at
-  k = 2 under both solvers; with step 0g, measured under Bitwuzla only.
-- *Verdicts.* With a 45 s limit no existing test changes in `k-induction`,
-  `k-induction-parallel`, `loop-invariants` and `synth_loop_invariant_*`, under
-  either solver. On 428 C tests that call a string or memory function, run with
-  `--k-induction --max-k-step 12` (8 s), no expected failure is proved, three more
-  programs are (`fputs_unlocked`, `github_2312`, `github_2312_1`), and five proofs
-  move from the forward condition to the inductive step at k = 2.
-- *The flag is needed.* Without it in the `ASSUME`, this is proved for `char a[7]`:
-  `while (n != 7) n++; while (a[n] != 0) { *p = *p + 1; n++; }`.
-- *`--termination` keeps the checks.* Dropping them there changed no verdict in
-  `regression/termination`, so there was nothing to gain.
-- *Not solved.* A model loop called from two places gets no hypothesis
+  k = 2 under both solvers; without the step all six are `UNKNOWN`
+  (`kind_entry_strlen_*`, `kind_entry_strchr_*`, `kind_entry_test_order`).
+- *Verdicts.* All 1185 tests of `k-induction`, `k-induction-parallel`,
+  `loop-invariants`, `termination` and `synth_loop_invariant_*` pass under Bitwuzla
+  with a 45 s limit. Under Z3 four exceed it, and alone they take as long without the
+  step. On 484 C tests that call a string or memory function, run with
+  `--k-induction --max-k-step 12` (8 s, Bitwuzla), no expected failure is proved that
+  was not before, three more programs are (`fputs_unlocked`, `github_2312`,
+  `github_2312_1`), and six proofs move from the forward condition to the inductive
+  step.
+- *The flag is needed.* Without it in the `ASSUME`, `kind_entry_skipped_loop_fail` and
+  `kind_entry_flag_claim_fail` are proved under both solvers.
+- *`--termination` keeps the checks*, as dropping them there changed no verdict. The
+  new order of the tests applies there too.
+- *Without pointer checks* the `ASSUME` raised no checks before either, so only the
+  order changes.
+- *Not solved.* A loop entered more than once gets no hypothesis
   (`find_single_instance_loops`), so a second `strlen` in the program can leave the
-  property of the first row `UNKNOWN`. Under `--ts-check` and the other `--ts-*`
-  strategies loops have no flag and keep the checks.
+  property of the first row `UNKNOWN`. So does a search that follows another loop.
+  Under `--ts-check` and the other `--ts-*` strategies loops have no flag and keep
+  the checks.
 
 The loop of step 1a, with `i` arbitrary and `p` of `n` bytes:
 
@@ -560,10 +523,7 @@ The loop of step 1a, with `i` arbitrary and `p` of `n` bytes:
   assert(p[0] == 7 || i >= n || p[i] == 1);
   ```
 
-Acceptance: these programs as tests, each with a `_fail` variant, the loop over `x`
-above, and the measurements repeated on top of step 0g. The PR needs
-`needs-svcomp-run`. It applies directly, without an option (maintainer's decision,
-2026-12-31).
+It applies directly, without an option (maintainer's decision, 2026-12-31).
 
 **Step 0e. No-op-cycle guards.** Under `--termination` this drops the assumption
 of a no-op-cycle guard over variables. A constant guard (`if (1)` at the end of a
@@ -603,6 +563,37 @@ k = 2 (`kind_lost_write*`). Two heap pointers swapped in a loop are enough.
   there the step proves too much with pointer checks on as well.
 - *For step 3.* A lockstep equality over pointers does not say which object they are
   in, so the pin has to cover heap pointers before it can gain anything here.
+
+**Step 0m. Reads lost by the inductive step.** The havoc leaves the same pointers
+without an object as in step 0k. Symex resolves a read through one to nothing, so it
+raised no bounds claim, only that the pointer is valid. That holds one byte past the
+end as well, and `--k-induction` proved loops that run off their object, at k = 2 or 3,
+with pointer checks on (`kind_lost_read*`).
+
+- *Fix.* The check of step 0k now covers reads: the step asserts that the pointer is in
+  an object it resolves, or NULL. With `--multi-property` the step is disabled instead.
+  Where the step would assume the claims of a read as hypotheses it raises none, as the
+  base case checked them against other objects. For a pointer kept in a union the
+  hypothesis was contradictory once the slicer had removed the object, and so proved
+  everything (`kind_lost_read_union_fail`).
+- *Argument.* The step gains assertions and loses assumptions, so it proves no more than
+  before. The base case and the forward condition are unchanged, and so is every bug
+  they find.
+- *Tried first.* Strengthening the "invalid pointer" claim itself is wrong. Symex ends a
+  path at a claim that is false, also when it skips the claim as already violated
+  (`kind_lost_read_settled_fail`) or turns it into an assumption
+  (`kind_lost_read_assumed_fail`). A later violation on that path was then lost.
+- *Cost.* A correct loop that only swaps two heap pointers and reads through them was
+  proved at k = 3 and is now `UNKNOWN`, as is one that reads through a pointer in an
+  array of structs. No existing test loses a proof: not in `k-induction`,
+  `k-induction-parallel`, `loop-invariants`, `termination` and `synth_loop_invariant_*`,
+  nor in 772 C tests that call a string, memory or output function, run with
+  `--k-induction --max-k-step 12` (8 s, Bitwuzla only).
+- *Since step 1.* A loop whose condition makes the read, such as `while (*v.p) v.p++`
+  over a heap object, was refuted only by the check that step 1 removed
+  (`kind_lost_read_condition_fail`).
+- *For step 3.* Giving heap pointers and array elements their object back would return
+  these proofs.
 
 **Step 4. Nested loops.** Acceptance: `strspn` from §2. First find out why its
 true invariant fails in the combined mode.
