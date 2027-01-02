@@ -1,0 +1,4 @@
+regression/esbmc/standard_streams
+regression/esbmc/standard_streams_fail
+regression/esbmc/standard_streams_incomplete
+regression/esbmc-cpp11/cpp/standard_streams_cstdio
