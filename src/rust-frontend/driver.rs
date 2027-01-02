@@ -5368,6 +5368,35 @@ fn same_bytes<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>, niches: boo
                 .all(|t| from.iter().any(|f| f.start <= t.start && t.end <= f.end))
         })
 }
+fn alignment<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<rustc_abi::Align> {
+    let env = ty::TypingEnv::fully_monomorphized();
+    Some(tcx.layout_of(env.as_query_input(t)).ok()?.align.abi)
+}
+// Whether `t` is or holds a union of the crate.
+fn holds_union<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    let env = ty::TypingEnv::fully_monomorphized();
+    let t = tcx.try_normalize_erasing_regions(env, ty::Unnormalized::new(t));
+    t.is_ok_and(|t| match t.kind() {
+        ty::Array(inner, _) => holds_union(tcx, *inner),
+        ty::Tuple(ts) => ts.iter().any(|t| holds_union(tcx, t)),
+        ty::Adt(def, args) if def.is_struct() => {
+            def.all_fields().any(|f| holds_union(tcx, f.ty(tcx, args)))
+        }
+        _ => t.is_union(),
+    })
+}
+// A transmute to or from a union, or data that holds one.
+fn union_transmute<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let accepted = |t: Ty<'tcx>| match t.kind() {
+        ty::Adt(def, args) if def.is_union() => {
+            !maybe_uninit(tcx, t)
+                && !lazy_data(tcx, t)
+                && union_fields(tcx, t, *def, args).is_some()
+        }
+        _ => discrete_data(tcx, t, 0),
+    };
+    from != to && accepted(from) && accepted(to) && (holds_union(tcx, from) || holds_union(tcx, to))
+}
 // A float and the unsigned integer of its width.
 fn float_bits<'tcx>(from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
     matches!(
@@ -7348,9 +7377,8 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             });
             return Some(self.slot(temp, vec![]));
         }
-        // Its bytes do not say which field was written.
         if t.is_union() {
-            return None;
+            return self.union_constant(value, t);
         }
         let parts = self
             .tcx
@@ -7475,6 +7503,55 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         statement.variant = usize::from(!uninit);
         self.arena.borrow_mut().operands.push(operands);
         Some(temp)
+    }
+    // The bytes of a union constant do not say which field was written. Those
+    // it leaves uninitialised are `MaybeUninit`s without a value.
+    fn union_constant(&self, value: ConstValue, t: Ty<'tcx>) -> Option<FfiOperand> {
+        let ConstValue::Indirect { alloc_id, offset } = value else {
+            return None;
+        };
+        let interpret::GlobalAlloc::Memory(memory) = self.tcx.global_alloc(alloc_id) else {
+            return None;
+        };
+        let env = ty::TypingEnv::fully_monomorphized();
+        let size = self.tcx.layout_of(env.as_query_input(t)).ok()?.size;
+        let initialised = interpret::alloc_range(offset, size);
+        let mask = memory.inner().init_mask();
+        let byte = self.tcx.types.u8;
+        let element = match mask.is_range_initialized(initialised) {
+            Ok(()) => byte,
+            Err(_) => Ty::new_maybe_uninit(self.tcx, byte),
+        };
+        let bytes = (0..size.bytes())
+            .map(|i| {
+                let offset = offset + rustc_abi::Size::from_bytes(i);
+                self.materialize(ConstValue::Indirect { alloc_id, offset }, element)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let from = Ty::new_array(self.tcx, element, size.bytes());
+        let bytes = self.build_aggregate(from, bytes.into())?;
+        self.reinterpret(bytes, from, t)
+    }
+    // `value`, of type `from`, as a `to` of the same size: a copy through a
+    // pointer into the one of the two that has the greater alignment.
+    fn reinterpret(&self, value: FfiOperand, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<FfiOperand> {
+        let view = |object: FfiOperand, t: Ty<'tcx>, viewed: Ty<'tcx>| {
+            let address = self.build(Ty::new_mut_ptr(self.tcx, t), 0, Op::Ref, object)?;
+            let pointer = self.build(Ty::new_mut_ptr(self.tcx, viewed), 0, Op::Cast, address)?;
+            Some(self.slot(pointer.value as usize, vec![Projection::Deref]))
+        };
+        if alignment(self.tcx, from)? >= alignment(self.tcx, to)? {
+            let object = self.build(from, 0, Op::Use, value)?;
+            return self.build(to, 0, Op::Use, view(object, from, to)?);
+        }
+        let object = self.slot(self.temp(to, 0)?, vec![]);
+        let dst = view(object, to, from)?;
+        self.pending.borrow_mut().push(Statement {
+            dst,
+            lhs: value,
+            ..Default::default()
+        });
+        Some(object)
     }
     // The mutable static whose address a constant is.
     fn mutable_static(&self, value: ConstValue) -> Option<DefId> {
@@ -8168,7 +8245,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
     // `repr(align)`.
     fn check_slice_like(&self, q: Place<'tcx>) -> Option<Vec<Statement>> {
         let env = ty::TypingEnv::fully_monomorphized();
-        let align = |t| Some(self.tcx.layout_of(env.as_query_input(t)).ok()?.align.abi);
+        let align = |t| alignment(self.tcx, t);
         let t = q.ty(&self.body.local_decls, self.tcx).ty;
         let (id, mut projection) = self.place(q).ok()?;
         let wide = Ty::new_imm_ptr(self.tcx, t);
@@ -8914,6 +8991,7 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
         if matches!(rv, Rvalue::Cast(CastKind::Transmute, o, to)
             if self.user_unsafe
                 && !same_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to, true)
+                && !union_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && !float_bits(o.ty(&self.body.local_decls, self.tcx), *to)
                 && !str_to_bytes(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
                 && maybe_uninit_array(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to)
@@ -9031,6 +9109,18 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     return self.fail(span, "transmute in the crate");
                 };
                 self.push_validity(value.clone(), *to, false)?;
+                s.op = Op::Use;
+                s.lhs = value;
+            }
+            Rvalue::Cast(CastKind::Transmute, o, to)
+                if self.body.source.def_id().is_local()
+                    && union_transmute(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                let from = o.ty(&self.body.local_decls, self.tcx);
+                let Some(value) = self.reinterpret(self.operand(o)?, from, *to) else {
+                    return self.fail(span, "transmute in the crate");
+                };
+                self.push_validity(value, *to, false)?;
                 s.op = Op::Use;
                 s.lhs = value;
             }

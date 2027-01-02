@@ -10,8 +10,9 @@ union View {
     raw: u32,
 }
 
-const ONE: View = View { raw: 1 };
+const ONE: View = View { raw: 0x0203_0401 };
 
 fn main() {
-    assert!(unsafe { ONE.padded.a } == 1);
+    let i = esbmc::any_u8();
+    assert!(unsafe { ONE.padded.a } != i);
 }
