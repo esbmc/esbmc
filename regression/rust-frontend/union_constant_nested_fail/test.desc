@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ TABLE\[i\]\.bytes\[0\] \} == 1$
+^VERIFICATION FAILED$

@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  assertion failed: unsafe \{ n\.f \} == 1\.5$
+^VERIFICATION FAILED$
