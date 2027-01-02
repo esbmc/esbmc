@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+  assertion failed: text == "provided string was not true or false"
+^VERIFICATION FAILED$
