@@ -2,7 +2,7 @@
 #  define __VECTOR_TYPES_H__
 
 #  include <stddef.h>
-#  include <stdlib.h>
+#  include <cstdlib>
 
 #  if !defined(__CUDA_LIBDEVICE__)
 #    include "builtin_types.h"

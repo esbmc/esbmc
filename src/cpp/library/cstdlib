@@ -1,7 +1,9 @@
 
 #pragma once
 
+#define OM_IN_CSTDLIB
 #include <stdlib.h>
+#undef OM_IN_CSTDLIB
 
 namespace std
 {

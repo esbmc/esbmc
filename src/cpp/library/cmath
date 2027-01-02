@@ -6,7 +6,9 @@
 #endif
 
 /* delegates to math.h in the C++ headers */
+#define OM_IN_CMATH
 #include <math.h>
+#undef OM_IN_CMATH
 #include <type_traits>
 #include <cstdlib> /* std::abs */
 
@@ -299,12 +301,14 @@ double modf(Integer num, double *iptr);
 #undef isnormal
 #undef signbit
 
-#define CIMPORT3(name)                                                         \
-  bool name(float x)                                                           \
+#define CIMPORT3_DOUBLE(name)                                                  \
+  bool name(double x)                                                          \
   {                                                                            \
     return __builtin_##name(x);                                                \
-  }                                                                            \
-  bool name(double x)                                                          \
+  }
+
+#define CIMPORT3(name)                                                         \
+  bool name(float x)                                                           \
   {                                                                            \
     return __builtin_##name(x);                                                \
   }                                                                            \
@@ -319,11 +323,23 @@ double modf(Integer num, double *iptr);
     return __builtin_##name((double)x);                                        \
   }
 
-CIMPORT3(isnan);
-CIMPORT3(isinf);
-CIMPORT3(isfinite);
-CIMPORT3(isnormal);
-CIMPORT3(signbit);
+CIMPORT3(isnan)
+CIMPORT3(isinf)
+CIMPORT3(isfinite)
+CIMPORT3(isnormal)
+CIMPORT3(signbit)
+CIMPORT3_DOUBLE(isfinite)
+CIMPORT3_DOUBLE(isnormal)
+CIMPORT3_DOUBLE(signbit)
+/* glibc declares these two at global scope, where a second version for double
+ * would make a call ambiguous after `using namespace std`. */
+#if defined(__GLIBC__) && defined(__USE_MISC)
+using ::isinf;
+using ::isnan;
+#else
+CIMPORT3_DOUBLE(isnan)
+CIMPORT3_DOUBLE(isinf)
+#endif
 
 /* [c.math.fpclass]. Expressed via the classifiers above rather than
  * __builtin_fpclassify, whose 5-category form the frontend does not lower. */
@@ -356,6 +372,47 @@ fpclassify(T x)
   return fpclassify((double)x);
 }
 
+/* [c.math.cmp]: macros too in C. Unlike the operators, they raise no exception
+ * for a NaN. */
+#undef isgreater
+#undef isgreaterequal
+#undef isless
+#undef islessequal
+#undef islessgreater
+#undef isunordered
+
+#define OM_COMPARISON(name)                                                    \
+  inline bool name(float x, float y)                                           \
+  {                                                                            \
+    return __builtin_##name(x, y);                                             \
+  }                                                                            \
+  inline bool name(double x, double y)                                         \
+  {                                                                            \
+    return __builtin_##name(x, y);                                             \
+  }                                                                            \
+  inline bool name(long double x, long double y)                               \
+  {                                                                            \
+    return __builtin_##name(x, y);                                             \
+  }                                                                            \
+  template <typename T, typename U>                                            \
+  inline typename enable_if<                                                   \
+    sizeof(typename __cmath_promote<T, U>::type) != 0,                         \
+    bool>::type                                                                \
+  name(T x, U y)                                                               \
+  {                                                                            \
+    typedef typename __cmath_promote<T, U>::type promoted;                     \
+    return __builtin_##name((promoted)x, (promoted)y);                         \
+  }
+
+OM_COMPARISON(isgreater)
+OM_COMPARISON(isgreaterequal)
+OM_COMPARISON(isless)
+OM_COMPARISON(islessequal)
+OM_COMPARISON(islessgreater)
+OM_COMPARISON(isunordered)
+
+#undef OM_COMPARISON
+
 #undef trunc
 #undef truncf
 #undef truncl
@@ -384,5 +441,6 @@ typename std::enable_if<std::is_integral<T>::value, double>::type trunc(T x)
 #undef CIMPORT2
 #undef CIMPORT2_PROMOTE
 #undef CIMPORT3
+#undef CIMPORT3_DOUBLE
 
 } // namespace std

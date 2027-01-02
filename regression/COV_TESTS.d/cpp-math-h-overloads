@@ -1,0 +1,5 @@
+regression/esbmc-cpp/cpp/cmath_using_namespace_std
+regression/esbmc-cpp/cpp/math_h_overloads
+regression/esbmc-cpp/cpp/math_h_overloads_fail
+regression/esbmc-cpp/cpp/stdlib_h_abs
+regression/esbmc-cpp/cpp/vector_own_abs
