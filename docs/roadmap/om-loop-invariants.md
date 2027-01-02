@@ -13,7 +13,7 @@ times are indicative only.
 | step | content | state |
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
-| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, branch `omi/havoc-pointers-value-sets` |
+| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, #14694 |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
