@@ -1024,5 +1024,19 @@ bool goto_symext::get_unwind(
       cur_state->source.pc->location);
   }
 
+  // The step starts in a state that enters the loop. Cut after one iteration, a
+  // loop tested at its head reaches neither its exit nor the next head, so no
+  // claim is left to refute. Other loops are declined too, which costs proofs
+  // only. An unwinding assertion, as in extract_transition_system, reports the
+  // cut.
+  if (inductive_step && no_unwinding_assertions && this_loop_max_unwind == 1)
+  {
+    log_warning(
+      "k-induction needs two iterations of every loop. "
+      "Disabling inductive step");
+    options.set_option("disable-inductive-step", true);
+    throw inductive_step_disabled_exceptiont("loop bounded to one iteration");
+  }
+
   return stop_unwind;
 }
