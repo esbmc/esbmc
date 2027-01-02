@@ -5808,4 +5808,26 @@ verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver f
 
 ### Native Rust frontend: padding read through a pointer that was not cast (esbmc#14742)
 
-Status: in progress (this PR, `vrs/fix-14742-padding-without-cast`). Chosen by the rule that a wrong verdict outranks a missing feature, and named next by the entry of esbmc#14723.
+Status: done in this PR (`vrs/fix-14742-padding-without-cast`, esbmc#14790). Chosen by the rule that a wrong verdict outranks a missing feature, and named next by the entry of esbmc#14723.
+Challenges 6, 23, 26, 27 and 29 ask for the absence of reads of uninitialised memory in code that steps raw pointers, so a proof of theirs depends on this check.
+
+A read of padding was reported only in a crate that casts a pointer to or from the padded type. `(&raw const s.b).add(1)`, `s.bytes.as_ptr().add(3)` and `Rc::into_raw(r).add(1)` reach it without a cast and
+were verified: a false proof. A borrow of a part of a value now turns the check on for that value too.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `445bb93d0` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776`
+(unchanged, nothing is copied). The crates of five generators whose source has `unsafe`, plain `esbmc main.rs`, 20 s, 7 GB, 4 jobs:
+
+| Expected verdict | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| Ch6 `NonNull`, 226 crates | 226 | 226 | 226 |
+| Ch23 `Vec`, 80 crates | 62 | 62 | 62 |
+| Ch26 `Rc`, 131 crates | 131 | 131 | 131 |
+| Ch27 `Arc`, 131 crates | 131 | 131 | 131 |
+| Ch29 `Box`, 186 crates | 186 | 186 | 186 |
+| all, 754 crates | 736 (97.6%) | 736 (97.6%) | 736 (97.6%) |
+
+The other 18 have no verdict in 20 s in any column; none has a wrong one. So no earlier verdict on these crates rested on the missing check, and it costs them no time (555 s and 553 s in all).
+CBMC was not run on them again. **Bounded evidence**, with the bounds of each crate. No challenge is solved.
+
+Next: esbmc#14390, the copy of a symbolic length through a pointer with several targets (32 crates of Ch17, Ch23, Ch24 and Ch25, by the entry of esbmc#14645), if no other PR claims it; else
+`Box<[T]>::from_raw` and `Box<str>::from_raw` (Ch29, 4 crates).
