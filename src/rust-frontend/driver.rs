@@ -207,6 +207,8 @@ enum Op {
     SameObject = 122,
     Requires = 123,
     Ensures = 124,
+    DynLayout = 125,
+    CountedDyn = 126,
 }
 #[derive(Clone, Copy)]
 struct Slice<T> {
@@ -426,6 +428,9 @@ struct Types<'tcx> {
     // which one could learn the address of the crate's memory or of a function.
     extern_calls: std::collections::HashSet<DefId>,
     exposed: Option<String>,
+    // The `dyn` types of the crate's `from_raw` calls, whether of an `Rc` or `Arc`, and
+    // the rejection if a type coerced to one has a layout that the call cannot check.
+    raw_objects: Vec<(Ty<'tcx>, bool, String)>,
 }
 
 impl<'tcx> Types<'tcx> {
@@ -571,13 +576,14 @@ impl<'tcx> Types<'tcx> {
             return self.entry(tcx, *base);
         }
         // The metadata of a `dyn` pointer is the tag its second word holds. A crate
-        // that could read it as an integer would see that it is no address. Its `Hash`
+        // that could read it as an integer would see that it is no address. Only a
+        // `ThinBox` stores it, and it cannot be named without `ptr_metadata`. Its `Hash`
         // and `Debug`, which show it to safe code, are not lowered.
         if dyn_metadata(tcx, t) {
-            if reads_memory(tcx) {
-                return None;
-            }
             return self.entry(tcx, tcx.types.usize);
+        }
+        if stores_dyn_metadata(tcx, t) && reads_memory(tcx) {
+            return None;
         }
         // Lifetimes do not change a representation; a field type keeps its
         // `'static` (`Box<dyn T + 'static>`) where a local's is erased.
@@ -3751,7 +3757,7 @@ fn core_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // `Rc::from_raw`, `increment_strong_count`, `decrement_strong_count` and
 // `rc::Weak::from_raw`, the same four of `Arc` and `sync::Weak` (`ArcInner`
 // has the layout of `RcInner`), and their forms that take an allocator, of a `T` that is
-// sized, a slice or `str`, with the global allocator: alloc's own bodies run, so the offset
+// sized, a slice, `str` or `dyn`, with the global allocator: alloc's own bodies run, so the offset
 // back to the allocation and the count updates are checked by the pointer checks.
 fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef<'tcx>) -> bool {
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -3776,7 +3782,10 @@ fn rc_raw_method<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRe
         )
         && {
             let t = fn_args.type_at(0);
-            t.is_slice() || t.is_str() || t.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
+            t.is_trait()
+                || t.is_slice()
+                || t.is_str()
+                || t.is_sized(tcx, ty::TypingEnv::fully_monomorphized())
         }
 }
 // `get_mut_unchecked` of an `Rc` or `Arc` of a sized `T`. alloc's body borrows the
@@ -3977,7 +3986,7 @@ fn box_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> Option<[FfiOperand; 2]> {
     let layout = tcx.layout_of(env.as_query_input(inner)).ok()?;
     heap_layout(tcx, inner).filter(|_| !layout.is_zst())
 }
-// `Box::from_raw` of a sized `T`, a slice or a `str`, and its forms that take an
+// `Box::from_raw` of a sized `T`, a slice, a `str` or a `dyn`, and its forms that take an
 // allocator or a `NonNull`: the caller's `unsafe` call, which asserts that the
 // pointer is the start of a heap object of the value's size and alignment. A slice
 // of elements without values is rejected, as no check covers them.
@@ -3994,6 +4003,7 @@ fn box_from_raw<'tcx>(tcx: TyCtxt<'tcx>, def: DefId, fn_args: ty::GenericArgsRef
             let env = ty::TypingEnv::fully_monomorphized();
             let t = fn_args.type_at(0);
             t.is_str()
+                || t.is_trait()
                 || t.is_sized(tcx, env)
                 || t.is_slice()
                     && tcx
@@ -4132,15 +4142,11 @@ fn alloc_slice<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     if t.is_slice() || t.is_str() || slice_newtype(tcx, t).is_some() {
         return true;
     }
-    let (ty::Adt(def, _), Some(last)) = (t.kind(), last_field(tcx, t)) else {
+    let Some(last) = last_field(tcx, t) else {
         return false;
     };
-    let counted = matches!(
-        tcx.def_path_str(def.did()).as_str(),
-        "std::rc::RcInner" | "alloc::sync::ArcInner"
-    );
     let env = ty::TypingEnv::fully_monomorphized();
-    counted
+    counted(tcx, t)
         && (last.is_slice() || last.is_str() || slice_newtype(tcx, last).is_some())
         && tcx
             .layout_of(env.as_query_input(last))
@@ -4205,6 +4211,31 @@ fn slice_as_struct<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> boo
             .is_ok_and(|e| layout.fields.offset(sized.len()) == end.align_to(e.align.abi))
         && align == layout.align.abi
 }
+// Whether one of two raw pointers or `NonNull`s is to a `dyn` and the other to its
+// `RcInner` or `ArcInner`.
+fn counted_dyn<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> bool {
+    let pointee = |t: Ty<'tcx>| match t.kind() {
+        ty::RawPtr(pointee, _) => Some(*pointee),
+        ty::Adt(def, args) if tcx.is_diagnostic_item(rustc_span::sym::NonNull, def.did()) => {
+            Some(args.type_at(0))
+        }
+        _ => None,
+    };
+    let (Some(from), Some(to)) = (pointee(from), pointee(to)) else {
+        return false;
+    };
+    let holds = |outer: Ty<'tcx>, object: Ty<'tcx>| {
+        object.is_trait() && counted(tcx, outer) && last_field(tcx, outer) == Some(object)
+    };
+    holds(from, to) || holds(to, from)
+}
+// An `RcInner` or `ArcInner`.
+fn counted<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(def, _) if matches!(
+        tcx.def_path_str(def.did()).as_str(),
+        "std::rc::RcInner" | "alloc::sync::ArcInner"
+    ))
+}
 // How many single-field structs `from`'s pointee, which ends in a `dyn`, nests
 // around the pointee of the raw pointer or `NonNull` `to`.
 fn dyn_field_depth<'tcx>(tcx: TyCtxt<'tcx>, from: Ty<'tcx>, to: Ty<'tcx>) -> Option<usize> {
@@ -4260,6 +4291,11 @@ fn coerced_pointer<'tcx>(
 }
 fn dyn_metadata<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
     matches!(t.kind(), ty::Adt(def, _) if tcx.is_lang_item(def.did(), LangItem::DynMetadata))
+}
+// A `ThinBox` of a `dyn`, or the header of its allocation.
+fn stores_dyn_metadata<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>) -> bool {
+    matches!(t.kind(), ty::Adt(def, args) if thin_box_item(tcx, def.did())
+        && args.types().any(|t| t.is_trait() || dyn_metadata(tcx, t)))
 }
 // The size and alignment of the `t` whose `dyn` tail holds a `concrete`, by
 // the rule codegen applies to the size and alignment in the vtable. None for a
@@ -5137,7 +5173,7 @@ fn aligned(pointer: FfiOperand, align: rustc_abi::Align) -> Statement {
     Statement {
         op: Op::Aligned,
         lhs: pointer,
-        variant: align.bytes() as usize,
+        rhs: FfiOperand::bits(Type::U64, align.bytes().into()),
         ..Default::default()
     }
 }
@@ -6866,6 +6902,29 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
             .borrow_mut()
             .exposed
             .get_or_insert(rejection.unwrap_err());
+    }
+    // The size and alignment of the value behind `pointer`, to the `dyn` type
+    // `object`, read from its vtable, or if `counted` of the `RcInner` or `ArcInner`
+    // that holds it. Neither is that of an allocation if the vtable is invalid.
+    fn object_layout(
+        &self,
+        object: Ty<'tcx>,
+        pointer: FfiOperand,
+        counted: bool,
+        span: rustc_span::Span,
+    ) -> Option<[FfiOperand; 2]> {
+        let rejection = self.fail::<()>(span, "unsafe call").unwrap_err();
+        let raw_object = (object, counted, rejection);
+        self.types.borrow_mut().raw_objects.push(raw_object);
+        let word = |variant| {
+            let word = self.build(self.tcx.types.usize, 0, Op::DynLayout, pointer)?;
+            let mut pending = self.pending.borrow_mut();
+            let layout = pending.last_mut()?;
+            layout.variant = variant;
+            layout.overflow = if counted { 16 } else { 0 };
+            Some(word)
+        };
+        Some([word(0)?, word(1)?])
     }
     // The operator of an `AssertKind` constant.
     fn assert_kind(&self, c: &ConstOperand<'tcx>) -> Option<&'static str> {
@@ -9335,6 +9394,19 @@ impl<'a, 'tcx> Lower<'a, 'tcx> {
                     s.dst = self.slot(id, projection);
                 }
             }
+            // `Rc::from_raw` of a `dyn`, once it has stepped back to the counts, and
+            // `Weak::as_ptr` of one without an allocation. The pointer to the whole
+            // also holds the alignment of the value.
+            Rvalue::Cast(CastKind::PtrToPtr | CastKind::Transmute, o, to)
+                if !self.body.source.def_id().is_local()
+                    && counted_dyn(self.tcx, o.ty(&self.body.local_decls, self.tcx), *to) =>
+            {
+                let (id, mut projection) = self.place(dst)?;
+                projection.extend((!to.is_raw_ptr()).then_some(Projection::Field(0)));
+                s.dst = self.slot(id, projection);
+                s.op = Op::CountedDyn;
+                s.lhs = self.raw_pointer(o)?;
+            }
             // `*const dyn T` as `*mut dyn T`, or `*mut S<[T]>` as `*const S<[T]>`
             // (and the identity cast after an unsize coercion), keeps the pointer
             // and its metadata.
@@ -9934,6 +10006,21 @@ fn lower_functions<'tcx>(
     types.record_dyn_sources(tcx)?;
     if let Some(rejection) = vtable_read(tcx, types) {
         return Err(rejection);
+    }
+    // No box of a type without values is valid, which no check covers, and the C++ side
+    // does not know where a value of a larger alignment starts after the counts.
+    for (object, counted, rejection) in std::mem::take(&mut types.raw_objects) {
+        let env = ty::TypingEnv::fully_monomorphized();
+        let checked = |t| {
+            tcx.layout_of(env.as_query_input(t))
+                .is_ok_and(|l| !l.is_uninhabited() && (!counted || l.align.abi.bytes() <= 16))
+        };
+        if !dyn_cases(tcx, types, object)
+            .into_iter()
+            .all(|(_, t)| checked(t))
+        {
+            return Err(rejection);
+        }
     }
     if let Some(rejection) = types.fn_address_read.take().filter(|_| types.fn_address) {
         return Err(rejection);
@@ -11517,12 +11604,24 @@ fn lower<'tcx>(
                         let align = layout.align.abi.bytes().max(8);
                         let offset = 16u64.next_multiple_of(layout.align.abi.bytes());
                         let mut pointer = ctx.operand(&pointer.node)?;
-                        let size = if layout.is_sized() {
+                        let mut alignment = FfiOperand::bits(Type::U64, align.into());
+                        let object = fn_args.type_at(0);
+                        let size = if object.is_trait() {
+                            let bytes = Ty::new_imm_ptr(tcx, tcx.types.u8);
+                            let span = term.source_info.span;
+                            let words = ctx.object_layout(object, pointer, true, span);
+                            let thin = ctx.build(bytes, 0, Op::Cast, pointer);
+                            let (Some([size, align]), Some(thin)) = (words, thin) else {
+                                return ctx.fail(span, "call");
+                            };
+                            alignment = align;
+                            pointer = thin;
+                            size
+                        } else if layout.is_sized() {
                             let size = (offset + layout.size.bytes()).next_multiple_of(align);
                             FfiOperand::bits(Type::U64, size.into())
                         } else {
-                            let slice = fn_args.type_at(0);
-                            let size = ctx.size_with_tail(slice, pointer, offset, align);
+                            let size = ctx.size_with_tail(object, pointer, offset, align);
                             let bytes = Ty::new_imm_ptr(tcx, tcx.types.u8);
                             let thin = ctx.build(bytes, 0, Op::Cast, pointer);
                             let (Some(size), Some(thin)) = (size, thin) else {
@@ -11538,7 +11637,7 @@ fn lower<'tcx>(
                             op: Op::RcRaw,
                             line,
                             lhs: pointer,
-                            rhs: FfiOperand::bits(Type::U64, align.into()),
+                            rhs: alignment,
                             variant: offset as usize,
                             operands: Slice::from_slice(&operands),
                             ..Default::default()
@@ -11579,22 +11678,34 @@ fn lower<'tcx>(
                         } else {
                             ctx.operand(&pointer.node)?
                         };
-                        let (pointer, size) = if layout.is_sized() {
+                        let align = FfiOperand::bits(Type::U64, layout.align.abi.bytes().into());
+                        let (pointer, size, align) = if layout.is_sized() {
                             let size = FfiOperand::bits(Type::U64, layout.size.bytes().into());
-                            (pointer, size)
+                            (pointer, size, align)
                         } else {
                             let bytes = Ty::new_imm_ptr(tcx, tcx.types.u8);
-                            let size = ctx.slice_tail_size(boxed, pointer);
-                            let thin = ctx.build(bytes, 0, Op::Cast, pointer);
-                            let (Some(thin), Some(size)) = (thin, size) else {
-                                return ctx.fail(term.source_info.span, "call");
+                            let span = term.source_info.span;
+                            let words = if boxed.is_trait() {
+                                ctx.object_layout(boxed, pointer, false, span)
+                            } else {
+                                ctx.slice_tail_size(boxed, pointer)
+                                    .map(|size| [size, align])
                             };
-                            (thin, size)
+                            let thin = ctx.build(bytes, 0, Op::Cast, pointer);
+                            let (Some(thin), Some([size, align])) = (thin, words) else {
+                                return ctx.fail(span, "call");
+                            };
+                            (thin, size, align)
                         };
                         ctx.flush(&mut stmts, line);
                         if layout.is_zst() || !layout.is_sized() {
-                            let check = aligned(pointer, layout.align.abi);
-                            stmts.push(Statement { line, ..check });
+                            stmts.push(Statement {
+                                op: Op::Aligned,
+                                line,
+                                lhs: pointer,
+                                rhs: align,
+                                ..Default::default()
+                            });
                         }
                         if !layout.is_zst() {
                             let operands = vec![size].into_boxed_slice();
@@ -11602,7 +11713,7 @@ fn lower<'tcx>(
                                 op: Op::BoxRaw,
                                 line,
                                 lhs: pointer,
-                                rhs: FfiOperand::bits(Type::U64, layout.align.abi.bytes().into()),
+                                rhs: align,
                                 operands: Slice::from_slice(&operands),
                                 ..Default::default()
                             });

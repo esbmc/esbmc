@@ -271,7 +271,7 @@ enum class rust_opt : uint32_t
   // address of a function taken as a fn pointer of dst's type.
   pointer_to_fn = 112,
   // Asserts that the raw pointer lhs, accessed for a zero-sized pointee, is a
-  // multiple of `variant`, the pointee's alignment.
+  // multiple of rhs, the pointee's alignment.
   aligned = 113,
   // f32::min and f64::min, or max, of lhs and rhs: the other operand if one is
   // NaN, and either one if they are equal (-0.0 and 0.0).
@@ -300,7 +300,15 @@ enum class rust_opt : uint32_t
   // clause of the contract of this function holds. It takes the parameters of
   // this function and, for `ensures`, its result; dst as for loop_invariant.
   requires_ = 123,
-  ensures = 124
+  ensures = 124,
+  // The size (variant 0) or alignment (1), rustc's, of the value that lhs, a
+  // pointer to a `dyn`, points to, or, if `overflow` is not 0, of the `repr(C)`
+  // struct that holds that many bytes of counts and then the value. usize::MAX
+  // or 0 if its vtable is invalid.
+  dyn_layout = 125,
+  // lhs, a pointer to a `dyn`, as a pointer to a tail_struct that ends in it,
+  // or the reverse: the address is kept.
+  counted_dyn = 126
 };
 
 template <typename T>

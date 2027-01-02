@@ -737,6 +737,8 @@ private:
   expr2tc unsize(const rust_statementt &value, size_t type) const;
   expr2tc unsize_tail_struct(const rust_statementt &value, size_t type) const;
   expr2tc dyn_upcast(const rust_statementt &value, size_t type) const;
+  expr2tc dyn_layout(const rust_statementt &value) const;
+  expr2tc counted_dyn(const rust_statementt &value, size_t type) const;
   void declare_tail_struct(const rust_type_infot &info, size_t i);
   type2tc with_tail(size_t type, uint64_t align) const;
   uint64_t tail_offset(size_t type, uint64_t align) const;
@@ -875,7 +877,7 @@ private:
   void unaligned_access(const rust_statementt &object);
   void check_aligned(
     const expr2tc &pointer,
-    size_t align,
+    const expr2tc &align,
     const char *message,
     const locationt &loc);
   void copy_checked(const rust_statementt &object, bool overlapping);
@@ -2294,6 +2296,66 @@ expr2tc convertert::dyn_upcast(const rust_statementt &value, size_t type) const
       same_vtables ? metadata : result});
 }
 
+// The size or alignment of the value behind a pointer to a `dyn`, whose tag
+// names one of the types coerced to it, or of that value and the counts of an
+// Rc or Arc before it.
+expr2tc convertert::dyn_layout(const rust_statementt &value) const
+{
+  const std::optional<size_t> object = pointee(value.lhs);
+  if (!object || kind(*object) != rust_typet::dyn_)
+    invalid("layout of a non-dyn");
+  const auto constant = [](uint64_t number) {
+    return constant_int2tc(size_type2(), BigInt(number));
+  };
+  const expr2tc tag =
+    member2tc(size_type2(), operand(value.lhs).first, "vtable");
+  const auto &coerced = mir.types.data[*object].discriminants;
+  expr2tc result = constant(value.variant ? 0 : UINT64_MAX);
+  for (size_t i = 0; i + 1 < coerced.size; i += 2)
+  {
+    const auto &concrete = mir.types.data[type_index(coerced.data[i + 1])];
+    const auto round_up = [](uint64_t n, uint64_t to) {
+      return (n + to - 1) / to * to;
+    };
+    const size_t counts = value.overflow;
+    const uint64_t align = std::max<uint64_t>(concrete.align, counts ? 8 : 1);
+    const uint64_t size =
+      round_up(round_up(counts, align) + concrete.size, align);
+    result = if2tc(
+      size_type2(),
+      equality2tc(tag, constant(coerced.data[i])),
+      constant(value.variant ? align : size),
+      result);
+  }
+  return result;
+}
+
+// A pointer to a `dyn` as one to a tail_struct that ends in it, or the reverse.
+// The metadata of the latter may also hold the alignment of the value, which is
+// not needed where the value starts at one offset for every alignment.
+expr2tc convertert::counted_dyn(const rust_statementt &value, size_t type) const
+{
+  const std::optional<size_t> from = pointee(value.lhs);
+  const size_t to = mir.types.data[type].pointee;
+  if (
+    !from || kind(type) != rust_typet::reference || tail(*from) != tail(to) ||
+    tail_kind(to) != rust_typet::dyn_ || kind(*from) == kind(to) ||
+    !is_tail_fixed(to, 1 << max_dyn_align_log2))
+    invalid("cast of a non-dyn pointer");
+  const expr2tc source = operand(value.lhs).first;
+  expr2tc metadata = member2tc(size_type2(), source, "vtable");
+  if (kind(to) == rust_typet::dyn_)
+    metadata = bitand2tc(
+      size_type2(), metadata, gen_ulong((1ull << dyn_align_shift) - 1));
+  return constant_struct2tc(
+    types[type],
+    std::vector<expr2tc>{
+      typecast2tc(
+        to_struct_type(types[type]).members[0],
+        member2tc(to_struct_type(source->type).members[0], source, "data")),
+      metadata});
+}
+
 // Where the tail of the tail_struct `type` starts, given its metadata: a slice
 // starts at one offset, a `dyn` at one for each alignment.
 expr2tc convertert::tail_start(size_t type, const expr2tc &metadata) const
@@ -2726,6 +2788,10 @@ convertert::expression(const rust_statementt &value, size_t destination) const
     return {dyn_upcast(value, destination), reference};
   case rust_opt::unsize_tail_struct:
     return {unsize_tail_struct(value, destination), reference};
+  case rust_opt::dyn_layout:
+    return {dyn_layout(value), rust_typet::u64};
+  case rust_opt::counted_dyn:
+    return {counted_dyn(value, destination), reference};
   case rust_opt::length:
     return {length(value.lhs), rust_typet::u64};
   case rust_opt::function_address:
@@ -3004,7 +3070,7 @@ void convertert::lower_statement(const rust_statementt &object)
   case rust_opt::aligned:
     check_aligned(
       operand(object.lhs).first,
-      object.variant,
+      operand(object.rhs).first,
       "zero-sized access through a misaligned pointer",
       location(object.line));
     return;
@@ -5065,25 +5131,24 @@ void convertert::write_bytes(const rust_statementt &object)
   initialise(tracked_within(pointer, bytes), loc);
 }
 
-// Whether an address is a multiple of `align`, a power of two.
-expr2tc is_aligned(const expr2tc &address, uint64_t align)
+// Whether an address is a multiple of `align`, a power of two. If that is 0,
+// only address 0 is.
+expr2tc is_aligned(const expr2tc &address, const expr2tc &align)
 {
-  return equality2tc(
-    bitand2tc(
-      address->type,
-      address,
-      constant_int2tc(address->type, BigInt(align - 1))),
-    gen_zero(address->type));
+  const type2tc &t = address->type;
+  expr2tc mask = sub2tc(t, align, gen_one(t));
+  simplify(mask);
+  return equality2tc(bitand2tc(t, address, mask), gen_zero(t));
 }
 
 // Asserts that `pointer` is a multiple of `align`, a power of two.
 void convertert::check_aligned(
   const expr2tc &pointer,
-  size_t align,
+  const expr2tc &align,
   const char *message,
   const locationt &loc)
 {
-  if (align <= 1)
+  if (is_constant_int2t(align) && to_constant_int2t(align).value == 1)
     return;
   body.push_back(assertion(is_aligned(address(pointer), align), message, loc));
 }
@@ -5126,7 +5191,11 @@ void convertert::copy_checked(const rust_statementt &object, bool overlapping)
     count,
     constant_int2tc(size_type2(), type_byte_size(element)));
   for (const expr2tc &pointer : {source, target})
-    check_aligned(pointer, object.variant, "copy of a misaligned pointer", loc);
+    check_aligned(
+      pointer,
+      gen_ulong(std::max<size_t>(object.variant, 1)),
+      "copy of a misaligned pointer",
+      loc);
   const BigInt size = type_byte_size(element);
   // `bytes` must not wrap: no object is larger than isize::MAX bytes.
   if (!size.is_zero())
@@ -5724,7 +5793,7 @@ expr2tc convertert::valid_pointee_of(
   if (align > 1)
   {
     const uint64_t placed = alignment_of(types[pointee]).to_uint64();
-    valid = is_aligned(address(pointer), std::min(align, placed));
+    valid = is_aligned(address(pointer), gen_ulong(std::min(align, placed)));
   }
   if (walk.may_dangle || !size)
     return valid;
@@ -6887,7 +6956,8 @@ void convertert::vec_raw(const rust_statementt &object)
       "the layout's alignment differs from the allocation's",
       loc));
   }
-  check_aligned(pointer, object.variant, "vector of a misaligned pointer", loc);
+  check_aligned(
+    pointer, gen_ulong(object.variant), "vector of a misaligned pointer", loc);
 }
 
 // `core::str::count::{do_count_chars, char_count_general_case}(text)`: the
