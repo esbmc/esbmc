@@ -1,0 +1,6 @@
+CORE
+main.c
+--uninitialised-vars-check --multi-property
+^VERIFICATION FAILED$
+^  division by zero$
+^\*\* 6 of 11 properties failed

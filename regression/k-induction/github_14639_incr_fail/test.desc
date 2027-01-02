@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --multi-property --max-k-step 6 --incremental-bmc
+^Bug found \(k = 3\)$
+^\s+FAILED\s+\[main\.assertion\.3\]\s+line\s+22\s+s is 3$
+^VERIFICATION FAILED$

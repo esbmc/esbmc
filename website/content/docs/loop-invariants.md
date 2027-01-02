@@ -451,8 +451,7 @@ Without the `i++`, `loop variant decreases` fails.
 
 ## Companion Options
 
-`--interval-analysis` (intervals for integer variables) and
-`--add-symex-value-sets` (value sets for pointers) inject `ASSUME`
+`--interval-analysis` (intervals for integer variables) injects `ASSUME`
 statements that can strengthen the inductive step of k-induction, and so of
 `--loop-invariant`.
 
