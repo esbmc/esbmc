@@ -1,1 +1,2 @@
 regression/python/hasattr_builtin_types
+regression/python/hasattr_builtin_types_fail
