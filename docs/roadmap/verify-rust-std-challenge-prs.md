@@ -5609,5 +5609,32 @@ Next: `make_mut`, `try_from` and `str` of any length, which copy bytes as well; 
 
 ### Challenges 23 and 24: enums laid out as one variant (esbmc#14665)
 
-Status: in progress (this PR, `vrs/fix-14665-single-variant-enum`). Chosen by the rule that a wrong verdict outranks a missing feature: Ch23 and Ch24 ask for a generic
-`T`, and a valid `Vec` of an enum with one variant is reported as `array bounds violated`.
+Status: done in this PR (`vrs/fix-14665-single-variant-enum`, esbmc#14683). Chosen by the rule that a wrong verdict outranks a missing feature: Ch23 and Ch24 ask for a
+generic `T`, and a valid `Vec` of an enum with one variant was reported as `array bounds violated` in a crate with `unsafe` code. This closes one of the types that the
+entry on esbmc#12851 excludes.
+
+rustc gives such an enum, and one whose other variants have no values (`Result<T, Infallible>`), no tag. The frontend kept a tag, so the value was larger than in Rust. It is
+now a struct of that variant's fields, also for the checks of uninitialised memory and invalid values, and raw pointer casts of it are accepted.
+
+`scripts/vrs/niche_element_harnesses.py` gains 88 crates: its 11 `Vec` operations over `enum { A(u8, u32) }`, `enum { Only }`, `Option` of `enum { A(u8, &u16) }` and
+`Result<u8, Infallible>`, each with a `_fail` twin and one read in `unsafe` code. **Bounded evidence:** 3 elements.
+
+Measured 2027-01-01 on ESBMC 9.0.3, master `9dd4a8810` with and without this PR, Linux x86_64, LLVM 22.1.6, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std
+`583ec8f9c776` (unchanged, nothing is copied). Plain `esbmc main.rs`, `dedup` with `--incremental-bmc --max-k-step 8`, 60 s, 7 GB, at most 4 jobs:
+
+| 88 new crates | Master, Bitwuzla | Master, Z3 | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|---|
+| expected verdict | 55 (62.5%) | 54 (61.4%) | 88 (100%), at most 40.7 s | 86 (97.7%), at most 21.7 s |
+| wrong verdict (false alarms) | 33 (37.5%) | 32 (36.4%) | 0 | 0 |
+| none in 60 s (`dedup_single_ref`, `_fail`) | 0 | 2 (2.3%) | 0 | 2 (2.3%) |
+
+CBMC (Kani 0.69.0, mechanical copy, unwind 6) gives the expected verdict for the 88. `dedup_single_ref` needs 40 s under Bitwuzla and ran out of time once beside other jobs.
+
+The 362 older crates of Ch23 (180), Ch24 (94) and this generator (88) under Bitwuzla, 20 s: 352 (97.2%) expected, 0 wrong, 10 without a verdict, which have none on
+master either (`append`, `extend_from_within`, `insert`, `remove` and `split_off` of the over-aligned element). They were not run under Z3.
+
+**What is proved.** For 3 elements of these four types, with any `u8` in them: the 11 operations of alloc itself give the expected result and have no undefined behaviour that
+ESBMC checks. **What is not.** Any length, and other types. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow,
+as for Challenge 30. Still laid out differently from Rust: enums with a pointer in one of several payloads (esbmc#13622), and types that hold one.
+
+Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
