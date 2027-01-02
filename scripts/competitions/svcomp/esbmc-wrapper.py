@@ -715,6 +715,13 @@ PER_CLAIM_TIMEOUT = 30
 # file_operations::is_model_source
 MODEL_SOURCE = re.compile(r"^/esbmc-vfs/|c2goto/library")
 
+# unreach-call first looks for a violation at k = 1 and 2. The main run skips
+# k = 2, where a driver's event loop runs once, and at k = 3 the formula of a
+# large driver no longer fits in memory (#13249).
+SHALLOW_TIMEOUT = 60
+SHALLOW_MEMLIMIT = "4g"
+SHALLOW_SEARCH = "--k-step 1 --max-k-step 2 "
+
 # An ESBMC without #13363 labels a memory-safety witness as a reach_error one
 # unless it runs with --memory-leak-check.
 WITNESS_SPECIFICATIONS = (
@@ -797,6 +804,26 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
   return res if keep else None
+
+
+def violated_at_small_bound(command_line, strat, prop, benchmark, witness, witness_path,
+                            time_limit):
+  """Whether a search at k = 1 and 2 reaches the error call. It proves nothing:
+  only a violation counts. A program with threads gets no such round, because
+  the per-claim search goes on to further interleavings after a violation. A dry
+  run prints the main command."""
+  if (prop != Property.reach or (args and args.dry_run) or witness_path
+      or "--k-induction " not in command_line
+      or check_if_benchmark_contains_pthread(benchmark)):
+    return False
+  command_line = (command_line.replace(strategy_flags(strat), strategy_flags("falsi"))
+                  .replace("--k-step 2 --unlimited-k-steps ", SHALLOW_SEARCH)
+                  + PER_CLAIM_FLAGS + "--memlimit " + SHALLOW_MEMLIMIT + " ")
+  output = run(command_line, min(SHALLOW_TIMEOUT, time_limit // 4)).decode()
+  if parse_result(output, prop) != Result.fail_reach:
+    return False
+  rename_per_claim_witness(witness)
+  return True
 
 
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
@@ -1379,6 +1406,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
                                      witness_name(benchmark, esbmc_ci), witness_path)
   if result:
     return result
+  if violated_at_small_bound(esbmc_command_line, strat, prop, benchmark,
+                             witness_name(benchmark, esbmc_ci), witness_path, time_limit):
+    return Result.fail_reach
   if prop == Property.overflow and "--k-induction " in esbmc_command_line:
     result = verify_overflow_by_k_induction(esbmc_command_line, benchmark, keep_loops)
     if result:

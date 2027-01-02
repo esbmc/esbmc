@@ -2053,15 +2053,74 @@ VERIFICATION FAILED
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
-        self.assertEqual(len(calls), 2)
-        self.assertIn("--static-reachability-check", calls[0])
-        self.assertIn("--k-step 2 ", calls[1])
+        self.assertFalse(any(wrapper.LEAK_FREE_SEARCH in call for call in calls))
         _, calls, _ = self.run_wrapper("",
                                        self.DEREF,
                                        extra=("--witness", "witness.yml",
                                               "--validate-violation-witness"))
         self.assertEqual(len(calls), 1)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[0])
+
+
+class ShallowFalsificationTest(unittest.TestCase):
+    """An unreach-call task looks for a violation at k = 1 and 2 before the main
+    run, and only a violation found there is kept."""
+
+    REACH = LeakFreeRoundTest.REACH
+    YAML = LeakFreeRoundTest.YAML
+    GRAPHML = LeakFreeRoundTest.GRAPHML
+    SUCCESSFUL = LeakFreeRoundTest.SUCCESSFUL
+    VIOLATION = LeakFreeRoundTest.VIOLATION.replace("dereference failure: %s", "error label")
+    INTRINSIC = VIOLATION.replace("error label", wrapper.UNREACHABILITY_INTRINSIC)
+    run_wrapper = LeakFreeRoundTest.run_wrapper
+
+    def test_a_violation_is_kept_with_its_witness(self):
+        verdict, calls, witness = self.run_wrapper("", "", self.REACH, per_claim=self.VIOLATION)
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--static-reachability-check", calls[0])
+        for flags in ("--falsification ", wrapper.SHALLOW_SEARCH, wrapper.PER_CLAIM_FLAGS,
+                      "--memlimit " + wrapper.SHALLOW_MEMLIMIT):
+            self.assertIn(flags, calls[1] + " ")
+        for flag in ("--k-induction", "--unlimited-k-steps", "--k-step 2 "):
+            self.assertNotIn(flag, calls[1])
+        self.assertEqual(witness, self.YAML + self.GRAPHML)
+
+    def test_anything_else_goes_on_to_the_main_run(self):
+        for per_claim in (self.SUCCESSFUL, self.INTRINSIC, "ERROR: Timed out\n",
+                          "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n"):
+            for main, expected in (("", "Unknown"), (self.VIOLATION, "FALSE_REACH"),
+                                   (self.SUCCESSFUL, "TRUE")):
+                verdict, calls, _ = self.run_wrapper(main, "", self.REACH, per_claim=per_claim)
+                self.assertEqual(verdict, expected)
+                self.assertEqual(len(calls), 3)
+                self.assertIn("--k-step 2 --unlimited-k-steps ", calls[2])
+                self.assertIn("--k-induction ", calls[2])
+                self.assertNotIn("--multi-property", calls[2])
+
+    def test_other_runs_skip_it(self):
+        threads = "int main() { pthread_create(0, 0, f, 0); }\n"
+        overflow = "CHECK( init(main()), LTL(G ! overflow) )\n"
+        validation = ("--witness", "yml", "--validate-correctness-witness")
+        for prop, extra, program in ((self.REACH, (), threads), (overflow, (), ""),
+                                     (self.REACH, validation, ""), (self.REACH, ("-s", "incr"),
+                                                                    "")):
+            _, calls, _ = self.run_wrapper("", "", prop, extra, program=program)
+            self.assertFalse(any(wrapper.SHALLOW_SEARCH in call + " " for call in calls))
+            self.assertTrue(any("--k-step 2 " in call for call in calls))
+
+    def test_a_dry_run_prints_the_main_command(self):
+        command = dry_run(self.REACH)
+        self.assertIn("--k-induction ", command)
+        self.assertNotIn(wrapper.SHALLOW_SEARCH, command)
+
+    def test_a_short_time_limit_shortens_the_round(self):
+        for time_limit, expected in ((900, wrapper.SHALLOW_TIMEOUT), (40, 10)):
+            with mock.patch.object(wrapper, "run", return_value=b"") as run:
+                wrapper.violated_at_small_bound("esbmc --k-induction ", "kinduction",
+                                                wrapper.Property.reach, os.devnull, "witness", None,
+                                                time_limit)
+            self.assertEqual(run.call_args.args[1], expected)
 
 
 class StaticRaceCheckTest(unittest.TestCase):
