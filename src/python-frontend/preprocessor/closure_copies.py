@@ -19,6 +19,7 @@ import copy
 from preprocessor.binding_sites import binding_sites, is_name
 from preprocessor.class_copies import _constructor_calls, _observes_classes
 from preprocessor.function_value_dispatch import _takes_positional
+from preprocessor.receiver_classes import _own_nodes
 
 # What a lambda's body may hold to be merged: arithmetic and comparisons of names and constants.
 _MERGEABLE = (ast.BinOp, ast.UnaryOp, ast.Compare, ast.Name, ast.Constant, ast.operator,
@@ -87,16 +88,6 @@ def _fits(fn, inner, call):
             and all(isinstance(a, (ast.Name, ast.Constant)) for a in inner.args + call.args))
 
 
-def _straight_line_nodes(stmts):
-    """The nodes of `stmts` that no def, class or lambda among them holds."""
-    stack = list(stmts)
-    while stack:
-        node = stack.pop()
-        yield node
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-            stack.extend(ast.iter_child_nodes(node))
-
-
 def _stored_closure(stmt, factories, sites):
     """The name `y` and the factory `func` of a statement `y = func(a)` that alone binds `y`, or
     (None, None)."""
@@ -110,7 +101,7 @@ def _stored_closure(stmt, factories, sites):
 def _keeps_arguments(module, index):
     """Whether nothing binds a name that the call in the statement at `index` passes, once that
     statement has run."""
-    later = binding_sites(module, _straight_line_nodes(module.body[index:]))
+    later = binding_sites(module, _own_nodes(module.body[index:]))
     for node in ast.walk(module):
         later.update(node.names if isinstance(node, ast.Global) else [])
     return not any(later[getattr(arg, "id", None)] for arg in module.body[index].value.args)
@@ -123,7 +114,7 @@ def _calls_of_stored(module, index, factories, sites):
     if fn is None or not _keeps_arguments(module, index):
         return []
     calls = [
-        n for n in _straight_line_nodes(module.body[index + 1:])
+        n for n in _own_nodes(module.body[index + 1:])
         if isinstance(n, ast.Call) and is_name(n.func, held)
     ]
     uses = sum(is_name(n, held) for n in ast.walk(module)) - 1
