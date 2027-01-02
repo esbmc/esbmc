@@ -67,7 +67,7 @@ void symex_dereference_statet::dereference_assume(const guard2tc &guard)
 
 bool symex_dereference_statet::assumes_read_claims() const
 {
-  return goto_symex.inductive_step &&
+  return goto_symex.inductive_step && goto_symex.step_havoced_address &&
          (goto_symex.options.get_bool_option("conv-assert-to-assume") ||
           goto_symex.claim_is_induction_hypothesis());
 }
@@ -89,7 +89,7 @@ void symex_dereference_statet::unresolved_access(
     if (!writes || goto_symex.step_may_stay_unresolved)
       return;
   }
-  else if (!reads || assumes_read_claims())
+  else if (!reads || !goto_symex.step_havoced_address || assumes_read_claims())
     return;
 
   expr2tc kept = goto_symex.split_rewrite(guard.as_expr());

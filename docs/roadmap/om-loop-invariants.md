@@ -576,6 +576,9 @@ with pointer checks on (`kind_lost_read*`).
   base case checked them against other objects. For a pointer kept in a union the
   hypothesis was contradictory once the slicer had removed the object, and so proved
   everything (`kind_lost_read_union_fail`).
+- *Exempt.* A read before the step havocs anything that may hold an address. Until then
+  the step resolves each pointer as the base case does, also one that a contract leaves
+  without an object (`function_contract/github_14696_inductive`).
 - *Argument.* The step gains assertions and loses assumptions, so it proves no more than
   before. The base case and the forward condition are unchanged, and so is every bug
   they find.
@@ -587,7 +590,7 @@ with pointer checks on (`kind_lost_read*`).
   proved at k = 3 and is now `UNKNOWN`, as is one that reads through a pointer in an
   array of structs. No existing test loses a proof: not in `k-induction`,
   `k-induction-parallel`, `loop-invariants`, `termination` and `synth_loop_invariant_*`,
-  nor in 772 C tests that call a string, memory or output function, run with
+  nor in the other suites that induct (579 tests, 15 s), nor in 772 C tests that call a string, memory or output function, run with
   `--k-induction --max-k-step 12` (8 s, Bitwuzla only).
 - *Since step 1.* A loop whose condition makes the read, such as `while (*v.p) v.p++`
   over a heap object, was refuted only by the check that step 1 removed
