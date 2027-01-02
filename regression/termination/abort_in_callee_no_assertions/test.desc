@@ -1,0 +1,4 @@
+CORE
+main.c
+--termination --no-assertions
+^VERIFICATION SUCCESSFUL$

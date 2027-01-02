@@ -7,3 +7,4 @@ fn main() {
     let r = pair(a, b);
     assert!(r[0] == a && r[1] == b);
 }
+// esbmc-oracle: abstracted: the contract admits what the body does not do.

@@ -42,6 +42,7 @@ typet string_type()
 }
 } // namespace
 
+// A C int, as str.find() returns, is stored as a Python int.
 TEST_CASE("recording and reading element types", "[python-frontend][types]")
 {
   ensure_config_initialized();
@@ -62,7 +63,7 @@ TEST_CASE("recording and reading element types", "[python-frontend][types]")
     registry.record("lst", "e1", double_type());
 
     REQUIRE(registry.size("lst") == 2);
-    REQUIRE(registry.element_type("lst", 0) == int_type());
+    REQUIRE(registry.element_type("lst", 0) == long_long_int_type());
     REQUIRE(registry.element_type("lst", 1) == double_type());
     REQUIRE(registry.element_id("lst", 0) == "e0");
     REQUIRE(registry.element_id("lst", 1) == "e1");
@@ -73,7 +74,7 @@ TEST_CASE("recording and reading element types", "[python-frontend][types]")
   {
     registry.record("lst", "e0", int_type());
 
-    REQUIRE(registry.element_type("lst", 99) == int_type());
+    REQUIRE(registry.element_type("lst", 99) == long_long_int_type());
     REQUIRE(registry.element_id("lst", 99).empty());
   }
 }
@@ -121,7 +122,7 @@ TEST_CASE("copying between instances", "[python-frontend][types]")
     registry.assign_from("src", "dst");
 
     REQUIRE(registry.size("dst") == 2);
-    REQUIRE(registry.element_type("dst", 0) == int_type());
+    REQUIRE(registry.element_type("dst", 0) == long_long_int_type());
     REQUIRE(registry.element_id("dst", 0) == "e0");
   }
 
@@ -150,7 +151,7 @@ TEST_CASE("copying between instances", "[python-frontend][types]")
 
     REQUIRE(registry.size("dst") == 3);
     REQUIRE(registry.element_type("dst", 0) == string_type());
-    REQUIRE(registry.element_type("dst", 1) == int_type());
+    REQUIRE(registry.element_type("dst", 1) == long_long_int_type());
     REQUIRE(registry.element_type("dst", 2) == double_type());
   }
 
@@ -159,7 +160,7 @@ TEST_CASE("copying between instances", "[python-frontend][types]")
     registry.append_from("src", "src");
 
     REQUIRE(registry.size("src") == 4);
-    REQUIRE(registry.element_type("src", 2) == int_type());
+    REQUIRE(registry.element_type("src", 2) == long_long_int_type());
     REQUIRE(registry.element_type("src", 3) == double_type());
   }
 
@@ -170,7 +171,7 @@ TEST_CASE("copying between instances", "[python-frontend][types]")
     REQUIRE(registry.size("dst") == 6);
     for (size_t i = 0; i < 3; ++i)
     {
-      REQUIRE(registry.element_type("dst", 2 * i) == int_type());
+      REQUIRE(registry.element_type("dst", 2 * i) == long_long_int_type());
       REQUIRE(registry.element_type("dst", 2 * i + 1) == double_type());
     }
   }
@@ -181,7 +182,7 @@ TEST_CASE("copying between instances", "[python-frontend][types]")
     registry.append_from("src", "src", 3);
 
     REQUIRE(registry.size("src") == 8);
-    REQUIRE(registry.element_type("src", 6) == int_type());
+    REQUIRE(registry.element_type("src", 6) == long_long_int_type());
     REQUIRE(registry.element_type("src", 7) == double_type());
   }
 
@@ -215,7 +216,7 @@ TEST_CASE("mutating a recorded sequence", "[python-frontend][types]")
     registry.pop_last("lst");
 
     REQUIRE(registry.size("lst") == 1);
-    REQUIRE(registry.element_type("lst") == int_type());
+    REQUIRE(registry.element_type("lst") == long_long_int_type());
   }
 
   SECTION("popping the only entry makes the instance absent")
@@ -291,7 +292,7 @@ TEST_CASE("mutating a recorded sequence", "[python-frontend][types]")
 
     REQUIRE(registry.element_type("lst", 0) == string_type());
     REQUIRE(registry.element_id("lst", 0) == "e2");
-    REQUIRE(registry.element_type("lst", 2) == int_type());
+    REQUIRE(registry.element_type("lst", 2) == long_long_int_type());
     REQUIRE(registry.element_id("lst", 2) == "e0");
   }
 
@@ -301,7 +302,7 @@ TEST_CASE("mutating a recorded sequence", "[python-frontend][types]")
     registry.reverse("one");
     registry.reverse("missing");
 
-    REQUIRE(registry.element_type("one") == int_type());
+    REQUIRE(registry.element_type("one") == long_long_int_type());
     REQUIRE(registry.size("missing") == 0);
   }
 }
@@ -315,7 +316,7 @@ TEST_CASE("derived type queries", "[python-frontend][types]")
   {
     registry.record("same", "", int_type());
     registry.record("same", "", int_type());
-    REQUIRE(registry.uniform_element_type("same") == int_type());
+    REQUIRE(registry.uniform_element_type("same") == long_long_int_type());
 
     registry.record("mixed", "", int_type());
     registry.record("mixed", "", double_type());
@@ -351,7 +352,7 @@ TEST_CASE("derived type queries", "[python-frontend][types]")
 
     registry.record("ints", "", int_type());
     registry.record("ints", "", int_type());
-    REQUIRE(registry.numeric_element_type("ints") == int_type());
+    REQUIRE(registry.numeric_element_type("ints") == long_long_int_type());
   }
 
   SECTION("numeric_element_type rejects non-numeric and mixed widths")
@@ -360,7 +361,7 @@ TEST_CASE("derived type queries", "[python-frontend][types]")
     REQUIRE(registry.numeric_element_type("strs") == typet());
 
     registry.record("widths", "", int_type());
-    registry.record("widths", "", long_int_type());
+    registry.record("widths", "", signed_short_int_type());
     REQUIRE(registry.numeric_element_type("widths") == typet());
 
     REQUIRE(registry.numeric_element_type("missing") == typet());
@@ -370,7 +371,9 @@ TEST_CASE("derived type queries", "[python-frontend][types]")
   {
     registry.record("same", "", int_type());
     registry.record("same", "", int_type());
-    REQUIRE(registry.homogeneous_element_type("same", "sorted") == int_type());
+    REQUIRE(
+      registry.homogeneous_element_type("same", "sorted") ==
+      long_long_int_type());
 
     registry.record("mix", "", int_type());
     registry.record("mix", "", double_type());
@@ -410,7 +413,7 @@ TEST_CASE("pop-site memo", "[python-frontend][types]")
   {
     registry.memoize_pop("site", {"elem", int_type()});
     REQUIRE(registry.memoized_pop("site").first == "elem");
-    REQUIRE(registry.memoized_pop("site").second == int_type());
+    REQUIRE(registry.memoized_pop("site").second == long_long_int_type());
   }
 }
 

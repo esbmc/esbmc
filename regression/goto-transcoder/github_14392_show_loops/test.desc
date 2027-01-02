@@ -1,0 +1,4 @@
+CORE
+main.goto
+--binary --show-loops
+^goto-loop Loop [0-9]+ \(f:1\):$
