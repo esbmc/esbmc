@@ -70,7 +70,7 @@ public:
    */
   void operator()(const goto_functionst &goto_functions, const namespacet &ns)
   {
-    initialize(goto_functions);
+    initialize(goto_functions, ns);
     entry_state(goto_functions);
     fixedpoint(goto_functions, ns);
     finalize();
@@ -93,11 +93,12 @@ public:
   /// the violation are missing from every invariant computed here.
   bool continue_past_failed_assertions = false;
 
-  /// Lets a call through a function pointer enter every function whose address
-  /// is taken from the state of the call. Otherwise the call loses the state
-  /// where it returns, and those functions are entered from an unknown one. A
-  /// target without a body is assumed to have no effect, so a client must rule
-  /// out those that symex models.
+  /// Lets a call through a function pointer enter, from the state of the call,
+  /// every function whose address is taken and that fits the pointer's type
+  /// (see build_pointer_calls). Otherwise the call loses the state where it
+  /// returns, and those functions are entered from an unknown one. A target
+  /// without a body is assumed to have no effect, so a client must rule out
+  /// those that symex models.
   bool enter_pointer_calls = false;
 
   virtual void
@@ -146,20 +147,30 @@ public:
     return call_site_function.at(&*call);
   }
 
-  /// The function @p call enters: pointer_call_id for one through a pointer.
-  static const irep_idt &callee_of(const code_function_call2t &call);
+  /// The function @p call enters: one of pointer_calls for a call through a
+  /// pointer, or pointer_call_id if that is empty.
+  const irep_idt &callee_of(const code_function_call2t &call) const;
 
 protected:
   void find_call_cycles(const goto_functionst &goto_functions);
   void find_writes(const goto_functionst &goto_functions);
-  void build_pointer_call(const goto_functionst &goto_functions);
+  void build_pointer_calls(
+    const goto_functionst &goto_functions,
+    const namespacet &ns);
+  void build_pointer_call(
+    goto_functiont &pointer_call,
+    const std::vector<irep_idt> &targets,
+    const goto_functionst &goto_functions);
 
   std::unordered_map<const goto_programt::instructiont *, irep_idt>
     call_site_function;
   static const irep_idt pointer_call_id;
-  /// The body that every call through a function pointer enters: it calls any
-  /// one of the possible targets, or none. Empty unless enter_pointer_calls.
-  goto_functiont pointer_call;
+  /// The bodies that calls through a function pointer enter, one for each list
+  /// of targets: it calls any one of them, or none. Empty unless
+  /// enter_pointer_calls.
+  std::map<irep_idt, goto_functiont> pointer_calls;
+  /// The one of pointer_calls that a call of an expression of this type enters.
+  std::unordered_map<type2tc, irep_idt, type2_hash> pointer_call_of;
   /// The functions each function may call.
   std::unordered_map<irep_idt, std::set<irep_idt>, irep_id_hash> callees;
   std::unordered_map<irep_idt, unsigned, irep_id_hash> call_cycle;
@@ -174,7 +185,7 @@ protected:
   // overload to add a factory
   virtual void initialize(const goto_programt &);
   virtual void initialize(const goto_functiont &);
-  virtual void initialize(const goto_functionst &);
+  virtual void initialize(const goto_functionst &, const namespacet &);
 
   // override to add a cleanup step after fixedpoint has run
   virtual void finalize();
