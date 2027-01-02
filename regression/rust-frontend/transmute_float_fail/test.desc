@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 6\b
+assertion failed: y == y
+^VERIFICATION FAILED$

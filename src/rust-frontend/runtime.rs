@@ -56,9 +56,48 @@ pub fn assume(condition: bool) {
 
 /// States, right before a loop, what holds whenever control reaches its head.
 /// `--loop-invariant-check` proves it and then uses it in place of unwinding.
-/// Without such an option it has no effect.
+/// Without such an option ESBMC ignores it. Run natively, it is asserted.
 pub fn loop_invariant<F: Fn() -> bool>(invariant: F) {
     assert!(invariant());
+}
+
+/// Whether two pointers point into one object. The driver lowers the calls.
+#[doc(hidden)]
+#[inline(never)]
+pub fn same_object(_a: *const (), _b: *const ()) -> bool {
+    unimplemented!()
+}
+
+/// core's check that the ranges of `copy_nonoverlapping` and of a swap do not overlap.
+pub mod ranges {
+    // Two objects do not overlap. A pointer that is dangling or leaves its object is
+    // reported by the accesses that follow.
+    #[inline]
+    pub fn disjoint(a: *const (), b: *const (), size: usize, count: usize) -> bool {
+        let size = size.checked_mul(count).expect("the size overflows a usize");
+        !crate::same_object(a, b) || a.addr().abs_diff(b.addr()) >= size
+    }
+}
+
+/// States, at the start of a function, what its callers must ensure.
+/// `--enforce-contract` assumes it and `--replace-call-with-contract` checks it.
+/// Without such an option ESBMC ignores it. Run natively, it is asserted.
+pub fn requires<F: Fn() -> bool>(condition: F) {
+    assert!(condition());
+}
+
+/// States, at the start of a function, what holds of its result when it returns. The
+/// parameters have the values they were called with.
+pub fn ensures<R, F: Fn(&R) -> bool>(_condition: F) {}
+
+/// What the driver calls to evaluate the clauses of a contract.
+pub mod contract {
+    pub fn requires<F: Fn() -> bool>(condition: F) -> bool {
+        condition()
+    }
+    pub fn ensures<R, F: Fn(&R) -> bool>(condition: F, result: &R) -> bool {
+        condition(result)
+    }
 }
 
 /// The classes of a `char` after the last ASCII one, in place of core's lookups in its
@@ -961,7 +1000,7 @@ pub mod format {
     }
     impl DebugInner<'_, '_> {
         #[inline]
-        fn entry<T: fmt::Debug>(&mut self, entry: &T) {
+        fn entry<T: fmt::Debug + ?Sized>(&mut self, entry: &T) {
             if self.result.is_ok() {
                 self.result = self.write_entry(entry);
             }
@@ -976,7 +1015,7 @@ pub mod format {
             self.result
         }
         #[inline]
-        fn write_entry<T: fmt::Debug>(&mut self, entry: &T) -> fmt::Result {
+        fn write_entry<T: fmt::Debug + ?Sized>(&mut self, entry: &T) -> fmt::Result {
             if self.fmt.alternate() {
                 if !self.has_fields {
                     self.fmt.write_literal(b"\n");
@@ -1012,7 +1051,7 @@ pub mod format {
             }
             impl $builder<'_, '_> {
                 #[inline]
-                pub fn entry<T: fmt::Debug>(&mut self, entry: &T) -> &mut Self {
+                pub fn entry<T: fmt::Debug + ?Sized>(&mut self, entry: &T) -> &mut Self {
                     self.inner.entry(entry);
                     self
                 }
@@ -1058,11 +1097,15 @@ pub mod format {
     }
     impl DebugMap<'_, '_> {
         #[inline]
-        pub fn entry<K: fmt::Debug, V: fmt::Debug>(&mut self, key: &K, value: &V) -> &mut Self {
+        pub fn entry<K: fmt::Debug + ?Sized, V: fmt::Debug + ?Sized>(
+            &mut self,
+            key: &K,
+            value: &V,
+        ) -> &mut Self {
             self.key(key).value(value)
         }
         #[inline]
-        pub fn key<K: fmt::Debug>(&mut self, key: &K) -> &mut Self {
+        pub fn key<K: fmt::Debug + ?Sized>(&mut self, key: &K) -> &mut Self {
             if self.set.inner.result.is_ok() {
                 assert!(
                     !self.has_key,
@@ -1073,7 +1116,7 @@ pub mod format {
             self
         }
         #[inline]
-        fn write_key<K: fmt::Debug>(&mut self, key: &K) -> fmt::Result {
+        fn write_key<K: fmt::Debug + ?Sized>(&mut self, key: &K) -> fmt::Result {
             let inner = &mut self.set.inner;
             if inner.fmt.alternate() {
                 if !inner.has_fields {
@@ -1093,7 +1136,7 @@ pub mod format {
             Ok(())
         }
         #[inline]
-        pub fn value<V: fmt::Debug>(&mut self, value: &V) -> &mut Self {
+        pub fn value<V: fmt::Debug + ?Sized>(&mut self, value: &V) -> &mut Self {
             if self.set.inner.result.is_ok() {
                 assert!(
                     self.has_key,
@@ -1105,7 +1148,7 @@ pub mod format {
             self
         }
         #[inline]
-        fn write_value<V: fmt::Debug>(&mut self, value: &V) -> fmt::Result {
+        fn write_value<V: fmt::Debug + ?Sized>(&mut self, value: &V) -> fmt::Result {
             let inner = &mut self.set.inner;
             if inner.fmt.alternate() {
                 let mut f = inner.fmt.deeper();
@@ -1179,12 +1222,12 @@ pub mod format {
     }
     #[inline]
     #[allow(unsafe_code)]
-    fn debug_value<T: fmt::Debug>(value: &T, f: &mut Formatter<'_>) -> fmt::Result {
+    fn debug_value<T: fmt::Debug + ?Sized>(value: &T, f: &mut Formatter<'_>) -> fmt::Result {
         value.fmt(unsafe { standard(f) })
     }
     impl DebugStruct<'_, '_> {
         #[inline]
-        pub fn field<T: fmt::Debug>(&mut self, name: &str, value: &T) -> &mut Self {
+        pub fn field<T: fmt::Debug + ?Sized>(&mut self, name: &str, value: &T) -> &mut Self {
             if self.result.is_ok() {
                 self.result = self.write_field(name, value);
             }
@@ -1193,7 +1236,7 @@ pub mod format {
         }
         /// The field with the name `names[i]`.
         #[inline]
-        pub fn nth_field<T: fmt::Debug>(
+        pub fn nth_field<T: fmt::Debug + ?Sized>(
             &mut self,
             names: &[&str],
             i: usize,
@@ -1202,7 +1245,7 @@ pub mod format {
             self.field(names[i], value)
         }
         #[inline]
-        fn write_field<T: fmt::Debug>(&mut self, name: &str, value: &T) -> fmt::Result {
+        fn write_field<T: fmt::Debug + ?Sized>(&mut self, name: &str, value: &T) -> fmt::Result {
             if self.fmt.alternate() {
                 if !self.has_fields {
                     self.fmt.write_literal(b" {\n");
@@ -1251,7 +1294,7 @@ pub mod format {
     }
     impl DebugTuple<'_, '_> {
         #[inline]
-        pub fn field<T: fmt::Debug>(&mut self, value: &T) -> &mut Self {
+        pub fn field<T: fmt::Debug + ?Sized>(&mut self, value: &T) -> &mut Self {
             if self.result.is_ok() {
                 self.result = self.write_field(value);
             }
@@ -1259,7 +1302,7 @@ pub mod format {
             self
         }
         #[inline]
-        fn write_field<T: fmt::Debug>(&mut self, value: &T) -> fmt::Result {
+        fn write_field<T: fmt::Debug + ?Sized>(&mut self, value: &T) -> fmt::Result {
             if self.fmt.alternate() {
                 if self.fields == 0 {
                     self.fmt.write_literal(b"(\n");
@@ -1646,6 +1689,56 @@ pub mod cow {
     #[inline]
     pub fn into_string(cow: Cow<'_, str>) -> String {
         cow.into_owned()
+    }
+}
+
+/// core's and alloc's `Display` impls of errors, for which rustc exports no MIR.
+pub mod errors {
+    use std::fmt::{Display, Formatter, Result};
+    use std::num::IntErrorKind;
+
+    macro_rules! fixed_texts {
+        ($($name:ident $error:ty, $text:literal;)*) => {$(
+            #[inline]
+            pub fn $name(_: &$error, f: &mut Formatter<'_>) -> Result {
+                Display::fmt($text, f)
+            }
+        )*};
+    }
+    fixed_texts! {
+        borrow std::cell::BorrowError, "RefCell already mutably borrowed";
+        borrow_mut std::cell::BorrowMutError, "RefCell already borrowed";
+        char_try_from std::char::CharTryFromError, "converted integer out of range for `char`";
+        format std::fmt::Error, "an error occurred when formatting an argument";
+        from_utf16 std::string::FromUtf16Error, "invalid utf-16: lone surrogate found";
+        parse_bool std::str::ParseBoolError, "provided string was not `true` or `false`";
+        try_from_int std::num::TryFromIntError, "out of range integral type conversion attempted";
+    }
+    // One call for each text, whose length symex then knows.
+    #[inline]
+    pub fn parse_int(error: &std::num::ParseIntError, f: &mut Formatter<'_>) -> Result {
+        match error.kind() {
+            IntErrorKind::Empty => Display::fmt("cannot parse integer from empty string", f),
+            IntErrorKind::InvalidDigit => Display::fmt("invalid digit found in string", f),
+            IntErrorKind::PosOverflow => Display::fmt("number too large to fit in target type", f),
+            IntErrorKind::NegOverflow => Display::fmt("number too small to fit in target type", f),
+            IntErrorKind::Zero => Display::fmt("number would be zero for non-zero type", f),
+            // `NotAPowerOfTwo`, the only other kind, is unstable.
+            _ => Display::fmt("number is not a power of two", f),
+        }
+    }
+    #[inline]
+    pub fn utf8(error: &std::str::Utf8Error, f: &mut Formatter<'_>) -> Result {
+        let index = error.valid_up_to();
+        match error.error_len() {
+            Some(len) => {
+                write!(
+                    f,
+                    "invalid utf-8 sequence of {len} bytes from index {index}"
+                )
+            }
+            None => write!(f, "incomplete utf-8 byte sequence from index {index}"),
+        }
     }
 }
 
