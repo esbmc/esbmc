@@ -5861,3 +5861,7 @@ made from the pointer: that is reported only if both are dropped (esbmc#14657). 
 `--binary` workflow, as for Challenge 30.
 
 Next: esbmc#14390 if esbmc#14797 does not land; then, by the survey of esbmc#14723, `get_mut_unchecked` of a slice or `str` (Ch26 and Ch27, 4 crates) and the `dyn` forms of the raw-pointer functions (24).
+
+### Challenges 26, 27 and 29: the raw-pointer functions of a `dyn` (PR vrs/dyn-from-raw)
+
+Status: in progress (this PR). Named next by the survey of esbmc#14723: `from_raw` and its siblings take a pointer to a `T: ?Sized` and are rejected for a `dyn`.
