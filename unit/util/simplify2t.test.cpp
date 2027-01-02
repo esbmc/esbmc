@@ -2472,3 +2472,31 @@ TEST_CASE(
   REQUIRE(is_nil_expr(there_and_back(int_ptr, addr)));
   config.ansi_c.cheri = configt::ansi_ct::CHERI_OFF;
 }
+
+TEST_CASE("Equality of pointers made from constants", "[pointer][equality]")
+{
+  const type2tc ptr = pointer_type2tc(get_int8_type());
+  const auto at = [&ptr](const type2tc &type, long value) {
+    return typecast2tc(ptr, constant_int2tc(type, BigInt(value)));
+  };
+  const expr2tc one = at(get_int32_type(), 1);
+  const expr2tc two = at(get_int32_type(), 2);
+  const expr2tc null = symbol2tc(ptr, "NULL");
+
+  REQUIRE(is_false(equality2tc(one, two)->simplify()));
+  REQUIRE(is_true(notequal2tc(one, two)->simplify()));
+  REQUIRE(is_true(equality2tc(one, at(get_uint64_type(), 1))->simplify()));
+  REQUIRE(is_false(equality2tc(one, null)->simplify()));
+  REQUIRE(is_true(equality2tc(null, at(get_int32_type(), 0))->simplify()));
+
+  // A narrower negative number is extended by its sign.
+  const expr2tc last = at(get_int32_type(), -1);
+  REQUIRE(is_true(
+    equality2tc(
+      last,
+      typecast2tc(
+        ptr,
+        constant_int2tc(get_uint64_type(), BigInt::power2(64) - BigInt(1))))
+      ->simplify()));
+  REQUIRE(is_nil_expr(equality2tc(one, symbol2tc(ptr, "p"))->simplify()));
+}

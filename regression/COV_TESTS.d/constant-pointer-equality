@@ -1,0 +1,2 @@
+regression/esbmc/constant_pointer_equality
+regression/esbmc/constant_pointer_equality_fail
