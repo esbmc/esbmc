@@ -5649,9 +5649,9 @@ challenge is solved: a submission needs contracts and harnesses in `alloc`, run 
 
 The cause was traced 2027-01-02 in `memcpy_dynamic`, for the 34 crates without `_fail` that had no verdict in 10 s, on this PR merged with esbmc#14661 and esbmc#14683; a `_fail` twin is the same program but for its assertion.
 
-**Gate that fails.** The CI job has Z3 4.8.12, not the 4.13.3 of the table. With it, `format_debug_binary_heap_fail` loses its verdict (`unknown: incomplete`): the buffer of `format!` grows by a
-symbolic size, and the lambda is a quantified axiom for Z3. With master's copy it is FAILED in 4 s. Of the 1265 Rust fixtures that name a growable collection or `realloc`, this PR takes
-the verdict of that one only. `box_from_slice_float_symbolic_length_pass` (198 s) and `rc_from_slice_float_symbolic_length_pass` (none in 300 s) exceed the limits of the CI job with master's copy too.
+**Z3 4.8.12.** The CI job has it, not the 4.13.3 of the table. With it `format_debug_binary_heap_fail` lost its verdict (`unknown: incomplete`): the buffer of `format!` grows by a symbolic size, and the
+lambda was a quantified axiom. Z3 now gets its own array lambda, which has no quantifier, and the test is FAILED in 3 s. With it all Rust fixtures have their verdict under Z3 4.8.12 (120 s, 300 s for
+`THOROUGH`, 4 jobs) but `rc_from_slice_float_symbolic_length_pass`, which has none with master's copy either. The table was measured before this change.
 
-Next: that gate. Then the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
+Next: the copy of a symbolic length whose pointer has several possible targets (esbmc#14390). A prototype with one lambda for each target takes all 32 crates to the solver: Bitwuzla gives 23 the expected
 verdict and 9 none, Z3 4.8.12 gives none to any (25 out of time, 7 `SMT solver failed`; 30 s, 2 or 3 jobs beside other runs). It was not checked further and is not in this PR.

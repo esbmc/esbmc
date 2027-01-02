@@ -1993,6 +1993,16 @@ smt_astt z3_convt::mk_smt_fpbv_abs(smt_astt op)
 }
 
 smt_astt
+z3_convt::mk_array_lambda(smt_astt index, smt_astt body, smt_sortt sort)
+{
+  return new_ast(
+    z3::lambda(
+      to_solver_smt_ast<z3_smt_ast>(index)->a,
+      to_solver_smt_ast<z3_smt_ast>(body)->a),
+    sort);
+}
+
+smt_astt
 z3_convt::mk_quantifier(bool is_forall, std::vector<smt_astt> lhs, smt_astt rhs)
 {
   if (is_forall)

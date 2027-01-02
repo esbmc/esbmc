@@ -8934,6 +8934,6 @@ Challenges 17, 23, 24 and 25 of verify-rust-std need a `Vec` of any length; the 
   was not run on them. With the copy bounded to 128 bytes `_pass` is FAILED under Bitwuzla (no verdict from Z3 in 60 s); with the later bytes zeroed `_fail` is SUCCESSFUL under both.
 - `vec_reserve_any_length_fail` had no verdict in 170 s there; its wrong property now also has `v.capacity() > n`, as in `_pass` (45 s, and the native oracle agrees). It is pinned to Bitwuzla too, as the time
   of Z3 4.13.3 for its first form went from 14 s to over 200 s between two builds.
-- Open: Z3 4.8.12 has no verdict for `format_debug_binary_heap_fail` (`unknown: incomplete`), which master's copy decides. See the ledger.
+- Z3 4.8.12 had no verdict for `format_debug_binary_heap_fail` (`unknown: incomplete`) while the copy was a quantified axiom; it is a lambda of Z3 now. See the ledger.
 - Coverage: unmeasured.
 - Limitations: those in the matrix row.
