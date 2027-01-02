@@ -41,6 +41,11 @@ char *stpncpy(char *__ESBMC_restrict dst, const char *__ESBMC_restrict src, size
 void *memccpy(void *__ESBMC_restrict dst, const void *__ESBMC_restrict src, int c, size_t n);
 char *stpcpy(char *__ESBMC_restrict dst, const char *__ESBMC_restrict src);
 size_t strnlen(const char *s, size_t n);
+#ifndef __APPLE__
+void explicit_bzero(void *s, size_t n);
+#endif
+#elif !defined(_WIN32) && __STDC_VERSION__ > 201710L
+void *memccpy(void *__ESBMC_restrict dst, const void *__ESBMC_restrict src, int c, size_t n);
 #endif
 
 /* glibc declares these for _GNU_SOURCE only, so that another program can

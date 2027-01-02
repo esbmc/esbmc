@@ -1,0 +1,4 @@
+regression/esbmc-unix/stdio_declarations
+regression/esbmc-unix/stdio_declarations_fail
+regression/esbmc-unix/stdio_declarations_cpp
+regression/esbmc/c23_memccpy
