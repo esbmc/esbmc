@@ -1,0 +1,4 @@
+CORE
+main.c
+--function main --replace-call-with-contract f --add-symex-value-sets
+^VERIFICATION SUCCESSFUL$

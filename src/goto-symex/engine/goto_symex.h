@@ -140,10 +140,11 @@ public:
   /**
    *  Rewrite an expression onto the canonical basis of its copy chains:
    *  every L2 symbol with an entry in copy_definitions is replaced by
-   *  the value it was assigned. Used by path-guard subsumption to
-   *  compare branch conditions from different scopes structurally; the
-   *  result is for comparison only and is never fed back into the
-   *  symex state or the SSA equation.
+   *  the value it was assigned, and a cast of a choice of constants,
+   *  or arithmetic on one, by the choice of the results. Used by
+   *  path-guard subsumption to compare branch conditions from different
+   *  scopes structurally; the result is for comparison only and is never
+   *  fed back into the symex state or the SSA equation.
    *  @param expr Expression to rewrite; modified in place.
    *  @return true if any substitution was made.
    */
@@ -2287,8 +2288,6 @@ protected:
 
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
-
-  void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
 
   void rename(expr2tc &expr) override;
 

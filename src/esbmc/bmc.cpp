@@ -435,19 +435,19 @@ static const char *const weak_invariant_note =
   "loop invariant too weak to prove this claim: the counterexample is against "
   "the havoc abstraction, not a reachable state of the program";
 
-smt_convt &bmct::record_satisfiable_claim(
+bmct::sat_answert bmct::record_satisfiable_claim(
   const claim_slicer &claim,
   const property_locationt &loc,
-  bool inductive_step,
+  bool already_violated,
   symex_target_equationt &local_eq,
-  smt_convt &smt_conv,
+  smt_convt *&smt_conv,
   std::unique_ptr<smt_convt> &entry_solver)
 {
   // Neither answer refutes the program. An inductive-step run starts from an
   // arbitrary state, and a claim downstream of a loop-invariant havoc is
   // checked against the invariant's over-approximation, so a model witnesses
   // the annotation being too weak rather than a reachable state (#7480).
-  if (inductive_step)
+  if (options.get_bool_option("inductive-step"))
   {
     // No step of a running k-step search comes here: it solves one formula over
     // all claims. The diagnostic pass runs once the search has given up, so its
@@ -457,7 +457,7 @@ smt_convt &bmct::record_satisfiable_claim(
       property_verdictt::Unknown,
       loc,
       "inductive step could not prove this claim");
-    return smt_conv;
+    return sat_answert::settles;
   }
 
   // A claim downstream of the havoc is unknowable only while the abstraction
@@ -465,24 +465,30 @@ smt_convt &bmct::record_satisfiable_claim(
   // the loop's entry state violates it (#11027).
   std::unique_ptr<smt_convt> entry_model;
   if (
-    claim.claim_after_invariant_havoc &&
+    !already_violated && claim.claim_after_invariant_havoc &&
     !is_loop_invariant_obligation(claim.claim_location) &&
-    model_runs_invariant_havoc(local_eq, smt_conv) &&
+    model_runs_invariant_havoc(local_eq, *smt_conv) &&
     check_claim_unsatisfiable(local_eq) != P_UNSATISFIABLE &&
     !(entry_model = solve_from_loop_entry(local_eq)))
   {
     weak_invariant_detected = true;
-    goto_functionst::property_verdicts.record(
+    auto &verdicts = goto_functionst::property_verdicts;
+    const bool was_open = verdicts.is_unproved(claim.claim_key);
+    verdicts.record(
       claim.claim_key, property_verdictt::Unknown, loc, weak_invariant_note);
-    return smt_conv;
+    if (claim.is_goto_cov)
+      return sat_answert::settles;
+    return was_open ? sat_answert::still_open : sat_answert::leaves_open;
   }
 
   goto_functionst::property_verdicts.record(
     claim.claim_key, property_verdictt::Failed, loc);
-  if (!entry_model)
-    return smt_conv;
-  entry_solver = std::move(entry_model);
-  return *entry_solver;
+  if (entry_model)
+  {
+    entry_solver = std::move(entry_model);
+    smt_conv = entry_solver.get();
+  }
+  return sat_answert::settles;
 }
 
 void bmct::record_violated_properties(
@@ -524,8 +530,7 @@ void bmct::record_violated_properties(
                                      !is_loop_invariant_obligation(location);
     const bool weak_invariant =
       abstraction_derived && !invariant_refutes(eq, claim_index);
-    if (weak_invariant)
-      weak_invariant_detected = true;
+    (weak_invariant ? weak_invariant_detected : program_refuted) = true;
     const std::string key =
       property_key(*step.source.pc, description, step.pointer);
     violated_claims.insert(key);
@@ -810,8 +815,7 @@ void bmct::report_unknown()
 
 bool bmct::violates_only_the_abstraction() const
 {
-  return weak_invariant_detected &&
-         !goto_functionst::property_verdicts.has_violation();
+  return weak_invariant_detected && !program_refuted;
 }
 
 void bmct::report_violation()
@@ -836,9 +840,10 @@ void bmct::report_violation()
   verdict_is_unknown = true;
   // The strategy goes on to the next k and prints the run's verdict.
   if (
-    (options.get_bool_option("k-induction") ||
-     options.get_bool_option("incremental-bmc")) &&
-    !options.get_bool_option("multi-property"))
+    strategy_owns_property_table(options) ||
+    ((options.get_bool_option("k-induction") ||
+      options.get_bool_option("incremental-bmc")) &&
+     !options.get_bool_option("multi-property")))
     log_status("The base case is unknown");
   else
     report_unknown();
@@ -3829,7 +3834,7 @@ smt_resultt bmct::multi_property_check(
 
   // For multi-fail-fast
   const std::string fail_fast = options.get_option("multi-fail-fast");
-  const bool is_fail_fast = !fail_fast.empty() ? true : false;
+  const bool is_fail_fast = !fail_fast.empty();
   const int fail_fast_limit = is_fail_fast ? stoi(fail_fast) : 0;
   std::atomic<int> fail_fast_cnt{0};
 
@@ -3953,12 +3958,12 @@ smt_resultt bmct::multi_property_check(
     {
       // C++20 reached_mul_claims.contains
       std::scoped_lock lock(reached_mul_claims_mutex);
-      is_verified = reached_mul_claims.contains(claim_sig) ? true : false;
+      is_verified = reached_mul_claims.contains(claim_sig);
     }
     else
     {
       std::scoped_lock lock(reached_claims_mutex);
-      is_verified = reached_claims.contains(claim.claim_key) ? true : false;
+      is_verified = reached_claims.contains(claim.claim_key);
     }
     if (is_assert_cov && is_verified)
     {
@@ -4102,6 +4107,7 @@ smt_resultt bmct::multi_property_check(
     // just the same, and report_property_verdicts renders it as reachability
     // rather than a verdict, because it is not a property of the program
     // (issue #6387).
+    sat_answert sat_answer = sat_answert::settles;
     if (!is_cov_silent)
     {
       if (solver_result == P_UNSATISFIABLE)
@@ -4112,8 +4118,8 @@ smt_resultt bmct::multi_property_check(
       }
       else if (solver_result == P_SATISFIABLE)
       {
-        solver_ptr = &record_satisfiable_claim(
-          claim, claim_ploc, is, local_eq, *solver_ptr, new_solver);
+        sat_answer = record_satisfiable_claim(
+          claim, claim_ploc, is_verified, local_eq, solver_ptr, new_solver);
       }
       else
       {
@@ -4180,8 +4186,9 @@ smt_resultt bmct::multi_property_check(
     if (solver_result == P_SATISFIABLE)
     {
       // Inductive step SAT means unprovable (UNKNOWN), not a real
-      // counterexample — skip trace generation and return early.
-      if (is)
+      // counterexample — skip trace generation and return early. So does a
+      // claim that the abstraction left unproved before.
+      if (is || sat_answer == sat_answert::still_open)
       {
         if (!is_goto_cov)
         {
@@ -4362,6 +4369,17 @@ smt_resultt bmct::multi_property_check(
       if (ctx_pushed)
         solver_ptr->pop_ctx();
 
+      // Another instance or a larger k may still violate the claim, so it is
+      // neither skipped from here on nor removed from the program (#14639).
+      if (sat_answer == sat_answert::leaves_open)
+      {
+        report_multi_property_trace(
+          P_SATISFIABLE, witnesses, stop_reason, claim.claim_msg, is_cov_goal);
+        std::scoped_lock lock(result_mutex);
+        final_result = solver_result;
+        return;
+      }
+
       // Store claim signature (once — multiple witnesses are still one claim)
       if (is_assert_cov)
       {
@@ -4410,6 +4428,7 @@ smt_resultt bmct::multi_property_check(
         is_verified && options.get_bool_option("kind-violation-found");
       if (!is_goto_cov && !settled_at_earlier_k)
       {
+        program_refuted = true;
         std::scoped_lock lock(result_mutex);
         final_result = solver_result;
       }
