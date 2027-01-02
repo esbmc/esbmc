@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant --max-k-step 8
+^VERIFICATION FAILED$
