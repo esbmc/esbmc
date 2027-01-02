@@ -1,0 +1,12 @@
+NUMBER = 3
+assert hasattr(NUMBER, "bit_length")
+assert hasattr(1.5, "hex")
+assert hasattr(True, "bit_length")
+assert hasattr((1, 2), "count")
+assert hasattr({1, 2}, "add")
+assert hasattr(b"ab", "hex")
+assert hasattr([1], "__len__")
+assert hasattr("ab", "__len__")
+assert not hasattr(NUMBER, "append")
+assert not hasattr((1, 2), "append")
+assert not hasattr(b"ab", "casefold")
