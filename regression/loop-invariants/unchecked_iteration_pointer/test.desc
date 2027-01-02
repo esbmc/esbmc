@@ -1,0 +1,4 @@
+CORE
+main.c
+--loop-invariant-check --no-pointer-check
+^VERIFICATION SUCCESSFUL$

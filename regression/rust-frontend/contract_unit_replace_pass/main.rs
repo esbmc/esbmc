@@ -7,3 +7,4 @@ fn main() {
     check(x);
     assert!(x < 10);
 }
+// esbmc-oracle: abstracted: the body does not satisfy the contract.

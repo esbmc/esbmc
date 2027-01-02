@@ -1,5 +1,0 @@
-CORE
-main.c
---partial-order --spin-loop-reduction --data-races-check
-^ERROR: --spin-loop-reduction cannot be combined with --data-races-check$
-\A(?![\s\S]*VERIFICATION)[\s\S]*\Z

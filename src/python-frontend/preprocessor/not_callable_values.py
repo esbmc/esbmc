@@ -14,7 +14,7 @@ parameter that its function only calls or returns. Any other use keeps the modul
 
 import ast
 
-from preprocessor.binding_sites import parent_map
+from preprocessor.binding_sites import is_read, parent_map
 from preprocessor.function_value_methods import _binding_count, _is_local_to, _module_scope_walk
 from preprocessor.function_value_types import _own_nodes, _reflective
 
@@ -71,7 +71,7 @@ class _Flow:
             if isinstance(node, ast.AugAssign) and isinstance(node.target,
                                                               ast.Name) and node.target.id == name:
                 return None
-            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
+            if is_read(node, name):
                 found.append(node)
         return found
 
