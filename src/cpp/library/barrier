@@ -1,0 +1,132 @@
+#ifndef ESBMC_BARRIER
+#define ESBMC_BARRIER
+
+// C++20 header, empty in an older mode. Modelled over ESBMC's pthread mutex
+// and condition variable, like <latch>.
+//
+// Not modelled: max() reports PTRDIFF_MAX rather than a platform limit.
+#if __cplusplus >= 202002L
+
+#  include <pthread.h>
+#  include "cstddef"
+#  include "cstdint"
+#  include "utility"
+
+namespace std
+{
+struct __barrier_no_completion
+{
+  void operator()() noexcept
+  {
+  }
+};
+
+template <class CompletionFunction = __barrier_no_completion>
+class barrier
+{
+  mutable pthread_mutex_t __m;
+  mutable pthread_cond_t __c;
+  // Arrivals the current phase still waits for, and those the next one will.
+  ptrdiff_t __missing;
+  ptrdiff_t __expected;
+  size_t __phase;
+  CompletionFunction __completion;
+
+  barrier(const barrier &);
+  barrier &operator=(const barrier &);
+
+  // Called with the lock held. The last arrival runs the completion function
+  // before any waiter of the phase continues ([thread.barrier.class]).
+  size_t __arrive(ptrdiff_t update)
+  {
+    __ESBMC_assert(
+      update > 0 && update <= __missing,
+      "more arrivals at a std::barrier than it expects");
+    size_t arrived = __phase;
+    __missing -= update;
+    if (__missing == 0)
+    {
+      __completion();
+      __missing = __expected;
+      ++__phase;
+      pthread_cond_broadcast(&__c);
+    }
+    return arrived;
+  }
+
+  void __wait(size_t arrived) const
+  {
+    while (__phase == arrived)
+      pthread_cond_wait(&__c, &__m);
+  }
+
+public:
+  class arrival_token
+  {
+    friend class barrier;
+    size_t __phase;
+
+    explicit arrival_token(size_t phase) : __phase(phase)
+    {
+    }
+  };
+
+  static constexpr ptrdiff_t max() noexcept
+  {
+    return PTRDIFF_MAX;
+  }
+
+  explicit barrier(
+    ptrdiff_t expected,
+    CompletionFunction completion = CompletionFunction())
+    : __missing(expected),
+      __expected(expected),
+      __phase(0),
+      __completion(std::move(completion))
+  {
+    pthread_mutex_init(&__m, nullptr);
+    pthread_cond_init(&__c, nullptr);
+  }
+
+  ~barrier()
+  {
+    pthread_cond_destroy(&__c);
+    pthread_mutex_destroy(&__m);
+  }
+
+  arrival_token arrive(ptrdiff_t update = 1)
+  {
+    pthread_mutex_lock(&__m);
+    size_t arrived = __arrive(update);
+    pthread_mutex_unlock(&__m);
+    return arrival_token(arrived);
+  }
+
+  void wait(arrival_token &&token) const
+  {
+    pthread_mutex_lock(&__m);
+    __wait(token.__phase);
+    pthread_mutex_unlock(&__m);
+  }
+
+  void arrive_and_wait()
+  {
+    pthread_mutex_lock(&__m);
+    __wait(__arrive(1));
+    pthread_mutex_unlock(&__m);
+  }
+
+  void arrive_and_drop()
+  {
+    pthread_mutex_lock(&__m);
+    --__expected;
+    __arrive(1);
+    pthread_mutex_unlock(&__m);
+  }
+};
+
+} // namespace std
+
+#endif // __cplusplus >= 202002L
+
+#endif // ESBMC_BARRIER
