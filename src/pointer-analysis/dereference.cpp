@@ -218,6 +218,41 @@ bool dereferencet::may_fold_index(const expr2tc &index) const
   return opaque_binders == 0 && !mentions_bound_var(index);
 }
 
+/// The address of a symbol, or of a part of one at a constant offset.
+static bool is_known_address(const expr2tc &pointer, const namespacet &ns)
+{
+  const expr2tc *e = &pointer;
+  while (is_typecast2t(*e) && is_pointer_type(to_typecast2t(*e).from))
+    e = &to_typecast2t(*e).from;
+  if (!is_address_of2t(*e))
+    return false;
+
+  const expr2tc &object = to_address_of2t(*e).ptr_obj;
+  if (!is_symbol2t(get_base_object(object)))
+    return false;
+  expr2tc offset = compute_pointer_offset(object, &ns);
+  simplify(offset);
+  return is_constant_int2t(offset);
+}
+
+void dereferencet::dereference_pointer(expr2tc &pointer, guard2tc &guard)
+{
+  if (!has_dereference(pointer))
+    return;
+  dereference_expr(pointer, guard, dereferencet::READ);
+
+  // The value set merges what every element of an array of structs points to,
+  // so p->next has an unknown offset even where symex knows its value. Each
+  // further step would multiply the cases of the one before (#14538).
+  if (!may_fold_index(pointer))
+    return;
+  expr2tc value = pointer;
+  dereference_callback.rename(value);
+  simplify(value);
+  if (is_known_address(value, ns))
+    pointer = value;
+}
+
 void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
 {
   if (!has_dereference(expr))
@@ -242,7 +277,7 @@ void dereferencet::dereference_expr(expr2tc &expr, guard2tc &guard, modet mode)
     assert(is_dereference2t(expr));
     dereference2t &deref = to_dereference2t(expr);
     const expr2tc pointer = deref.value;
-    dereference_expr(deref.value, guard, dereferencet::READ);
+    dereference_pointer(deref.value, guard);
 
     source_pointer = pointer;
     expr2tc tmp_obj = deref.value;
@@ -482,7 +517,7 @@ bool dereferencet::address_in_one_object(expr2tc &expr, const expr2tc &base)
   if (!is_pointer_type(base))
     return false;
   value_setst::valuest targets;
-  dereference_callback.points_to(base, targets);
+  dereference_callback.get_value_set(base, targets);
   expr2tc object;
   bool may_be_null = false;
   for (const expr2tc &target : targets)
@@ -689,7 +724,7 @@ expr2tc dereferencet::dereference_expr_nonscalar(
     simplify(offset_to_scalar);
 
     // first make sure there are no dereferences in there
-    dereference_expr(deref.value, guard, dereferencet::READ);
+    dereference_pointer(deref.value, guard);
 
     source_pointer = pointer;
     return dereference(deref.value, base->type, guard, mode, offset_to_scalar);
@@ -870,7 +905,7 @@ expr2tc dereferencet::dereference(
       value = if2tc(type, pointer_guard, new_value, value);
   }
 
-  if (!known_exhaustive && (is_write(mode) || is_free(mode)))
+  if (!known_exhaustive)
     deref_invalid_ptr(src, guard, mode, resolved);
   null_offset_check(src, points_to_set, guard, mode);
 
@@ -1522,13 +1557,25 @@ void dereferencet::deref_invalid_ptr(
   modet mode,
   const expr2tc &resolved)
 {
+  if (
+    !is_nil_expr(resolved) &&
+    (is_write(mode) ||
+     (is_internal(mode) && (!block_assertions || mode.havoc))))
+  {
+    guard2tc dropped(guard);
+    dropped.add(not2tc(resolved));
+    dropped.add(not2tc(same_object2tc(
+      deref_expr, symbol2tc(pointer_type2tc(get_empty_type()), "NULL"))));
+    dereference_callback.unresolved_write(dropped);
+  }
+
   if (is_internal(mode))
     // The caller just wants a list of references -- ensuring that the correct
     // assertions fire is a problem for something or someone else
     return;
 
-  // Per-target call: dereference() checks WRITE and FREE once, after the loop.
-  if (is_nil_expr(resolved) && (is_write(mode) || is_free(mode)))
+  // A READ is checked per target, a WRITE or FREE once, after the loop.
+  if (is_nil_expr(resolved) != is_read(mode))
     return;
 
   // constraint that it actually is an invalid pointer
@@ -3100,6 +3147,9 @@ void dereferencet::construct_struct_ref_from_const_offset_array(
     value = make_failed_symbol(type);
     return;
   }
+  // An access of a packed struct needs the struct's alignment, not its fields'.
+  if (structtype.packed && record_alignment(type, ns) == 1)
+    mode.unaligned = true;
   std::vector<expr2tc> fields;
   BigInt struct_offset = intref.value;
   for (const type2tc &target_type : structtype.members)

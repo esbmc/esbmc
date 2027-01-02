@@ -50,6 +50,14 @@ Kani's #[kani::loop_invariant(..)]. A FAILED fixture whose source contains
 `esbmc-oracle: not inductive` fails because an iteration breaks the invariant,
 which no native run shows: only Kani checks it.
 
+A function contract that --enforce-contract or --replace-call-with-contract uses is
+checked natively where ESBMC checks it (see contracts.py), and becomes Kani's
+#[kani::requires(..)] and #[kani::ensures(..)]: `main` is the #[kani::proof_for_contract]
+of each enforced function in turn, or has a #[kani::stub_verified] for each replaced
+one. A source that contains `esbmc-oracle: abstracted` has a verdict that follows from a
+contract and not from the body of its function, which is what a native run shows: only
+Kani checks it.
+
 Fixtures without a verdict (rejections, UNKNOWN) are skipped. Exit status 1
 means some fixture disagreed with ESBMC.
 """
@@ -65,6 +73,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from contracts import ABSTRACTED, CLAUSE, MESSAGES, Contracts
 
 ORACLE_DIR = Path(__file__).resolve().parent
 SUITE_DIR = ORACLE_DIR.parent
@@ -550,6 +560,22 @@ KANI_UNWIND = {
     "to_string_map_pass": 8,
     "to_string_wide_fail": 8,
     "to_string_wide_pass": 8,
+    "slice_sort_by_cached_key_calls_fail": 5,
+    "slice_sort_by_cached_key_calls_pass": 5,
+    "slice_sort_by_cached_key_fail": 5,
+    "slice_sort_by_cached_key_overflow_fail": 5,
+    "slice_sort_by_cached_key_padding_fail": 5,
+    "slice_sort_by_cached_key_pass": 5,
+    "slice_sort_by_cached_key_unit_key_pass": 5,
+    "slice_sort_by_cached_key_wide_fail": 5,
+    "slice_sort_by_cached_key_wide_pass": 5,
+    "slice_sort_by_cached_key_zst_pass": 5,
+    "vec_sort_by_cached_key_boxes_fail": 5,
+    "vec_sort_by_cached_key_boxes_pass": 5,
+    "vec_sort_by_cached_key_drop_fail": 5,
+    "vec_sort_by_cached_key_drop_pass": 5,
+    "vec_sort_by_cached_key_string_fail": 5,
+    "vec_sort_by_cached_key_string_pass": 5,
 }
 ASSERT_CMP = re.compile(r"^assertion `left (==|!=) right` failed$")
 KANI_VERDICT = re.compile(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", re.M)
@@ -655,10 +681,10 @@ def domain(ty, literals, full8):
 
 def same_property(message, esbmc_message):
     """rustc and Kani append runtime operands (`index out of bounds: the len
-    is 3 but the index is 3`) to the property ESBMC names, and ESBMC prints
+    is 3 but the index is 3`, `an invalid value 0x2`) to the property ESBMC names, and ESBMC prints
     each placeholder of a formatted panic as `{}`, which matches any text."""
     pattern = ".*".join(re.escape(piece) for piece in esbmc_message.split("{}"))
-    return re.fullmatch(rf"{pattern}(: .*)?", message.strip(), re.DOTALL) is not None
+    return re.fullmatch(rf"{pattern}(: .*| 0x[0-9a-f]+)?", message.strip(), re.DOTALL) is not None
 
 
 def same_kani_property(message, esbmc_message):
@@ -753,6 +779,8 @@ class Fixture:
         self.args = args
         text = (self.dir / self.source).read_text()
         self.not_inductive = NOT_INDUCTIVE in text
+        self.abstracted = ABSTRACTED in text
+        self.contracts = Contracts(text, self.flags)
         chars = {
             int(code.replace("_", ""), 16) if code else ord(c)
             for code, c in CHAR_LITERAL.findall(text)
@@ -809,7 +837,9 @@ class Fixture:
         names = list(
             dict.fromkeys(m for block in EXTERN_BLOCK.findall(text)
                           for m in EXTERN_STATIC.findall(block)))
-        if not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
+        if self.contracts:
+            text = self.contracts.native()
+        elif not names and not EXTERN_FN.search("".join(EXTERN_BLOCK.findall(text))):
             return self.dir / self.source
         text = self.extern_functions(text, False)
         defs = "".join(
@@ -917,12 +947,13 @@ class Fixture:
             return False, f"inputs {values}: no panic (exit {status})\n{stderr}"
         used = ECHO.findall(stderr)
         values = [{"true": "1", "false": "0"}.get(v, v) for v in values]
-        # The havoc of a loop with an invariant also draws values after them.
+        # The havoc of a loop with an invariant also draws values after them, and so
+        # does a call that its contract replaces.
         # A fixture marked `esbmc-oracle: enclosure draws` calls library
         # functions the frontend models as an enclosure, or stores a float in a
         # union; ESBMC draws the results, or the bits of a NaN, after the
         # inputs, and natively the library or the hardware computes them.
-        if self.invariants or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
+        if self.invariants or self.contracts or ENCLOSURE_DRAWS in (self.dir / self.source).read_text():
             values = values[:len(used)]
         if len(used) != len(values) or not all(
                 same_input(ty, {"true": "1", "false": "0"}.get(v, v), expected)
@@ -949,6 +980,11 @@ class Fixture:
         # ESBMC reports a base case at the loop, not at the invariant.
         if msg in KANI_INVARIANT and panic["msg"] == msg:
             return True, f"inputs {values} break the invariant on entry"
+        # ESBMC reports a postcondition, and the precondition of a call through a
+        # pointer, at the first clause of the contract.
+        if msg in MESSAGES and panic["msg"] == msg and (msg == MESSAGES[1] or int(
+                panic["line"]) in self.contracts.lines):
+            return True, f"inputs {values} break the {msg.replace(' ', ': ')}"
         if int(panic["line"]) != line or not same_property(panic["msg"], msg):
             return False, (f"inputs {values}: panicked at line {panic['line']} with "
                            f"{panic['msg']!r}; ESBMC reported line {line} with {msg!r}")
@@ -1030,18 +1066,35 @@ class Fixture:
         return self.check_successful(binary)
 
     def check_kani(self, workdir):
-        text = self.extern_functions((self.dir / self.source).read_text(), True)
+        """Kani's verdict: with contracts to enforce, that of a proof of each, which
+        fails if one does."""
+        for target in self.contracts.enforced[:-1]:
+            ok, detail = self.run_kani(workdir, target, "SUCCESSFUL")
+            if not ok and self.verdict == "SUCCESSFUL":
+                return ok, detail
+            if not ok:
+                return self.run_kani(workdir, target, self.verdict)
+        return self.run_kani(workdir, (self.contracts.enforced or [None])[-1], self.verdict)
+
+    def run_kani(self, workdir, target, expected):
+        text, proof = (self.dir / self.source).read_text(), "#[kani::proof]"
+        if self.contracts:
+            text, proof = self.contracts.kani(target)
+        else:
+            text = CLAUSE.sub("", text)
+        text = self.extern_functions(text, True)
         text = re.sub(r"esbmc::any_(\w+)\(\)", r"kani::any::<\1>()", text)
         text = text.replace("esbmc::assume", "kani::assume")
         prints = PRINT.search(text)
         flags = ["-Zloop-contracts"] if self.invariants else []
         flags += ["-Zprint-formatting"] if prints else []
+        flags += ["-Zfunction-contracts", "-Zstubbing"] if self.contracts else []
         text = LOOP_INVARIANT.sub(
             r"#[kani::loop_invariant(\1)]" if self.invariants else "", text)
         unwind = KANI_UNWIND.get(self.name, KANI_PRINT_UNWIND if prints else None)
         if unwind is None and ONCE.search(text):
             unwind = KANI_ONCE_UNWIND
-        attrs = "#[kani::proof]" + (f" #[kani::unwind({unwind})]" if unwind else "")
+        attrs = proof + (f" #[kani::unwind({unwind})]" if unwind else "")
         text = re.sub(r"^fn main\(\)", attrs + " fn main()", text, flags=re.M)
         if self.invariants:
             text = KANI_LOOPS + text.replace(f"// {NOT_INDUCTIVE}", "", 1)
@@ -1067,9 +1120,9 @@ class Fixture:
         verdict = KANI_VERDICT.search(out)
         if not verdict:
             return False, f"Kani gave no verdict:\n{out[-2000:]}"
-        if verdict[1] != self.verdict:
+        if verdict[1] != expected:
             return False, f"Kani: VERIFICATION {verdict[1]}"
-        if self.verdict == "SUCCESSFUL":
+        if expected == "SUCCESSFUL":
             return True, "Kani: VERIFICATION SUCCESSFUL"
         _, line, msg = self.counterexample()
         failed = KANI_FAILED.search(out)
@@ -1078,6 +1131,13 @@ class Fixture:
         if msg in KANI_INVARIANT:
             ok = failed["msg"].startswith(KANI_INVARIANT[msg])
             return ok, f"Kani fails {failed['msg']!r}; ESBMC reported {msg!r}"
+        # Kani names a clause by its text, or the panic of one.
+        panicked = failed["msg"].removeprefix("contract clause panics: ")
+        if panicked != failed["msg"] and same_kani_property(panicked, msg):
+            return True, f"Kani: {failed['msg']}"
+        if msg in MESSAGES:
+            of_result = failed["msg"].startswith("|")
+            return of_result == (msg == MESSAGES[1]), f"Kani fails the clause {failed['msg']!r}"
         if msg == ABORT and failed["msg"] == KANI_ABORT:
             return True, "Kani fails at the abort"
         if int(failed["line"]) != line or not same_kani_property(failed["msg"], msg):
@@ -1131,13 +1191,17 @@ def main():
                 counts["skipped"] += 1
                 print(f"SKIP     {name}: no verdict expected", flush=True)
                 continue
-            try:
-                ok, detail = fixture.check(workdir)
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                ok, detail = False, str(e)
-            counts["agree" if ok else "disagree"] += 1
-            tag = "AGREE   " if ok else "DISAGREE"
-            print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
+            if fixture.abstracted:
+                counts["skipped"] += 1
+                print(f"SKIP     {name}: only Kani checks it", flush=True)
+            else:
+                try:
+                    ok, detail = fixture.check(workdir)
+                except (RuntimeError, subprocess.TimeoutExpired) as e:
+                    ok, detail = False, str(e)
+                counts["agree" if ok else "disagree"] += 1
+                tag = "AGREE   " if ok else "DISAGREE"
+                print(f"{tag} {name} ({fixture.verdict}): {detail}", flush=True)
             if args.kani and not (fixture.leaks and fixture.verdict == "FAILED"):
                 try:
                     ok, detail = fixture.check_kani(workdir)

@@ -76,6 +76,82 @@ static size_t count_nodes_up_to(const expr2tc &expr, size_t limit)
   return n;
 }
 
+/// Whether @p value is a constant, a cast of a condition, or a `?:` over them.
+static bool is_choice_of_constants(const expr2tc &value)
+{
+  if (is_if2t(value))
+    return is_choice_of_constants(to_if2t(value).true_value) &&
+           is_choice_of_constants(to_if2t(value).false_value);
+  return is_constant_int2t(value) ||
+         (is_typecast2t(value) && is_bool_type(to_typecast2t(value).from));
+}
+
+/// @p op with its operand number @p at replaced by @p choice, as a `?:` over
+/// the results; nil if one of them does not fold to a constant.
+static expr2tc
+apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
+{
+  const bool held = is_typecast2t(choice);
+  if (held || is_if2t(choice))
+  {
+    const expr2tc &cond =
+      held ? to_typecast2t(choice).from : to_if2t(choice).cond;
+    const expr2tc a = apply_to_choice(
+      op, at, held ? gen_one(choice->type) : to_if2t(choice).true_value);
+    const expr2tc b = apply_to_choice(
+      op, at, held ? gen_zero(choice->type) : to_if2t(choice).false_value);
+    if (is_nil_expr(a) || is_nil_expr(b))
+      return expr2tc();
+    // The form the simplifier gives `c ? 1 : 0`.
+    if (held && a == gen_one(op->type) && b == gen_zero(op->type))
+      return typecast2tc(op->type, cond);
+    return if2tc(op->type, cond, a, b);
+  }
+  expr2tc applied = op;
+  size_t n = 0;
+  applied->Foreach_operand([&n, at, &choice](expr2tc &e) {
+    if (n++ == at)
+      e = choice;
+  });
+  simplify(applied);
+  return is_constant_int2t(applied) ? applied : expr2tc();
+}
+
+/// Whether @p type is a signed bit, whose true value is -1, but 1 under --ir.
+static bool is_signed_bit(const type2tc &type)
+{
+  return is_signedbv_type(type) && type->get_width() == 1;
+}
+
+/// A cast of a choice of constants, or arithmetic on one and constants, as a
+/// choice of the results, which is what the simplifier reads bounds from; nil
+/// for anything else.
+static expr2tc fold_into_choice(const expr2tc &op)
+{
+  if (!is_bv_type(op) || is_if2t(op) || is_signed_bit(op->type))
+    return expr2tc();
+  const expr2tc *choice = nullptr;
+  size_t at = 0;
+  size_t n = 0;
+  size_t variable = 0;
+  op->foreach_operand([&](const expr2tc &e) {
+    // The other operand of a cast is its rounding mode.
+    const bool constant = !is_nil_expr(e) && is_constant_int2t(e);
+    if (!constant && !(is_typecast2t(op) && n > 0))
+    {
+      choice = &e;
+      at = n;
+      ++variable;
+    }
+    ++n;
+  });
+  if (
+    variable != 1 || is_nil_expr(*choice) || !is_bv_type(*choice) ||
+    is_signed_bit((*choice)->type) || !is_choice_of_constants(*choice))
+    return expr2tc();
+  return apply_to_choice(op, at, *choice);
+}
+
 bool goto_symext::chase_copies(expr2tc &expr) const
 {
   if (is_nil_expr(expr))
@@ -96,6 +172,11 @@ bool goto_symext::chase_copies(expr2tc &expr) const
     if (chase_copies(e))
       changed = true;
   });
+  if (const expr2tc folded = fold_into_choice(expr))
+  {
+    expr = folded;
+    return true;
+  }
   return changed;
 }
 
@@ -131,6 +212,36 @@ void goto_symext::record_copy_definition(
     irep_idt(to_symbol2t(renamed_lhs).get_symbol_name()), value);
 }
 
+void goto_symext::record_phi_definition(
+  const expr2tc &renamed_lhs,
+  const expr2tc &rhs)
+{
+  size_t budget = max_copy_definition_nodes;
+  expr2tc value = rhs;
+  if (is_bool_type(rhs))
+    value = expand_guard_symbols(rhs, budget);
+  else if (!is_bv_type(rhs))
+    return;
+  else if (is_if2t(rhs))
+  {
+    if2t &choice = to_if2t(value);
+    chase_copies(choice.true_value);
+    chase_copies(choice.false_value);
+    if (!is_choice_of_constants(value))
+      return;
+    choice.cond = expand_guard_symbols(choice.cond, budget);
+  }
+  else if (is_typecast2t(rhs) && is_bool_type(to_typecast2t(rhs).from))
+  {
+    // `c ? 1 : 0` is simplified to this.
+    expr2tc &from = to_typecast2t(value).from;
+    from = expand_guard_symbols(from, budget);
+  }
+  else
+    return;
+  record_copy_definition(renamed_lhs, value);
+}
+
 void goto_symext::record_guard_definition(
   const expr2tc &guard_expr,
   const expr2tc &new_rhs)
@@ -153,6 +264,9 @@ goto_symext::expand_guard_symbols(const expr2tc &cond, size_t &budget) const
   }
   const bool negated = is_not2t(cond);
   const expr2tc &leaf = negated ? to_not2t(cond).value : cond;
+  // A phi folded to a negation of its guard is not simplified further.
+  if (negated && is_not2t(leaf))
+    return expand_guard_symbols(to_not2t(leaf).value, budget);
   const expr2tc *def =
     is_symbol2t(leaf)
       ? guard_definitions.find(irep_idt(to_symbol2t(leaf).get_symbol_name()))
@@ -865,6 +979,7 @@ void goto_symext::phi_function(const statet::merge_statet &merge_state)
     const bool own_chain = art1 && !art1->split_structs.empty() &&
                            chain_over_own_name(merge_state_rhs, new_lhs);
     cur_state->assignment(new_lhs, rhs, !own_chain);
+    record_phi_definition(new_lhs, rhs);
 
     target->assignment(
       gen_true_expr(),
@@ -978,6 +1093,20 @@ bool goto_symext::get_unwind(
       i2string(cur_state->source.pc->loop_number),
       integer2string(unwind),
       cur_state->source.pc->location);
+  }
+
+  // The step starts in a state that enters the loop. Cut after one iteration, a
+  // loop tested at its head reaches neither its exit nor the next head, so no
+  // claim is left to refute. Other loops are declined too, which costs proofs
+  // only. An unwinding assertion, as in extract_transition_system, reports the
+  // cut.
+  if (inductive_step && no_unwinding_assertions && this_loop_max_unwind == 1)
+  {
+    log_warning(
+      "k-induction needs two iterations of every loop. "
+      "Disabling inductive step");
+    options.set_option("disable-inductive-step", true);
+    throw inductive_step_disabled_exceptiont("loop bounded to one iteration");
   }
 
   return stop_unwind;

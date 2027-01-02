@@ -1,0 +1,4 @@
+CORE
+main.c
+--k-induction --closed-world-fnptr
+^VERIFICATION FAILED$

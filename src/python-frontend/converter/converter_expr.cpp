@@ -3590,8 +3590,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
             if (base_expr.type().is_pointer())
               src2 =
                 dereference2tc(migrate_type(base_expr.type().subtype()), src2);
-            return migrate_expr_back(
-              member2tc(migrate_type(clean_type), src2, attr_name));
+            return attribute_member(src2, clean_type, attr_name);
           }
           // No instance member: read the class attribute, never write it.
           // The receiver is dropped, so only a symbol qualifies (e.g. the
@@ -3604,7 +3603,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
               return symbol_expr(*class_attr);
         }
 
-        return nil_exprt();
+        return read_property(base_expr, attr_name, base_node);
       };
 
       // Handle nested attribute chain (e.g., self.b.a)
@@ -4120,8 +4119,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         const typet &attr_type = target_struct.get_component(attr_name).type();
         typet clean_type = clean_attribute_type(attr_type);
 
-        expr = migrate_expr_back(
-          member2tc(migrate_type(clean_type), deref2, attr_name));
+        expr = attribute_member(deref2, clean_type, attr_name);
         break;
       }
 
@@ -4215,8 +4213,7 @@ exprt python_converter::get_expr(const nlohmann::json &element)
         migrate_expr(base, b2);
         if (base.type().is_pointer())
           b2 = dereference2tc(migrate_type(base.type().subtype()), b2);
-        return migrate_expr_back(
-          member2tc(migrate_type(clean_type), b2, attr_name));
+        return attribute_member(b2, clean_type, attr_name);
       };
 
       if (is_converting_lhs)

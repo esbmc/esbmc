@@ -1,0 +1,5 @@
+CORE
+main.rs
+
+assertion failed: table\[i\]\(x\) == x.wrapping_add\(1\)
+^VERIFICATION FAILED$

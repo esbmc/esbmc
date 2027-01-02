@@ -392,7 +392,13 @@ private:
   exprt bind_isinstance_call(exprt &obj_expr) const;
   std::optional<exprt>
   list_isinstance(const exprt &obj, const std::string &type_name) const;
-  std::optional<exprt> isinstance_list_item(const exprt &obj) const;
+  std::optional<exprt>
+  isinstance_list_item(const exprt &obj, const std::string &type_name) const;
+  exprt list_kind_check(const exprt &list, const std::string &type_name) const;
+  exprt refine_list_kind(
+    const exprt &is_type,
+    const exprt &obj,
+    const std::string &type_name) const;
   std::optional<exprt> str_isinstance(
     const exprt &obj,
     const typet &expected_type,
@@ -630,6 +636,8 @@ private:
    */
   exprt
   handle_min_max(const std::string &func_name, irep_idt comparison_op) const;
+  /// A temporary that holds the operand @p operand of min()/max().
+  exprt bind_min_max_operand(const exprt &operand) const;
   /// Binds the operands @p exprs of min()/max() once each when one has a
   /// side effect, since the selection reads each of them twice.
   void bind_min_max_operands(std::vector<exprt> &exprs) const;
@@ -639,6 +647,16 @@ private:
   exprt select_min_max(
     const std::vector<exprt> &exprs,
     const typet &result_type,
+    irep_idt comparison_op) const;
+  /// The operands @p exprs as str pointers of one type, or none when one is no
+  /// str. A str folded to a constant is a char array: its first element's
+  /// address is taken.
+  std::vector<exprt> str_pointers(const std::vector<exprt> &exprs) const;
+  /// min()/max() over the strs, or the tuples of one type, @p exprs by what
+  /// `<` or `>` says of them; nullopt for other operands. Each operand is
+  /// evaluated once, and the first of equal ones wins, as in CPython.
+  std::optional<exprt> select_by_order(
+    const std::vector<exprt> &exprs,
     irep_idt comparison_op) const;
   /// min()/max() over the str operands @p exprs with key=len, or nullopt.
   std::optional<exprt> select_by_len_key(
@@ -681,6 +699,7 @@ private:
   bool receiver_is_tracked_numpy_view(const std::string &recv_type) const;
   bool receiver_is_binop_or_list_symbol() const;
   bool receiver_class_defines_method(const std::string &method_name) const;
+  bool names_user_function() const;
   bool is_user_def_named_like_builtin() const;
 
   /// The callee's symbol. An instance method of no known class has none: it
@@ -722,6 +741,9 @@ private:
   bool refuse_skipped_ordering(const typet &t) const;
   /// The same for each element type recorded for @p list_id.
   bool refuse_skipped_ordering(const std::string &list_id) const;
+  /// Raises the TypeError of ordering the items of @p list_id when they are
+  /// instances of classes that have no order and there are two or more.
+  void raise_on_unordered_items(const std::string &list_id) const;
   /// The type of the tuples recorded for @p list_id, or nullopt when it holds
   /// no tuple. Throws when its elements differ in type.
   std::optional<typet> sorted_tuple_type(const std::string &list_id) const;

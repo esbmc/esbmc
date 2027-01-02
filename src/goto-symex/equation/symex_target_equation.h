@@ -19,10 +19,6 @@
 class goto_functionst;
 class smt_convt;
 
-/// Whether an object of @p type can hold a pointer. Conservative on an
-/// unresolved tag.
-bool holds_pointer(const type2tc &type);
-
 class symex_target_equationt : public symex_targett
 {
 public:
@@ -94,7 +90,8 @@ public:
     const sourcet &source,
     const expr2tc &old = expr2tc(),
     const expr2tc &footprint = expr2tc(),
-    const expr2tc &touches = expr2tc()) override;
+    const expr2tc &touches = expr2tc(),
+    bool atomic = false) override;
 
   // `runtime_encoded_equationt` overrides `convert` and supports only the
   // default mode; incremental BMC callers must run probes through the
@@ -224,10 +221,13 @@ public:
     // for visibility
     bool hidden;
 
+    // for a --partial-order access: made through an _Atomic lvalue
+    bool atomic;
+
     // for bidirectional search
     unsigned loop_number;
 
-    SSA_stept() : ignore(false), hidden(false)
+    SSA_stept() : ignore(false), hidden(false), atomic(false)
     {
     }
 
@@ -258,6 +258,7 @@ public:
         havoc_entry(o.havoc_entry),
         ignore(o.ignore),
         hidden(o.hidden),
+        atomic(o.atomic),
         loop_number(o.loop_number)
     {
     }

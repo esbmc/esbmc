@@ -310,18 +310,55 @@ static expr2tc inline_temporary_variables(
   const goto_programt &function_body,
   const goto_programt::const_targett &assume_location);
 
+static bool is_clause_assume(const goto_programt::instructiont &i)
+{
+  if (!i.is_assume())
+    return false;
+  const irep_idt &comment = i.location.comment();
+  return comment == "contract::ensures" || comment == "contract::requires";
+}
+
+/// Whether \p it calls a function that evaluates one contract clause, which
+/// the frontend marks `#contract_clause`. Such a function has no effects and
+/// takes the parameters of the annotated function and, for an ensures, its
+/// result. The assume of the clause follows the call and tests only its result.
+static bool
+is_clause_function_call(goto_programt::const_targett it, const namespacet &ns)
+{
+  if (!it->is_function_call())
+    return false;
+  const expr2tc &callee = to_code_function_call2t(it->code).function;
+  if (!is_symbol2t(callee))
+    return false;
+  const symbolt *symbol = ns.lookup(to_symbol2t(callee).thename);
+  return symbol && symbol->get_type().get_bool("#contract_clause");
+}
+
+static bool is_clause_function_assume(
+  const goto_programt &body,
+  goto_programt::const_targett it,
+  const namespacet &ns)
+{
+  return is_clause_assume(*it) && it != body.instructions.begin() &&
+         is_clause_function_call(std::prev(it), ns);
+}
+
 /// Conjunction of the assume guards tagged \p annotation, with Clang
 /// temporaries and quantifier return values inlined so the result holds the
 /// actual forall/exists expression rather than a dangling SSA symbol (e.g.
-/// return_value$___ESBMC_forall$1).
+/// return_value$___ESBMC_forall$1). emit_clause_functions handles the clauses
+/// that are functions.
 static expr2tc extract_clauses_from_body(
   const goto_programt &function_body,
-  const char *annotation)
+  const char *annotation,
+  const namespacet &ns)
 {
   std::vector<expr2tc> clauses;
   forall_goto_program_instructions (it, function_body)
   {
-    if (it->is_assume() && id2string(it->location.comment()) == annotation)
+    if (
+      it->is_assume() && id2string(it->location.comment()) == annotation &&
+      !is_clause_function_assume(function_body, it, ns))
       clauses.push_back(
         inline_temporary_variables(it->guard, function_body, it));
   }
@@ -331,7 +368,7 @@ static expr2tc extract_clauses_from_body(
 expr2tc
 code_contractst::extract_requires_from_body(const goto_programt &function_body)
 {
-  return extract_clauses_from_body(function_body, "contract::requires");
+  return extract_clauses_from_body(function_body, "contract::requires", ns);
 }
 
 // Helper structure to track assignments to a variable
@@ -424,10 +461,7 @@ std::string code_contractst::clause_call_callee(const goto_programt &body) const
 {
   std::set<irep_idt> referenced;
   forall_goto_program_instructions (it, body)
-    if (
-      it->is_assume() &&
-      (id2string(it->location.comment()) == "contract::requires" ||
-       id2string(it->location.comment()) == "contract::ensures"))
+    if (is_clause_assume(*it) && !is_clause_function_assume(body, it, ns))
       collect_symbol_names(it->guard, referenced);
 
   if (referenced.empty())
@@ -450,8 +484,35 @@ std::string code_contractst::clause_call_callee(const goto_programt &body) const
   return std::string();
 }
 
-std::string code_contractst::clause_call_reason(const goto_programt &body) const
+/// Calls of \p function in \p body, by its id.
+template <typename bodyt>
+static auto calls_of(bodyt &body, const irep_idt &function)
 {
+  std::vector<decltype(body.instructions.begin())> calls;
+  for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
+  {
+    if (!it->is_function_call() || !is_code_function_call2t(it->code))
+      continue;
+    const expr2tc &callee = to_code_function_call2t(it->code).function;
+    if (is_symbol2t(callee) && to_symbol2t(callee).thename == function)
+      calls.push_back(it);
+  }
+  return calls;
+}
+
+std::string code_contractst::unusable_contract_reason(
+  const irep_idt &function,
+  const goto_programt &body,
+  bool for_replace) const
+{
+  const symbolt *symbol = ns.lookup(function);
+  const std::string reason =
+    symbol ? id2string(symbol->get_type().get("#not_replaceable")) : "";
+  // Enforcing a contract replaces the calls of the function in its own body.
+  if (!reason.empty() && (for_replace || !calls_of(body, function).empty()))
+    return "calls of it" + std::string(for_replace ? "" : " in its own body") +
+           " cannot be replaced, as " + reason;
+
   const std::string callee = clause_call_callee(body);
   if (callee.empty())
     return std::string();
@@ -779,7 +840,7 @@ static expr2tc inline_temporary_variables(
 expr2tc
 code_contractst::extract_ensures_from_body(const goto_programt &function_body)
 {
-  return extract_clauses_from_body(function_body, "contract::ensures");
+  return extract_clauses_from_body(function_body, "contract::ensures", ns);
 }
 
 // Helper function to check if function has an explicit empty assigns clause
@@ -868,16 +929,12 @@ static expr2tc havoc_place(const expr2tc &target)
 }
 
 // Pointees a havoc has nothing to write through: void and function pointees
-// name no object, and a pointer pointee is left alone under
-// --add-symex-value-sets, as the loop-invariant havoc does. Shared by both
-// pointer-havoc paths so the two cannot drift apart.
+// name no object. Shared by both pointer-havoc paths so the two cannot drift
+// apart.
 static bool skip_pointee_havoc(const type2tc &pointee)
 {
-  if (is_empty_type(pointee) || is_code_type(pointee) || is_nil_type(pointee))
-    return true;
-
-  return config.options.get_bool_option("add-symex-value-sets") &&
-         is_pointer_type(pointee);
+  return is_empty_type(pointee) || is_code_type(pointee) ||
+         is_nil_type(pointee);
 }
 
 // A pointer parameter is pass-by-value, so the callee cannot change the
@@ -1057,13 +1114,6 @@ void code_contractst::havoc_static_globals(
     type2tc global_type = migrate_symbol_type(s);
     expr2tc lhs = symbol2tc(global_type, s.id);
 
-    // Do not assign nondeterministic values to pointers when value-set based
-    // symex objects are enabled, to be consistent with loop invariant havoc.
-    if (
-      config.options.get_bool_option("add-symex-value-sets") &&
-      is_pointer_type(lhs))
-      return;
-
     // Generate nondeterministic value and create assignment
     expr2tc rhs = gen_nondet(lhs->type);
     goto_programt::targett t = dest.add_instruction(ASSIGN);
@@ -1164,14 +1214,6 @@ static void assign_stack_used(
   t->location.comment(comment);
 }
 
-static bool is_clause_assume(const goto_programt::instructiont &i)
-{
-  if (!i.is_assume())
-    return false;
-  const irep_idt &comment = i.location.comment();
-  return comment == "contract::ensures" || comment == "contract::requires";
-}
-
 /// The GOTO pointer/arithmetic-safety pass emits auto-generated ASSERTs (e.g.
 /// SAME-OBJECT for a pointer comparison) from a clause expression, immediately
 /// preceding its ASSUME; for an ensures clause they reference
@@ -1222,8 +1264,9 @@ static void erase_instructions(
 }
 
 /// Remove the requires/ensures ASSUMEs goto_convert emitted into \p body,
-/// with the safety assertions generated from each.
-static void remove_clause_assumes(goto_programt &body)
+/// with the safety assertions generated from each, and the calls of clauses
+/// that are functions.
+static void remove_clause_assumes(goto_programt &body, const namespacet &ns)
 {
   std::set<goto_programt::targett> doomed;
   for (auto it = body.instructions.begin(); it != body.instructions.end(); ++it)
@@ -1231,11 +1274,64 @@ static void remove_clause_assumes(goto_programt &body)
     if (!is_clause_assume(*it))
       continue;
     doomed.insert(it);
+    if (is_clause_function_assume(body, it, ns))
+      doomed.insert(std::prev(it));
     for (auto p = it;
          p != body.instructions.begin() && is_clause_check(*std::prev(p), *it);)
       doomed.insert(--p);
   }
   erase_instructions(body, doomed);
+}
+
+void code_contractst::emit_clause_functions(
+  const goto_programt &function_body,
+  const char *annotation,
+  const std::vector<expr2tc> &arguments,
+  const expr2tc &result,
+  goto_program_instruction_typet type,
+  const locationt &location,
+  goto_programt &dest) const
+{
+  const bool ensures = annotation == std::string("contract::ensures");
+  forall_goto_program_instructions (it, function_body)
+  {
+    if (
+      !is_clause_function_assume(function_body, it, ns) ||
+      id2string(it->location.comment()) != annotation)
+      continue;
+
+    const code_function_call2t &call =
+      to_code_function_call2t(std::prev(it)->code);
+    std::vector<expr2tc> operands = arguments;
+    if (ensures)
+      operands.push_back(
+        is_nil_expr(result) || is_empty_type(result)
+          ? gen_zero(call.operands.back()->type)
+          : result);
+    assert(operands.size() == call.operands.size());
+
+    static size_t counter = 0;
+    const expr2tc holds = declare_local_symbol(
+      "__ESBMC_contract_clause$" + std::to_string(counter++), call.ret->type);
+
+    const auto add = [&](goto_program_instruction_typet kind) {
+      goto_programt::targett t = dest.add_instruction(kind);
+      // The Rust frontend gives its function symbols no location.
+      t->location = location.get_line().empty() ? it->location : location;
+      t->location.comment("");
+      return t;
+    };
+    add(DECL)->code = code_decl2tc(holds->type, to_symbol2t(holds).thename);
+    add(FUNCTION_CALL)->code =
+      code_function_call2tc(holds, call.function, operands);
+    goto_programt::targett t = add(type);
+    t->guard = typecast2tc(get_bool_type(), holds);
+    simplify(t->guard);
+    const char *const name = ensures ? "contract ensures" : "contract requires";
+    t->location.comment(name);
+    if (type == ASSERT)
+      t->location.property(name);
+  }
 }
 
 std::set<std::string> code_contractst::enforce_contracts(
@@ -1326,7 +1422,13 @@ std::set<std::string> code_contractst::enforce_contracts(
     // This allows the function to be processed with default contract semantics.
     // Also proceed if only an assigns clause is present (assigns-only
     // contract).
-    if (!has_requires && !has_ensures && !has_assigns && !has_annotation)
+    bool has_clause_function = false;
+    forall_goto_program_instructions (it, original_body_copy)
+      has_clause_function |= is_clause_function_call(it, ns);
+
+    if (
+      !has_requires && !has_ensures && !has_assigns && !has_annotation &&
+      !has_clause_function)
     {
       continue;
     }
@@ -1354,7 +1456,8 @@ std::set<std::string> code_contractst::enforce_contracts(
     // 1. Ensures: forcing postconditions as preconditions (wrong semantics)
     // 2. Requires with __ESBMC_old: dereference of void* value as pointer →
     // alignment error
-    remove_clause_assumes(goto_functions.function_map[original_name_id].body);
+    remove_clause_assumes(
+      goto_functions.function_map[original_name_id].body, ns);
 
     // Recursive self-calls: under enforcement the function body is executed by
     // the checking wrapper, and a self-call resolves to that same wrapper, so
@@ -1367,19 +1470,7 @@ std::set<std::string> code_contractst::enforce_contracts(
     {
       goto_programt &self_body =
         goto_functions.function_map[original_name_id].body;
-      std::vector<goto_programt::targett> self_calls;
-      Forall_goto_program_instructions (i_it, self_body)
-      {
-        if (!i_it->is_function_call() || !is_code_function_call2t(i_it->code))
-          continue;
-        const code_function_call2t &call = to_code_function_call2t(i_it->code);
-        if (
-          is_symbol2t(call.function) &&
-          to_symbol2t(call.function).get_symbol_name() ==
-            id2string(original_id))
-          self_calls.push_back(i_it);
-      }
-      for (auto call_it : self_calls)
+      for (auto call_it : calls_of(self_body, original_id))
         generate_replacement_at_call(
           *func_sym, original_body_copy, call_it, self_body);
     }
@@ -1502,6 +1593,17 @@ static void check_normal_return(
     t->location = location;
     t->location.comment("contract returns without an exception");
   }
+}
+
+static std::vector<expr2tc> parameters_of(const symbolt &function)
+{
+  std::vector<expr2tc> parameters;
+  const type2tc type = migrate_symbol_type(function);
+  const code_type2t &code_type = to_code_type(type);
+  for (size_t i = 0; i < code_type.arguments.size(); ++i)
+    parameters.push_back(
+      symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
+  return parameters;
 }
 
 goto_programt code_contractst::generate_checking_wrapper(
@@ -1800,6 +1902,16 @@ goto_programt code_contractst::generate_checking_wrapper(
   // case keeps the original order.
   const bool requires_reads_old = reads_old(requires_clause);
 
+  const std::vector<expr2tc> parameters = parameters_of(original_func);
+  emit_clause_functions(
+    original_body,
+    "contract::requires",
+    parameters,
+    expr2tc(),
+    ASSUME,
+    location,
+    wrapper);
+
   if (!requires_reads_old)
     add_contract_clause(requires_clause, ASSUME, "contract requires");
 
@@ -1855,13 +1967,6 @@ goto_programt code_contractst::generate_checking_wrapper(
 
     // 3b-i. Snapshot global variables
     auto globals = frame_enforcert::collect_global_variables(context);
-    // The enforcer reads a bare pointer target as naming its pointee, so a
-    // pointer global the clause names is left out here.
-    std::erase_if(globals, [&assigns_targets](const expr2tc &g) {
-      return is_pointer_type(g) &&
-             std::find(assigns_targets.begin(), assigns_targets.end(), g) !=
-               assigns_targets.end();
-    });
     log_debug(
       "contracts",
       "generate_checking_wrapper: snapshotting {} globals for assigns "
@@ -2007,16 +2112,9 @@ goto_programt code_contractst::generate_checking_wrapper(
   // 3. Call original function
   if (is_code_type(func_type))
   {
-    const code_type2t &code_type = to_code_type(func_type);
-    std::vector<expr2tc> arguments;
-    arguments.reserve(code_type.arguments.size());
-    for (std::size_t i = 0; i < code_type.arguments.size(); ++i)
-      arguments.push_back(
-        symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
-
     // Create function call
     expr2tc func_symbol = symbol2tc(func_type, original_func_id);
-    expr2tc call_expr = code_function_call2tc(ret_val, func_symbol, arguments);
+    expr2tc call_expr = code_function_call2tc(ret_val, func_symbol, parameters);
 
     goto_programt::targett call_inst = wrapper.add_instruction(FUNCTION_CALL);
     call_inst->code = call_expr;
@@ -2107,6 +2205,15 @@ goto_programt code_contractst::generate_checking_wrapper(
     t->location.comment("contract ensures");
     t->location.property("contract ensures");
   }
+
+  emit_clause_functions(
+    original_body,
+    "contract::ensures",
+    parameters,
+    ret_val,
+    ASSERT,
+    location,
+    wrapper);
 
   // 4b. Free every heap allocation the wrapper performed for the parameters
   //     (is_fresh requires-side mallocs and add_pointer_validity_assumptions
@@ -3053,6 +3160,14 @@ code_contractst::collect_old_snapshots_from_body(
 // Pointer-struct-field assigns compliance helpers
 // ---------------------------------------------------------------------------
 
+/// The object that \p e is a member of, `*p` for `p->x.y`.
+static expr2tc strip_members(expr2tc e)
+{
+  while (is_member2t(e))
+    e = to_member2t(e).source_value;
+  return e;
+}
+
 void code_contractst::snapshot_unlisted_members(
   const expr2tc &object,
   const std::string &label,
@@ -3121,7 +3236,19 @@ void code_contractst::snapshot_unlisted_members(
     assign_inst->location = location;
     assign_inst->location.comment("frame: capture ptr-field pre-state");
 
-    result.push_back({field_expr, label + id2string(field), snap_expr});
+    const expr2tc &ptr = to_dereference2t(strip_members(object)).value;
+    result.push_back(
+      {field_expr,
+       label + id2string(field),
+       snap_expr,
+       frame_enforcer.named_by_pointer(
+         ptr,
+         to_pointer_type(ptr->type).subtype,
+         path,
+         [&ptr](const expr2tc &other) {
+           return is_symbol2t(other) &&
+                  to_symbol2t(other).thename == to_symbol2t(ptr).thename;
+         })});
   }
 }
 
@@ -3186,6 +3313,8 @@ void code_contractst::emit_ptr_field_assertions(
   for (const auto &entry : snapshots)
   {
     expr2tc guard = equality2tc(entry.field_expr, entry.snapshot_sym);
+    if (!is_false(entry.excused))
+      guard = or2tc(guard, entry.excused);
 
     goto_programt::targett t = wrapper.add_instruction(ASSERT);
     t->guard = guard;
@@ -3786,46 +3915,122 @@ std::vector<symbolt> collect_global_pointer_symbols(const contextt &context)
   return globals;
 }
 
-/// The member of `*g` that target \p e goes through: x for `g->x`, `g->x.y`,
-/// `g->x[i]` and `g->x->y`. Empty when it has another shape.
-irep_idt entered_member(const expr2tc &e, const irep_idt &g)
+/// True if \p e is `p->f1->...->fn`: the first \p n fields of \p path, read
+/// from what the pointer \p root points at.
+bool is_pointer_path(
+  const expr2tc &e,
+  const irep_idt &root,
+  const std::vector<irep_idt> &path,
+  size_t n)
 {
   const expr2tc s = strip_typecasts(e);
-  if (is_address_of2t(s))
-    return entered_member(to_address_of2t(s).ptr_obj, g);
-  if (is_index2t(s))
-    return entered_member(to_index2t(s).source_value, g);
-  if (is_dereference2t(s))
-    return entered_member(to_dereference2t(s).value, g);
-  if (!is_member2t(s))
-    return irep_idt();
-
-  const expr2tc source = strip_typecasts(to_member2t(s).source_value);
-  if (is_dereference2t(source))
-    if (
-      const expr2tc p = strip_typecasts(to_dereference2t(source).value);
-      is_symbol2t(p) && to_symbol2t(p).thename == g)
-      return to_member2t(s).member;
-  return entered_member(source, g);
+  if (n == 0)
+    return is_symbol2t(s) && to_symbol2t(s).thename == root;
+  if (!is_member2t(s) || to_member2t(s).member != path[n - 1])
+    return false;
+  const expr2tc src = strip_typecasts(to_member2t(s).source_value);
+  return is_dereference2t(src) &&
+         is_pointer_path(to_dereference2t(src).value, root, path, n - 1);
 }
 
-/// Collect in \p members the members of `*g` that \p targets name. Returns
-/// false when a target mentions g in another way, as `*g` and `a[g->i]` do.
-bool collect_assigned_members(
+/// What an assigns target names of the object that a pointer points at.
+enum class named_partt
+{
+  none,
+  member,
+  whole
+};
+
+/// What \p target names of the object that the pointer \p path of \p root
+/// points at, and in \p member which member: x for `p->x`, `p->x.y` and
+/// `p->x[i]`. `p->x->y` names nothing of it.
+named_partt named_part(
+  const expr2tc &target,
+  const irep_idt &root,
+  const std::vector<irep_idt> &path,
+  irep_idt &member)
+{
+  auto is_path = [&](const expr2tc &e) {
+    return is_pointer_path(e, root, path, path.size());
+  };
+  // A bare pointer covers its pointee, but a pointer field is the field.
+  if (!is_member2t(target) && is_path(target))
+    return named_partt::whole;
+
+  bool in_member = false;
+  for (expr2tc e = strip_typecasts(target); !is_symbol2t(e);)
+  {
+    if (is_address_of2t(e))
+      e = strip_typecasts(to_address_of2t(e).ptr_obj);
+    else if (is_member2t(e))
+    {
+      member = to_member2t(e).member;
+      in_member = true;
+      e = strip_typecasts(to_member2t(e).source_value);
+    }
+    else if (is_index2t(e) || is_dereference2t(e))
+    {
+      expr2tc from = strip_typecasts(
+        is_index2t(e) ? to_index2t(e).source_value : to_dereference2t(e).value);
+      while (is_add2t(from))
+        from = strip_typecasts(to_add2t(from).side_1);
+      if (is_path(from))
+        return in_member ? named_partt::member : named_partt::whole;
+      if (is_dereference2t(e) || is_pointer_type(from))
+        return named_partt::none;
+      e = from;
+    }
+    else
+      return named_partt::whole;
+  }
+  return named_partt::none;
+}
+
+/// True if \p e reads memory through the pointer \p path of \p root, as
+/// `*p->f`, `p->f->x` and `p->f[i]` do.
+bool goes_through(
+  const expr2tc &e,
+  const irep_idt &root,
+  const std::vector<irep_idt> &path)
+{
+  if (!e)
+    return false;
+  const expr2tc *from = is_dereference2t(e) ? &to_dereference2t(e).value
+                        : is_index2t(e)     ? &to_index2t(e).source_value
+                                            : nullptr;
+  if (from)
+  {
+    expr2tc p = strip_typecasts(*from);
+    while (is_add2t(p))
+      p = strip_typecasts(to_add2t(p).side_1);
+    if (is_pointer_path(p, root, path, path.size()))
+      return true;
+  }
+  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
+    if (goes_through(*e->get_sub_expr(i), root, path))
+      return true;
+  return false;
+}
+
+/// Note in \p entry what \p targets name of the object that the pointer \p path
+/// of \p root points at. Returns false if that may be all of it.
+bool note_named_members(
   const std::vector<expr2tc> &targets,
-  const irep_idt &g,
-  std::set<irep_idt> &members)
+  const irep_idt &root,
+  const std::vector<irep_idt> &path,
+  code_contractst::global_ptr_snapshot_t &entry)
 {
   for (const expr2tc &t : targets)
   {
-    if (!mentions_symbol(t, g))
-      continue;
-    const irep_idt member = entered_member(t, g);
-    if (member.empty())
+    irep_idt member;
+    const named_partt part = named_part(t, root, path, member);
+    if (part == named_partt::whole)
       return false;
-    members.insert(member);
+    if (part == named_partt::member)
+      entry.assigned_members.insert(member);
+    entry.named_through |= goes_through(t, root, path);
   }
-  return true;
+  return entry.assigned_members.empty() || is_struct_type(entry.pointee);
 }
 
 /// A pointer to the object that target \p t names, or an empty expression when
@@ -3871,6 +4076,46 @@ type2tc snapshot_pointee(const type2tc &gtype, const namespacet &ns)
 }
 } // namespace
 
+expr2tc code_contractst::named_elsewhere(
+  const expr2tc &ptr,
+  const type2tc &pointee,
+  const std::vector<expr2tc> &targets,
+  const irep_idt &root,
+  const std::vector<irep_idt> &path) const
+{
+  expr2tc elsewhere =
+    frame_enforcer.named_by_pointer(ptr, pointee, {}, [&](const expr2tc &p) {
+      return is_pointer_path(p, root, path, path.size());
+    });
+  for (const expr2tc &t : targets)
+  {
+    irep_idt member;
+    const expr2tc object = target_object(t, context);
+    if (object && named_part(t, root, path, member) == named_partt::none)
+      elsewhere = or2tc(elsewhere, same_object2tc(ptr, object));
+  }
+  return elsewhere;
+}
+
+expr2tc
+code_contractst::is_readable(const expr2tc &ptr, const type2tc &pointee) const
+{
+  const type2tc size = size_type2();
+  const expr2tc offset = typecast2tc(
+    size, pointer_offset2tc(get_int_type(config.ansi_c.address_width), ptr));
+  const expr2tc extent = typecast2tc(size, dynamic_size2tc(ptr));
+  const expr2tc align =
+    constant_int2tc(size, alignment(migrate_type_back(pointee), ns));
+  const expr2tc needed = constant_int2tc(size, type_byte_size(pointee, &ns));
+  return and2tc(
+    and2tc(notequal2tc(ptr, gen_zero(ptr->type)), valid_object2tc(ptr)),
+    and2tc(
+      equality2tc(modulus2tc(size, offset, align), gen_zero(size)),
+      and2tc(
+        lessthanequal2tc(offset, extent),
+        lessthanequal2tc(needed, sub2tc(size, extent, offset)))));
+}
+
 std::vector<code_contractst::global_ptr_snapshot_t>
 code_contractst::materialize_global_ptr_snapshots(
   const std::vector<expr2tc> &assigns_targets,
@@ -3887,10 +4132,9 @@ code_contractst::materialize_global_ptr_snapshots(
       continue;
 
     const expr2tc sym = symbol2tc(gtype, g.id);
-    std::set<irep_idt> assigned_members;
-    if (
-      !collect_assigned_members(assigns_targets, g.id, assigned_members) ||
-      (!assigned_members.empty() && !is_struct_type(pointee)))
+    global_ptr_snapshot_t entry;
+    entry.pointee = pointee;
+    if (!note_named_members(assigns_targets, g.id, {}, entry))
       continue;
 
     const std::string base =
@@ -3904,20 +4148,13 @@ code_contractst::materialize_global_ptr_snapshots(
         "frame: capture global pointer pointee pre-state");
     };
 
-    // Another target may name the same object, whose writes it then allows.
-    expr2tc checked =
-      and2tc(valid_object2tc(sym), notequal2tc(sym, gen_zero(gtype)));
-    for (const expr2tc &t : assigns_targets)
-      if (const expr2tc object = target_object(t, context))
-        if (!mentions_symbol(object, g.id))
-          checked = and2tc(checked, not2tc(same_object2tc(sym, object)));
-
-    global_ptr_snapshot_t entry;
-    entry.pointee = pointee;
     entry.label = "*" + get_pretty_name(id2string(g.name));
-    entry.assigned_members = assigned_members;
     entry.ptr_snap = capture("p", sym);
-    entry.valid_snap = capture("v", checked);
+    entry.valid_snap = capture(
+      "v",
+      and2tc(
+        is_readable(sym, pointee),
+        not2tc(named_elsewhere(sym, pointee, assigns_targets, g.id, {}))));
     entry.val_snap = capture(
       "x",
       if2tc(
@@ -3954,7 +4191,7 @@ void code_contractst::emit_global_ptr_assertions(
   for (const auto &snap : snapshots)
   {
     const expr2tc post = dereference2tc(snap.pointee, snap.ptr_snap);
-    if (snap.assigned_members.empty())
+    if (!snap.named_through || !is_struct_type(snap.pointee))
     {
       check(snap, snap.label, post, snap.val_snap);
       continue;
@@ -3996,59 +4233,6 @@ expr2tc code_contractst::capture_pre_state(
 
 namespace
 {
-/// True if \p e is `p->f1->...->fn`: the first \p n fields of \p path, read
-/// from what parameter \p param points at.
-bool is_param_path(
-  const expr2tc &e,
-  const irep_idt &param,
-  const std::vector<irep_idt> &path,
-  size_t n)
-{
-  const expr2tc s = strip_typecasts(e);
-  if (n == 0)
-    return is_symbol2t(s) && to_symbol2t(s).thename == param;
-  if (!is_member2t(s) || to_member2t(s).member != path[n - 1])
-    return false;
-  const expr2tc src = strip_typecasts(to_member2t(s).source_value);
-  return is_dereference2t(src) &&
-         is_param_path(to_dereference2t(src).value, param, path, n - 1);
-}
-
-bool mentions_param_path(
-  const expr2tc &e,
-  const irep_idt &param,
-  const std::vector<irep_idt> &path)
-{
-  if (!e)
-    return false;
-  if (is_param_path(e, param, path, path.size()))
-    return true;
-  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-    if (mentions_param_path(*e->get_sub_expr(i), param, path))
-      return true;
-  return false;
-}
-
-/// True if \p e reaches memory through `p->f`, as `*p->f`, `p->f->x` and
-/// `p->f[i]` do, where `p->f` is the pointer at \p path.
-bool derefs_param_path(
-  const expr2tc &e,
-  const irep_idt &param,
-  const std::vector<irep_idt> &path)
-{
-  if (!e)
-    return false;
-  const expr2tc *through = is_dereference2t(e) ? &to_dereference2t(e).value
-                           : is_index2t(e)     ? &to_index2t(e).source_value
-                                               : nullptr;
-  if (through && mentions_param_path(*through, param, path))
-    return true;
-  for (size_t i = 0; i < e->get_num_sub_exprs(); ++i)
-    if (derefs_param_path(*e->get_sub_expr(i), param, path))
-      return true;
-  return false;
-}
-
 /// The number of pointer fields followed from a parameter, which bounds the
 /// snapshots on a wide graph of struct types.
 const size_t max_field_depth = 3;
@@ -4074,28 +4258,39 @@ void code_contractst::materialize_param_field_pointee_snapshots(
         symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
 
   std::vector<field_pointer_t> level;
+  auto start_at = [&](const expr2tc &p, const std::string &label) {
+    const type2tc pointee = snapshot_pointee(p->type, ns);
+    if (pointee && is_struct_type(pointee))
+      level.push_back(
+        {to_symbol2t(p).thename,
+         label,
+         {},
+         p,
+         is_readable(p, pointee),
+         pointee,
+         {pointee}});
+  };
   for (const expr2tc &p : params)
   {
     // As for *p itself, an unjustified backing cannot be read.
     auto extent = param_extents.find(to_symbol2t(p).thename);
-    if (extent != param_extents.end() && !extent->second.justified)
-      continue;
-    type2tc pointee = to_pointer_type(p->type).subtype;
-    if (is_symbol_type(pointee))
-      pointee = ns.follow(pointee);
-    if (is_struct_type(pointee))
-      level.push_back(
-        {p,
-         {},
-         p,
-         and2tc(notequal2tc(p, gen_zero(p->type)), valid_object2tc(p)),
-         pointee,
-         {pointee}});
+    if (extent == param_extents.end() || extent->second.justified)
+      start_at(p, id2string(to_symbol2t(p).thename));
   }
 
   // An object a pointer parameter, or a shorter path, points at is checked
   // through that pointer, where the assigns clause may allow its writes.
   std::vector<expr2tc> shallower = params;
+  for (const symbolt &g : collect_global_pointer_symbols(context))
+    if (
+      std::any_of(
+        assigns_targets.begin(), assigns_targets.end(), [&g](const auto &t) {
+          return goes_through(t, g.id, {});
+        }))
+    {
+      shallower.push_back(symbol2tc(migrate_symbol_type(g), g.id));
+      start_at(shallower.back(), get_pretty_name(id2string(g.name)));
+    }
   for (size_t depth = 0; depth < max_field_depth && !level.empty(); ++depth)
     level = snapshot_field_pointees(
       level, shallower, assigns_targets, wrapper, location, func_name, result);
@@ -4134,6 +4329,7 @@ code_contractst::snapshot_field_pointees(
         continue;
       field_pointer_t field = node;
       field.path.push_back(st.member_names[f]);
+      field.label += "->" + id2string(st.member_names[f]);
       field.ptr = capture(
         "p",
         if2tc(
@@ -4150,27 +4346,27 @@ code_contractst::snapshot_field_pointees(
   std::vector<field_pointer_t> next;
   for (field_pointer_t &field : fields)
   {
-    expr2tc valid = and2tc(
-      notequal2tc(field.ptr, gen_zero(field.ptr->type)),
-      valid_object2tc(field.ptr));
+    expr2tc reached = is_readable(field.ptr, field.pointee);
     for (const expr2tc &q : shallower)
-      valid = and2tc(valid, not2tc(same_object2tc(field.ptr, q)));
-    field.reached = capture("v", valid);
+      reached = and2tc(reached, not2tc(same_object2tc(field.ptr, q)));
+    field.reached = capture("v", reached);
 
-    const irep_idt &param = to_symbol2t(field.param).thename;
-    if (
-      std::none_of(
-        assigns_targets.begin(), assigns_targets.end(), [&](const expr2tc &t) {
-          return derefs_param_path(t, param, field.path);
-        }))
+    global_ptr_snapshot_t entry;
+    entry.pointee = field.pointee;
+    if (note_named_members(assigns_targets, field.root, field.path, entry))
     {
-      global_ptr_snapshot_t entry;
-      entry.pointee = field.pointee;
-      entry.label = "*" + id2string(param);
-      for (const irep_idt &name : field.path)
-        entry.label += "->" + id2string(name);
+      entry.label = "*" + field.label;
       entry.ptr_snap = field.ptr;
-      entry.valid_snap = field.reached;
+      entry.valid_snap = capture(
+        "c",
+        and2tc(
+          field.reached,
+          not2tc(named_elsewhere(
+            field.ptr,
+            field.pointee,
+            assigns_targets,
+            field.root,
+            field.path))));
       entry.val_snap = capture(
         "x",
         if2tc(
@@ -5400,7 +5596,7 @@ std::string code_contractst::diagnose_contract_target(
         has_contracts(it->second.body) ||
         (sym && is_annotated_contract_function(*sym)))
       {
-        return clause_call_reason(it->second.body);
+        return unusable_contract_reason(it->first, it->second.body, true);
       }
     }
     return any_match ? "that function declares no contract clauses"
@@ -5422,7 +5618,7 @@ std::string code_contractst::diagnose_contract_target(
   if (!has_contracts(it->second.body) && !is_annotated_contract_function(*sym))
     return "that function declares no contract clauses";
 
-  return clause_call_reason(it->second.body);
+  return unusable_contract_reason(sym->id, it->second.body, false);
 }
 
 goto_programt code_contractst::contract_as_body(
@@ -5431,10 +5627,7 @@ goto_programt code_contractst::contract_as_body(
 {
   const type2tc type = migrate_symbol_type(function_symbol);
   const code_type2t &code_type = to_code_type(type);
-  std::vector<expr2tc> args;
-  for (size_t i = 0; i < code_type.arguments.size(); ++i)
-    args.push_back(
-      symbol2tc(code_type.arguments[i], code_type.argument_names[i]));
+  const std::vector<expr2tc> args = parameters_of(function_symbol);
 
   goto_programt body;
   auto add = [&](goto_program_instruction_typet kind, const expr2tc &code) {
@@ -5631,7 +5824,7 @@ void code_contractst::remove_inactive_clauses()
 {
   Forall_goto_functions (it, goto_functions)
     if (it->second.body_available)
-      remove_clause_assumes(it->second.body);
+      remove_clause_assumes(it->second.body, ns);
   goto_functions.update();
 }
 
@@ -6095,10 +6288,8 @@ expr2tc code_contractst::declare_call_result(
   if (is_nil_type(result_type) || is_empty_type(result_type))
     return expr2tc();
 
-  // Unlike the three havoc sites, this one does not skip a pointer under
-  // --add-symex-value-sets. They leave existing state alone; this one is the
-  // result's only definition, and omitting it puts the ensures back over the
-  // caller's stale value. A pointer result therefore carries no value set; a
+  // This is the result's only definition; omitting it puts the ensures back
+  // over the caller's stale value. A pointer result carries no value set; a
   // write through it reaches an object only when an ensures pins the result to
   // it (github_7009_pointer_result).
   static size_t counter = 0;
@@ -6252,7 +6443,7 @@ void code_contractst::generate_replacement_at_call(
                                const expr2tc &clause,
                                const goto_program_instruction_typet inst_type,
                                const std::string &comment,
-                               const std::string &property = "") {
+                               const std::string &property) {
     if (!should_add_clause_instruction(clause, inst_type))
       return;
 
@@ -6260,8 +6451,7 @@ void code_contractst::generate_replacement_at_call(
     t->guard = clause;
     t->location = call_location;
     t->location.comment(comment);
-    if (!property.empty())
-      t->location.property(property);
+    t->location.property(property);
   };
 
   // 1. Assert requires clause (check precondition at call site)
@@ -6292,12 +6482,22 @@ void code_contractst::generate_replacement_at_call(
   }
   add_contract_clause(
     requires_clause, ASSERT, "contract requires", "contract requires");
+  emit_clause_functions(
+    function_body,
+    "contract::requires",
+    actual_args,
+    expr2tc(),
+    ASSERT,
+    call_location,
+    replacement);
 
   // 2. Havoc all potentially modified locations
   // In replace_calls mode, we must havoc everything the function might modify,
   // otherwise the effects cannot propagate from the removed function body.
 
-  bool has_empty_assigns = has_empty_assigns_marker(function_body);
+  bool has_empty_assigns =
+    has_empty_assigns_marker(function_body) ||
+    function_symbol.get_type().get_bool("#writes_nothing");
 
   if (!assigns_target_exprs.empty())
   {
@@ -6324,16 +6524,6 @@ void code_contractst::generate_replacement_at_call(
         if (is_nil_expr(instantiated_target))
           continue;
       }
-
-      // Skip pointer havoc in value-set mode (consistent with loop invariant).
-      // Tested on the place actually written, after widening and after
-      // following a pointer parameter: the skip is about assigning a pointer,
-      // not about writing through one, and a target the contract named should
-      // not vanish because it was reached through a pointer variable.
-      if (
-        config.options.get_bool_option("add-symex-value-sets") &&
-        is_pointer_type(instantiated_target))
-        continue;
 
       if (
         havoc_pointed_to_array(instantiated_target, call_location, replacement))
@@ -6490,6 +6680,15 @@ void code_contractst::generate_replacement_at_call(
   // 4. Assume ensures clause (assume postcondition at call site)
   add_contract_clause(
     ensures_guard, ASSUME, "contract ensures", "contract ensures");
+
+  emit_clause_functions(
+    function_body,
+    "contract::ensures",
+    actual_args,
+    call_result,
+    ASSUME,
+    call_location,
+    replacement);
 
   // 4.b The caller's place takes the result only now.
   write_back_call_result(ret_val, call_result, call_location, replacement);

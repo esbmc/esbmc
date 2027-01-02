@@ -69,9 +69,7 @@ bool goto_symext::check_incremental(const expr2tc &expr, const std::string &msg)
 
 bool goto_symext::is_settled_violation(const std::string &msg) const
 {
-  if (
-    base_case || !options.get_bool_option("k-step-property-table") ||
-    options.get_bool_option("keep-verified-claims"))
+  if (base_case || !options.get_bool_option("k-step-property-table"))
     return false;
 
   std::scoped_lock lock(goto_functionst::reached_claims_mutex);
@@ -450,6 +448,8 @@ void goto_symext::symex_step(reachability_treet &art)
   const goto_programt::instructiont &instruction = *cur_state->source.pc;
   const goto_programt::const_targett pre_step_pc = cur_state->source.pc;
 
+  step_may_stay_unresolved = instruction.may_stay_unresolved;
+
   if (!cur_state->guard.is_false())
     cur_state->guard_assumed_false = false;
 
@@ -677,7 +677,10 @@ void goto_symext::symex_assume()
 
   replace_nondet(cond);
   // The assert before an ends_path assume already checked these dereferences.
-  dereference(cond, dereferencet::READ, ends_path);
+  // The program makes no read where k-induction assumes the entry condition.
+  const bool skip_checks =
+    ends_path || cur_state->source.pc->location.get_bool("#kind_entry");
+  dereference(cond, dereferencet::READ, skip_checks);
   replace_dynamic_allocation(cond);
   // An assume can carry an assert's condition, so lower its Python predicates
   // as symex_assert does: no SMT rule converts them.

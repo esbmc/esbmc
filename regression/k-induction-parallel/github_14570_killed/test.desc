@@ -1,0 +1,7 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 8 --smtlib --smtlib-solver-prog ./killing-solver.sh
+REQUIRES posix_host z3_binary
+^WARNING: forward condition process was terminated by signal 9\.$
+^Bug found by the base case \(k = 4\)$
+^VERIFICATION FAILED$

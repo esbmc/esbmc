@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 6\b
+read of an invalid value
+^VERIFICATION FAILED$

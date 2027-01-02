@@ -4,6 +4,7 @@
 #include <util/expr/expr_util.h>
 #include <util/expr/type_byte_size.h>
 #include <util/symtab/namespace.h>
+#include <util/irep/migrate.h>
 #include <util/irep/std_expr.h>
 #include <algorithm>
 #include <unordered_set>
@@ -91,6 +92,12 @@ lvalue_legacy_type(const expr2tc &e, const namespacet &ns, bool &atomic)
       pointer_base(to_dereference2t(e).value), ns, pointer_atomic));
     if (src.is_array() || src.is_pointer())
       t = src.subtype();
+    // An access cast to another type, as in container_of, is not one to the
+    // pointee.
+    if (
+      t.is_not_nil() &&
+      ns.follow(migrate_type(ns.follow(t))) != ns.follow(e->type))
+      t = typet();
   }
   atomic = atomic || t.get_bool("#atomic");
   return t;
@@ -328,12 +335,11 @@ void rw_sett::compute(const expr2tc &expr)
     }
     // For function calls, we first check to see if the function has a body
     // available, and if so, we skip it because we also check inside the
-    // function. If not, we need to check these args.
+    // function, and the caller's reads are split off (split_shared_call).
+    // If not, we need to check these args.
     if (is_symbol2t(code.function))
     {
-      if (
-        !call_runs_body(expr, ns) ||
-        to_symbol2t(code.function).thename == "c:@F@__VERIFIER_assert")
+      if (!call_runs_body(expr, ns))
         for (const expr2tc &arg : code.operands)
         {
           if (is_address_of2t(arg))

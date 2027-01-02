@@ -352,8 +352,14 @@ protected:
    * This recomputes the interval of the LHS to be of RHS, i.e. LHS == RHS.
    *
    * @param assignment
+   * @param recursive Join the interval with the one the LHS has
+   * @param ai The analysis, if a LHS that is no symbol may keep what
+   *           havoc_target keeps
    */
-  void assign(const expr2tc &assignment, bool recursive = false);
+  void assign(
+    const expr2tc &assignment,
+    bool recursive = false,
+    const ai_baset *ai = nullptr);
 
   /**
    * @brief Applies LHS <= RHS and RHS <= LHS from assignment instructions
@@ -484,6 +490,12 @@ public:
   template <class Interval>
   Interval
   get_interval_from_typecast(const typecast2t &cast, Interval result) const;
+
+  /// The values of \p cast, whose operand has the values \p from: exact for
+  /// integers and booleans, unless they wrap around to more than one range.
+  integer_intervalt cast_integer_interval(
+    const integer_intervalt &from,
+    const typecast2t &cast) const;
 
   template <class Interval>
   Interval get_top_interval_from_expr(const expr2tc &sym) const;

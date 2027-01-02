@@ -82,6 +82,12 @@ size_t wcscspn(const wchar_t *s, const wchar_t *reject);
 wchar_t *wcsncat(wchar_t *dst, const wchar_t *src, size_t n);
 wchar_t *wcstok(wchar_t *str, const wchar_t *delim, wchar_t **saveptr);
 wchar_t *wcsdup(const wchar_t *s);
+int wcscasecmp(const wchar_t *s1, const wchar_t *s2);
+int wcsncasecmp(const wchar_t *s1, const wchar_t *s2, size_t n);
+wchar_t *wcpcpy(wchar_t *dst, const wchar_t *src);
+wchar_t *wcpncpy(wchar_t *dst, const wchar_t *src, size_t n);
+int wcscoll(const wchar_t *s1, const wchar_t *s2);
+size_t wcsxfrm(wchar_t *dst, const wchar_t *src, size_t n);
 long wcstol(const wchar_t *s, wchar_t **end, int base);
 long long wcstoll(const wchar_t *s, wchar_t **end, int base);
 unsigned long wcstoul(const wchar_t *s, wchar_t **end, int base);
@@ -90,6 +96,13 @@ float wcstof(const wchar_t *s, wchar_t **end);
 double wcstod(const wchar_t *s, wchar_t **end);
 long double wcstold(const wchar_t *s, wchar_t **end);
 int mbsinit(const mbstate_t *ps);
+size_t mbrtowc(wchar_t *pwc, const char *s, size_t n, mbstate_t *ps);
+size_t mbrlen(const char *s, size_t n, mbstate_t *ps);
+size_t wcrtomb(char *s, wchar_t wc, mbstate_t *ps);
+size_t mbsrtowcs(wchar_t *dst, const char **src, size_t n, mbstate_t *ps);
+size_t wcsrtombs(char *dst, const wchar_t **src, size_t n, mbstate_t *ps);
+wint_t btowc(int c);
+int wctob(wint_t c);
 
 /* C11 7.29.2.3/7.29.2.7. The format is not interpreted: ESBMC's printf
  * modelling (goto_convertt::do_printf, printf_kindt) covers the narrow family

@@ -424,6 +424,16 @@ build_assigns_targets(const irept &assigns, goto_programt::instructiont &marker)
     marker.add_loop_assigns_target(target);
 }
 
+// CBMC names loop N of function f `f.N`, counting every back edge of the
+// binary, also one that no path reaches.
+static void record_source_loops(const irep_idt &function, goto_programt &body)
+{
+  unsigned index = 0;
+  for (auto &instruction : body.instructions)
+    if (instruction.is_backwards_goto())
+      instruction.source_loop.emplace(function, index++);
+}
+
 // Place each invariant as a LOOP_INVARIANT immediately before its loop head,
 // where goto_loop_invariant looks for the marker __ESBMC_loop_invariant
 // produces. Back edges keep targeting the head; a jump into the loop from
@@ -525,6 +535,7 @@ bool read_cbmc_goto_object(
       goto_functions.function_map.emplace(fname, goto_functiont());
     goto_functiont &f = goto_functions.function_map.at(fname);
     convert(named.second, f.body);
+    record_source_loops(fname, f.body);
     add_loop_invariants(named.second, f.body);
     f.body_available = !f.body.instructions.empty();
   }

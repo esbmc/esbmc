@@ -499,10 +499,14 @@ static bool ends_at_violation(optionst &options, bool &any_violation_found)
 
 /// Whether the forward condition and inductive step may follow the base case:
 /// a proof needs the base case refuted, not merely left unviolated. A
-/// formula-only run decides no phase, so each still emits its formula.
+/// formula-only run decides no phase, so each still emits its formula. In one
+/// property table, a claim a weak loop invariant leaves unknown has its own
+/// row, so the others can still be proved.
 static bool may_follow_base_case(const optionst &options, const tvt &base_case)
 {
-  return base_case.is_false() || options.get_bool_option("smt-formula-only");
+  return base_case.is_false() || options.get_bool_option("smt-formula-only") ||
+         (options.get_bool_option("k-step-property-table") &&
+          options.get_bool_option("base-case-weak-invariant"));
 }
 
 // The bound after @p k: k * factor + inc. A base case at a bound covers every
@@ -944,8 +948,9 @@ int esbmc_parseoptionst::do_bmc_strategy(
           non_termination_loop);
 
       // Skip IS for k = 1 (degenerates to a base-case check).
-      if (
-        does_forward_condition_hold(options, goto_functions, k_step).is_false())
+      const tvt may_iterate =
+        does_forward_condition_hold(options, goto_functions, k_step);
+      if (may_iterate.is_false())
       {
         log_result(
           "\nForward condition shows all executions terminate "
@@ -968,8 +973,10 @@ int esbmc_parseoptionst::do_bmc_strategy(
       // pointer / recursion / concurrency hooks and the IS verdict is
       // treated as inconclusive below. Loops that modify only
       // pointers are gated by loop_is_is_unreliable in
-      // goto_termination.cpp.
-      if (k_step > 1)
+      // goto_termination.cpp. The step claims that no execution that completes
+      // an iteration ends, which holds of a program that runs none, so an
+      // execution that exceeds k must be known to exist.
+      if (k_step > 1 && may_iterate.is_true())
       {
         // The inductive step confirms a witness without reading where its
         // cycle is. A cycle off every loop the step can show runs forever is
@@ -987,13 +994,7 @@ int esbmc_parseoptionst::do_bmc_strategy(
         }
         tvt is_res =
           is_inductive_step_violated(options, goto_functions, k_step);
-        // Symex may have set disable-inductive-step mid-run (function
-        // pointers, recursion, concurrency). The IS UNSAT result is
-        // then a vacuous "0 VCCs to falsify" and not a real
-        // non-termination witness. Treat it as inconclusive.
-        if (
-          is_res.is_false() &&
-          !options.get_bool_option("disable-inductive-step"))
+        if (is_res.is_false())
         {
           const std::string comment = fmt::format(
             "Inductive step shows a non-terminating execution (k = {})",
@@ -1127,6 +1128,8 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     return 6;
   }
 
+  const bool measures_coverage =
+    options.get_bool_option("coverage-measurement");
   options.set_option("suppress-bounded-success", true);
 
   for (int cb = 1; cb <= max_cb; ++cb)
@@ -1148,14 +1151,32 @@ int esbmc_parseoptionst::do_context_bound_deepening(
 
     if (!bmc.cs_bound_pruned)
     {
+      options.set_option("suppress-bounded-success", false);
+      // The probes of a coverage run say nothing about the program's claims.
+      // start_bmc maps an unknown verdict to UNSAT for the exit code.
+      if (
+        !measures_coverage &&
+        (bmc.violates_only_the_abstraction() || !bmc.proves_the_program()))
+      {
+        log_fail("\nVERIFICATION UNKNOWN");
+        return 0;
+      }
       log_status(
         "Context bound {} covered every interleaving; result is not bounded by "
         "it",
         cb);
-      options.set_option("suppress-bounded-success", false);
-      log_success("\nVERIFICATION SUCCESSFUL");
+      if (!measures_coverage)
+        log_success("\nVERIFICATION SUCCESSFUL");
       return 0;
     }
+  }
+
+  if (measures_coverage)
+  {
+    note_cov_incomplete(
+      "the run ended at --max-context-bound with thread schedules left; goals "
+      "that need more context switches were never explored");
+    return 0;
   }
 
   log_status(

@@ -1,0 +1,10 @@
+CORE
+main.c
+--uninitialised-vars-check --multi-property
+^VERIFICATION FAILED$
+^  use of uninitialized variable: and_rhs$
+^  use of uninitialized variable: or_rhs$
+^  use of uninitialized variable: if_true$
+^  use of uninitialized variable: if_false$
+^  use of uninitialized variable: a$
+^  use of uninitialized variable: twice$

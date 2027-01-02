@@ -4,8 +4,10 @@
 /*! \defgroup gr_goto_programs Goto programs */
 
 #include <cassert>
+#include <optional>
 #include <ostream>
 #include <set>
+#include <utility>
 #include <vector>
 #include <irep2/irep2_utils.h>
 #include <util/irep/location.h>
@@ -191,6 +193,11 @@ public:
     // loop exits at the unwinding bound, despite --partial-loops (#1320).
     bool exits_at_bound;
 
+    // Set by goto_k_induction on a call or assignment whose pointers the
+    // inductive step need not resolve. Any other that symex cannot resolve may
+    // have lost its target to a havoc of the step.
+    bool may_stay_unresolved;
+
     // Set by goto_k_induction on a claim it restates at a loop head for the
     // inductive step, and on each copy: the node the claim first occupied,
     // whose property both report as. Compared, never dereferenced.
@@ -231,6 +238,7 @@ public:
       flipped_guard = false;
       loop_invariant_havoc = false;
       exits_at_bound = false;
+      may_stay_unresolved = false;
       restates = nullptr;
       invariant_owner = invariant_ownert::user;
     }
@@ -414,6 +422,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        may_stay_unresolved(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -431,6 +440,7 @@ public:
         flipped_guard(false),
         loop_invariant_havoc(false),
         exits_at_bound(false),
+        may_stay_unresolved(false),
         invariant_owner(invariant_ownert::user),
         location_number(0),
         loop_number(unsigned(0)),
@@ -460,12 +470,14 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        may_stay_unresolved(other.may_stay_unresolved),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(other.switch_case_ids),
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(other.source_loop),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -495,12 +507,14 @@ public:
         flipped_guard(other.flipped_guard),
         loop_invariant_havoc(other.loop_invariant_havoc),
         exits_at_bound(other.exits_at_bound),
+        may_stay_unresolved(other.may_stay_unresolved),
         restates(other.restates),
         invariant_owner(other.invariant_owner),
         switch_case_ids(std::move(other.switch_case_ids)),
         location_number(other.location_number),
         loop_number(other.loop_number),
         pragma_unroll_count(other.pragma_unroll_count),
+        source_loop(std::move(other.source_loop)),
         target_number(other.target_number),
         scope_id(other.scope_id),
         parent_scope_id(other.parent_scope_id)
@@ -537,6 +551,7 @@ public:
       std::swap(flipped_guard, instruction.flipped_guard);
       std::swap(loop_invariant_havoc, instruction.loop_invariant_havoc);
       std::swap(exits_at_bound, instruction.exits_at_bound);
+      std::swap(may_stay_unresolved, instruction.may_stay_unresolved);
       std::swap(restates, instruction.restates);
       std::swap(invariant_owner, instruction.invariant_owner);
       instruction.switch_case_ids.swap(switch_case_ids);
@@ -545,6 +560,7 @@ public:
       std::swap(instruction.location_number, location_number);
       std::swap(instruction.loop_number, loop_number);
       std::swap(instruction.pragma_unroll_count, pragma_unroll_count);
+      std::swap(instruction.source_loop, source_loop);
       std::swap(target_number, instruction.target_number);
       std::swap(scope_id, instruction.scope_id);
       std::swap(parent_scope_id, instruction.parent_scope_id);
@@ -592,6 +608,11 @@ public:
 
     //! Pragma-specified unroll count (0 = not specified, UINT_MAX = unlimited)
     unsigned pragma_unroll_count;
+
+    //! The function and index that CBMC names this back edge's loop by, set
+    //! when a CBMC goto-binary is read. Later passes may remove other loops of
+    //! the function or inline it, so neither can be recomputed (#14392).
+    std::optional<std::pair<irep_idt, unsigned>> source_loop;
 
     //! A number to identify branch targets.
     //! This is -1 if it's not a target.

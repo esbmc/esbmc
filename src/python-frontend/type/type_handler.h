@@ -277,6 +277,10 @@ public:
    */
   std::string type_to_string(const typet &t) const;
 
+  /// The name whose hash is the type_id of a list, set or dict element of type
+  /// @p t. That of a tuple tells the types of its members.
+  std::string element_type_name(const typet &t) const;
+
   /**
    * Returns the Python type name for an ESBMC type, as produced by type().
    * Maps: bool→"bool", floatbv→"float", signedbv/unsignedbv→"int",
@@ -382,6 +386,7 @@ public:
   /// model, which holds a value and its run-time type.
   static bool is_tagged_scalar_type(const typet &t);
 
+  /// The type_id of a list, set or dict element of type @p type.
   exprt tagged_scalar_type_id(const typet &type) const;
 
   exprt tagged_scalar_type_matches(

@@ -12,8 +12,8 @@ A use neither rewrite covers is refused.
 import ast
 import itertools
 
-from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, name_loads,
-                                        parent_map, stored_names)
+from preprocessor.binding_sites import (binding_sites, has_star_import, is_name, is_read,
+                                        name_loads, names_in, parent_map, stored_names)
 from preprocessor.rejection import refuse_unsupported
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
@@ -107,7 +107,7 @@ class _Binding:  # pylint: disable=too-many-instance-attributes
         self.free = {n.id for n in names} - targets
         if isinstance(self.value, ast.GeneratorExp):
             source = self.value.generators[0].iter
-            self.free |= {n.id for n in ast.walk(source) if isinstance(n, ast.Name)}
+            self.free |= names_in(source)
 
     def _ancestors(self, node):
         """The nodes around `node`, innermost first, up to a statement after the binding in
@@ -359,7 +359,7 @@ def lower_one_shot_iterators(module, module_name):
         nodes = list(_variable_nodes(scope, name))
         if binding_sites(None, nodes)[name] != 1:
             continue
-        reads = [n for n in nodes if is_name(n, name) and isinstance(n.ctx, ast.Load)]
+        reads = [n for n in nodes if is_read(n, name)]
         binding = _Binding(scope, block, stmt, reads, parent_map(module), effects)
         binding.read_when_consumed(module_name, counter)
         binding.empty_when_consumed(module_name)

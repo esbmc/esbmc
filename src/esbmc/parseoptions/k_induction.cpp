@@ -110,6 +110,9 @@ struct resultt
   PROCESS_TYPE type;
   // cppcheck-suppress unusedStructMember
   uint64_t k;
+  /// The largest k at which the base case was refuted; 0 from other children.
+  // cppcheck-suppress unusedStructMember
+  uint64_t refuted_k = 0;
 };
 
 #ifndef _WIN32
@@ -125,37 +128,18 @@ static void report_no_answer(int pipe_fd, resultt &r, uint64_t k)
   (void)len; // ndebug
 }
 
-/** Whether a base-case run found a bug. A run that only refutes the
- *  loop-invariant abstraction found none, but leaves the base case unknown
- *  while a larger k may still find a real bug (#7516). */
+/** Whether a base-case run found a bug. Records \p k in \p r if the run refuted
+ *  the base case. A run that the solver did not decide (#8044), that checked no
+ *  LTL property (#14765), or that only refutes the loop-invariant abstraction
+ *  (#7516), does neither. */
 static bool
-base_case_found_bug(smt_resultt res, const bmct &bmc, bool &unknown_base_case)
+base_case_found_bug(smt_resultt res, const bmct &bmc, uint64_t k, resultt &r)
 {
-  if (res != P_SATISFIABLE)
+  if (bmc.violates_only_the_abstraction())
     return false;
-  if (!bmc.violates_only_the_abstraction())
-    return true;
-  unknown_base_case = true;
-  return false;
-}
-
-/** Tell the parent the base case found no bug, or no answer if one k left it
- *  unknown. */
-static void report_base_case_end(
-  int pipe_fd,
-  resultt &r,
-  uint64_t no_answer_k,
-  bool unknown_base_case)
-{
-  if (unknown_base_case)
-  {
-    report_no_answer(pipe_fd, r, no_answer_k);
-    log_status("Base case process finished (no answer).\n");
-    return;
-  }
-
-  report_no_answer(pipe_fd, r, 0);
-  log_status("Base case process finished (no bug found).\n");
+  if (res == P_UNSATISFIABLE && !bmc.ltl_uninstrumented)
+    r.refuted_k = k;
+  return res == P_SATISFIABLE;
 }
 #endif
 
@@ -298,16 +282,28 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
   case PARENT:
   {
     // Communication to child processes
+    // backward_pipe[0] stays open: the base case may have exited before the
+    // parent writes to it, and a write without a reader raises SIGPIPE.
     close(forward_pipe[1]);
-    close(backward_pipe[0]);
 
     struct resultt a_result;
+    // Whose result was read. A child can exit with its result still in the
+    // pipe, so its exit status does not count as one (#14570).
     bool finished[NUM_CHILD_PROCESSES] = {};
+    bool reaped[NUM_CHILD_PROCESSES] = {};
     bool intentionally_killed[NUM_CHILD_PROCESSES] = {};
     const char *process_name[NUM_CHILD_PROCESSES] = {
       "base case", "forward condition", "inductive step"};
     uint64_t solution[NUM_CHILD_PROCESSES] = {
       max_k_step, max_k_step, max_k_step};
+    uint64_t refuted_k = 0;
+    const auto solved = [&](PROCESS_TYPE p) {
+      return finished[p] && solution[p] != 0 && solution[p] != max_k_step;
+    };
+    // A proof at k needs a base case without a bug up to k.
+    const auto proved = [&](PROCESS_TYPE p) {
+      return solved(p) && finished[BASE_CASE] && refuted_k >= solution[p];
+    };
 
     // Keep reading until we find an answer
     while (
@@ -317,54 +313,57 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       // Bounded read: destination is a single resultt on the stack and
       // the read length is its exact sizeof. Short reads (EOF, error,
       // EAGAIN) are checked explicitly below.
-      bool valid_read = true;
       int read_size = read( // Flawfinder: ignore
         forward_pipe[0],
         &a_result,
         sizeof(resultt));
-      if (read_size != sizeof(resultt))
+      // The pipe is drained: every child exited, or one was terminated.
+      const bool drained =
+        read_size == 0 || (read_size == -1 && errno == EAGAIN);
+      if (!drained && read_size != sizeof(resultt))
       {
-        if (read_size == 0)
-        {
-          // Client hung up; check child status but don't interpret result.
-          valid_read = false;
-        }
-        else
-        {
-          // Invalid size read.
-          log_error("Short read communicating with kinduction children");
-          log_error("Size {}, expected {}", read_size, sizeof(resultt));
-          abort();
-        }
+        // Invalid size read.
+        log_error("Short read communicating with kinduction children");
+        log_error("Size {}, expected {}", read_size, sizeof(resultt));
+        abort();
       }
 
       // Check if any child process has terminated
+      bool reaped_any = false;
       for (int i = 0; i < NUM_CHILD_PROCESSES; i++)
       {
-        if (finished[i])
+        if (reaped[i])
           continue;
 
         int status;
-        pid_t result = waitpid(children_pid[i], &status, WNOHANG);
+        // End of file means that every child has exited, so this cannot block.
+        pid_t result =
+          waitpid(children_pid[i], &status, read_size == 0 ? 0 : WNOHANG);
         if (result <= 0)
           continue;
 
-        if (intentionally_killed[i] || WIFEXITED(status))
-        {
-          finished[i] = true;
-        }
-        else if (WIFSIGNALED(status))
+        reaped[i] = reaped_any = true;
+        if (!intentionally_killed[i] && WIFSIGNALED(status))
         {
           log_warning(
             "{} process was terminated by signal {:d}.",
             process_name[i],
             WTERMSIG(status));
-          std::fill(finished, finished + NUM_CHILD_PROCESSES, true);
+          // Read the results already sent, but wait for no more.
+          fcntl(
+            forward_pipe[0],
+            F_SETFL,
+            fcntl(forward_pipe[0], F_GETFL) | O_NONBLOCK);
         }
       }
 
-      if (!valid_read)
-        continue;
+      if (drained)
+      {
+        // A child reaped just now may have sent its result after the read.
+        if (reaped_any)
+          continue;
+        break;
+      }
 
       switch (a_result.type)
       {
@@ -373,6 +372,8 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       case INDUCTIVE_STEP:
         finished[a_result.type] = true;
         solution[a_result.type] = a_result.k;
+        if (a_result.type == BASE_CASE)
+          refuted_k = a_result.refuted_k;
         break;
 
       default:
@@ -382,17 +383,13 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
 
       // If either the base case found a bug or the forward condition
       // finds a solution, present the result
-      if (
-        finished[BASE_CASE] && (solution[BASE_CASE] != 0) &&
-        (solution[BASE_CASE] != max_k_step))
+      if (solved(BASE_CASE))
         break;
 
       // If the either the forward condition or inductive step finds a
       // solution, first check if base case couldn't find a bug in that code,
       // if there is no bug, inductive step can present the result
-      if (
-        finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-        (solution[FORWARD_CONDITION] != max_k_step))
+      if (solved(FORWARD_CONDITION))
       {
         // If base case finished, then we can present the result
         if (finished[BASE_CASE])
@@ -415,9 +412,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
         (void)len; // ndebug
       }
 
-      else if (
-        finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-        (solution[INDUCTIVE_STEP] != max_k_step))
+      else if (solved(INDUCTIVE_STEP))
       {
         // If base case finished, then we can present the result
         if (finished[BASE_CASE])
@@ -445,9 +440,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       kill(i, SIGKILL);
 
     // Check if a solution was found by the base case
-    if (
-      finished[BASE_CASE] && (solution[BASE_CASE] != 0) &&
-      (solution[BASE_CASE] != max_k_step))
+    if (solved(BASE_CASE))
     {
       log_result(
         "\nBug found by the base case (k = {})\nVERIFICATION FAILED",
@@ -456,12 +449,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the forward condition
-    // We should only present the result if the base case finished
-    // and haven't crashed (if it crashed, solution will be max_k_step)
-    if (
-      (finished[FORWARD_CONDITION] && (solution[FORWARD_CONDITION] != 0) &&
-       (solution[FORWARD_CONDITION] != max_k_step)) &&
-      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
+    if (proved(FORWARD_CONDITION))
     {
       log_success(
         "\nSolution found by the forward condition; "
@@ -472,12 +460,7 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     }
 
     // Check if a solution was found by the inductive step
-    // We should only present the result if the base case finished
-    // and haven't crashed (if it crashed, solution will be max_k_step)
-    if (
-      (finished[INDUCTIVE_STEP] && (solution[INDUCTIVE_STEP] != 0) &&
-       (solution[INDUCTIVE_STEP] != max_k_step)) &&
-      (finished[BASE_CASE] && (solution[BASE_CASE] != max_k_step)))
+    if (proved(INDUCTIVE_STEP))
     {
       log_success(
         "\nSolution found by the inductive step "
@@ -509,14 +492,6 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
     // Struct to keep the result
     struct resultt r = {process_type, 0};
 
-    /* The parent reads back its own max_k_step as "this child gave no answer"
-     * (see the crash check beside solution[FORWARD_CONDITION]). The loop below
-     * sets max_k_step to the k the parent asks for, so snapshot the value the
-     * parent still holds -- reporting the new one is read as a bug at that k.
-     */
-    const uint64_t no_answer_k = max_k_step;
-    bool unknown_base_case = false;
-
     // Run bmc and only send results in two occasions:
     // 1. A bug was found, we send the step where it was found
     // 2. It couldn't find a bug
@@ -540,14 +515,12 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       }
       catch (...)
       {
-        /* break would fall through to the "no answer" report below, which the
-         * parent reads as a completed run. */
-        report_no_answer(forward_pipe[1], r, no_answer_k);
+        report_no_answer(forward_pipe[1], r, 0);
         return false;
       }
 
       // Send information to parent if no bug was found
-      if (base_case_found_bug(res, bmc, unknown_base_case))
+      if (base_case_found_bug(res, bmc, k_step, r))
       {
         r.k = k_step;
 
@@ -599,7 +572,10 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       max_k_step = a_result.k;
     }
 
-    report_base_case_end(forward_pipe[1], r, no_answer_k, unknown_base_case);
+    report_no_answer(forward_pipe[1], r, 0);
+    log_status(
+      "Base case process finished ({}).\n",
+      r.refuted_k >= max_k_step ? "no bug found" : "no answer");
     return false;
   }
 
@@ -649,8 +625,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       if (options.get_bool_option("disable-forward-condition"))
         break;
 
-      // Send information to parent if no bug was found
-      if (res == P_UNSATISFIABLE)
+      // Send information to parent if no bug was found. A run that checked no
+      // LTL property finds none either (#14765).
+      if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
         r.k = k_step;
 
@@ -722,8 +699,9 @@ int esbmc_parseoptionst::doit_k_induction_parallel()
       if (options.get_bool_option("disable-inductive-step"))
         break;
 
-      // Send information to parent if no bug was found
-      if (res == P_UNSATISFIABLE)
+      // Send information to parent if no bug was found. A run that checked no
+      // LTL property finds none either (#14765).
+      if (res == P_UNSATISFIABLE && bmc.proves_the_program())
       {
         r.k = k_step;
 
@@ -779,6 +757,7 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   options.set_option("kind-base-cut-loops", "");
   options.set_option("kind-base-cut-loops-running", "");
   options.set_option("base-case-inside-loop", false);
+  options.set_option("base-case-weak-invariant", false);
 
   bmct bmc(goto_functions, options, context);
 
@@ -786,16 +765,19 @@ tvt esbmc_parseoptionst::is_base_case_violated(
   switch (do_bmc(bmc))
   {
   case P_UNSATISFIABLE:
-    // start_bmc maps a counterexample against the invariant abstraction to
-    // UNSAT for the exit code; it does not refute the base case.
-    if (bmc.violates_only_the_abstraction())
-      break;
-    // Lets the inductive step at this k use the claims as its hypothesis
-    // (see goto-symex/engine/inductive_claims.cpp).
+    // Lets the inductive step at this k, or the diagnostic pass, use the claims
+    // as its hypothesis (see goto-symex/engine/inductive_claims.cpp).
     options.set_option(
       "kind-base-cut-loops",
       integer2string(k_step) + ":" +
         options.get_option("kind-base-cut-loops-running"));
+    // start_bmc maps a counterexample against the invariant abstraction to
+    // UNSAT for the exit code; it does not refute the base case.
+    if (bmc.violates_only_the_abstraction())
+    {
+      options.set_option("base-case-weak-invariant", true);
+      break;
+    }
     return tvt(tvt::TV_FALSE);
 
   case P_ERROR:
@@ -974,7 +956,11 @@ tvt esbmc_parseoptionst::is_inductive_step_violated(
   goto_functionst &goto_functions,
   const uint64_t &k_step)
 {
-  if (options.get_bool_option("disable-inductive-step"))
+  // A larger k may still violate a claim a weak loop invariant left unknown, so
+  // the step must not end the search. The diagnostic pass may prove the others.
+  if (
+    options.get_bool_option("disable-inductive-step") ||
+    options.get_bool_option("base-case-weak-invariant"))
     return tvt(tvt::TV_UNKNOWN);
 
   if (strtoul(cmdline.getval("max-inductive-step"), nullptr, 10) < k_step)

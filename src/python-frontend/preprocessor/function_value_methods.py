@@ -10,7 +10,8 @@ leaves the class as it was. Anything it cannot prove keeps the module unchanged.
 
 import ast
 
-from preprocessor.binding_sites import classes_by_name, mentions, parent_map, stored_names
+from preprocessor.binding_sites import (classes_by_name, is_read, mentions, names_in, parent_map,
+                                        stored_names)
 from preprocessor.function_value_types import _own_nodes
 
 BOUND = "_esbmc_bm_"
@@ -150,8 +151,7 @@ def _receiver_uses_are_attributes(module, name):
     parents = parent_map(module)
     return all(
         isinstance(parents.get(id(n)), ast.Attribute) and parents[id(n)].value is n
-        for n in _module_scope_walk(module, name)
-        if isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load))
+        for n in _module_scope_walk(module, name) if is_read(n, name))
 
 
 def _stores_a_method_name(module, names):
@@ -376,7 +376,7 @@ def _lift_returners(module, receiver, assign, table):
 
 def lift_bound_methods(module):
     """Lift in place the bound methods that a module-level instance returns or is passed."""
-    names = {n.id for n in ast.walk(module) if isinstance(n, ast.Name)}
+    names = names_in(module)
     if names & _DYNAMIC or any(
             isinstance(n, ast.Attribute) and n.attr in ("__dict__", "__class__")
             for n in ast.walk(module)):

@@ -140,10 +140,11 @@ public:
   /**
    *  Rewrite an expression onto the canonical basis of its copy chains:
    *  every L2 symbol with an entry in copy_definitions is replaced by
-   *  the value it was assigned. Used by path-guard subsumption to
-   *  compare branch conditions from different scopes structurally; the
-   *  result is for comparison only and is never fed back into the
-   *  symex state or the SSA equation.
+   *  the value it was assigned, and a cast of a choice of constants,
+   *  or arithmetic on one, by the choice of the results. Used by
+   *  path-guard subsumption to compare branch conditions from different
+   *  scopes structurally; the result is for comparison only and is never
+   *  fed back into the symex state or the SSA equation.
    *  @param expr Expression to rewrite; modified in place.
    *  @return true if any substitution was made.
    */
@@ -228,6 +229,13 @@ public:
    *  @param rhs Renamed, simplified assignment rhs.
    */
   void record_copy_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
+
+  /**
+   *  record_copy_definition for a phi of @p renamed_lhs that is a condition or
+   *  chooses between constants, as a status code set in both arms of an `if`
+   *  does, with its guard symbols replaced by what they stand for.
+   */
+  void record_phi_definition(const expr2tc &renamed_lhs, const expr2tc &rhs);
 
   /** If the assignment stores one byte of a pointer that names its object into
    *  a byte array, remember it for restore_stored_pointers. */
@@ -1215,7 +1223,8 @@ protected:
 
   /**
    *  Copy the contents of the old allocation to the new one, up to the smaller
-   *  of the two element counts. If that is not constant, at most
+   *  of the two element counts. If that is not constant, integers are copied
+   *  by one array lambda if the solver can encode it. Otherwise at most
    *  --max-symbolic-realloc-copy elements (128 by default) are copied, and the
    *  rest stay nondet.
    *  @param old_base_array The source object; nothing is copied if it, or
@@ -1241,12 +1250,22 @@ protected:
    *  @param elem_type Type of elements in the dynamic array.
    *  @param size_expr The array type's size; realloc passes a byte count.
    *  @param name_prefix Prefix for generating the symbol name.
+   *  @param align The alignment requested, see requested_alignment().
    *  @return Symbol expression representing the new dynamic memory.
    */
   expr2tc create_dynamic_memory_symbol(
     const type2tc &elem_type,
     const expr2tc &size_expr,
-    const std::string &name_prefix);
+    const std::string &name_prefix,
+    const expr2tc &align);
+
+  /** The renamed alignment @p code asks of its object, as Rust's allocator
+   *  takes it; nil if the object is aligned for any type (C17 7.22.3p1). */
+  expr2tc requested_alignment(const sideeffect2t &code);
+
+  /** Assume that @p object is aligned to @p align, unless its type promises it
+   *  already, as for a constant of ordinary size. */
+  void assume_alignment(const expr2tc &object, const expr2tc &align);
 
   /**
    * Call terminate function handler when needed.
@@ -2180,6 +2199,9 @@ protected:
   bool forward_condition;
   /** --inductive-step: this is a k-induction inductive step. */
   bool inductive_step;
+  /** may_stay_unresolved of the instruction symex_step runs; an intrinsic runs
+   *  with source.pc already past its call. */
+  bool step_may_stay_unresolved = false;
 
   /** The objects assigned so far, on any path, to the variable that says which
    *  object the Rust frontend's tracked byte is in. */
@@ -2268,10 +2290,10 @@ protected:
 
   void dereference_assume(const guard2tc &guard) override;
 
+  void unresolved_write(const guard2tc &guard) override;
+
   void
   get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
-
-  void points_to(const expr2tc &expr, value_setst::valuest &value_set) override;
 
   void rename(expr2tc &expr) override;
 
