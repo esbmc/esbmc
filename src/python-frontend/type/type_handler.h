@@ -294,6 +294,10 @@ public:
    * @return A string representing the variable's type.
    */
   std::string get_var_type(const std::string &var_name) const;
+  /// get_var_type(@p var_name) when every binding of the name in its scope
+  /// gives that type, else empty. The type of a variable is not tracked per
+  /// path, so one rebound to another type has none here.
+  std::string get_stable_var_type(const std::string &var_name) const;
   std::string get_var_classname(const nlohmann::json &value_node) const;
 
   /*
@@ -389,12 +393,18 @@ public:
   /// The type_id of a list, set or dict element of type @p type.
   exprt tagged_scalar_type_id(const typet &type) const;
 
-  exprt tagged_scalar_type_matches(
-    const exprt &tagged_type_id,
+  /// Whether @p tagged_type_id is the type_id of @p type.
+  expr2tc tagged_scalar_has_type(
+    const expr2tc &tagged_type_id,
+    const typet &type) const;
+
+  /// As tagged_scalar_has_type, but an int and a bool match each other.
+  expr2tc tagged_scalar_type_matches(
+    const expr2tc &tagged_type_id,
     const typet &literal_type) const;
 
   // Whether a tag holds an int, a bool or a float.
-  exprt tagged_scalar_is_number(const exprt &tagged_type_id) const;
+  expr2tc tagged_scalar_is_number(const expr2tc &tagged_type_id) const;
 
   exprt tagged_scalar_byte_size(const exprt &value) const;
 
@@ -471,6 +481,14 @@ public:
   std::string resolve_builtin_alias(const std::string &name) const;
 
 private:
+  std::string
+  assigned_type(const nlohmann::json &stmt, const nlohmann::json &value) const;
+  bool binds_only_type(
+    const nlohmann::json &node,
+    const std::string &name,
+    const std::string &type,
+    bool scope) const;
+
   /// Encapsulate the const_cast in one place with clear documentation
   exprt get_expr_helper(const nlohmann::json &json) const;
 

@@ -151,6 +151,14 @@ public:
   bool chase_copies(expr2tc &expr) const;
 
   /**
+   *  Replace each ordered comparison of a choice of constants with a constant
+   *  in @p expr, such as `(c ? 5 : -1) > 0`, by the condition it amounts to.
+   *  For comparison only, like chase_copies.
+   *  @return true if any was replaced.
+   */
+  static bool fold_choice_tests(expr2tc &expr);
+
+  /**
    *  Whether the accumulated path guard already decides a branch
    *  condition: TV_TRUE when a conjunct matches it, TV_FALSE when one
    *  matches its negation, TV_UNKNOWN otherwise. See symex_goto.cpp
@@ -193,6 +201,8 @@ public:
         expr2tc canonical = cond;
         chase_copies(canonical);
         visit(canonical);
+        if (fold_choice_tests(canonical))
+          visit(canonical);
       });
     };
   }
@@ -2292,8 +2302,10 @@ protected:
 
   void unresolved_write(const guard2tc &guard) override;
 
-  void
-  get_value_set(const expr2tc &expr, value_setst::valuest &value_set) override;
+  void get_value_set(
+    const expr2tc &expr,
+    value_setst::valuest &value_set,
+    bool may_fold) override;
 
   void rename(expr2tc &expr) override;
 

@@ -87,7 +87,8 @@ static bool is_choice_of_constants(const expr2tc &value)
 }
 
 /// @p op with its operand number @p at replaced by @p choice, as a `?:` over
-/// the results; nil if one of them does not fold to a constant.
+/// the results, or what that amounts to; nil if one of them does not fold to a
+/// constant.
 static expr2tc
 apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
 {
@@ -102,9 +103,11 @@ apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
       op, at, held ? gen_zero(choice->type) : to_if2t(choice).false_value);
     if (is_nil_expr(a) || is_nil_expr(b))
       return expr2tc();
+    if (a == b)
+      return a;
     // The form the simplifier gives `c ? 1 : 0`.
-    if (held && a == gen_one(op->type) && b == gen_zero(op->type))
-      return typecast2tc(op->type, cond);
+    if (a == gen_one(op->type) && b == gen_zero(op->type))
+      return is_bool_type(op) ? cond : typecast2tc(op->type, cond);
     return if2tc(op->type, cond, a, b);
   }
   expr2tc applied = op;
@@ -114,7 +117,7 @@ apply_to_choice(const expr2tc &op, size_t at, const expr2tc &choice)
       e = choice;
   });
   simplify(applied);
-  return is_constant_int2t(applied) ? applied : expr2tc();
+  return is_constant_expr(applied) ? applied : expr2tc();
 }
 
 /// Whether @p type is a signed bit, whose true value is -1, but 1 under --ir.
@@ -123,13 +126,24 @@ static bool is_signed_bit(const type2tc &type)
   return is_signedbv_type(type) && type->get_width() == 1;
 }
 
-/// A cast of a choice of constants, or arithmetic on one and constants, as a
-/// choice of the results, which is what the simplifier reads bounds from; nil
-/// for anything else.
+/// A cast of a choice of constants, or arithmetic on one and constants, or an
+/// ordered comparison of one with a constant, as a choice of the results, which
+/// is what the simplifier reads bounds from; nil for anything else.
 static expr2tc fold_into_choice(const expr2tc &op)
 {
-  if (!is_bv_type(op) || is_if2t(op) || is_signed_bit(op->type))
+  switch (op->expr_id)
+  {
+  case expr2t::lessthanequal_id:
+  case expr2t::greaterthanequal_id:
+  case expr2t::lessthan_id:
+  case expr2t::greaterthan_id:
+    break;
+  case expr2t::if_id:
     return expr2tc();
+  default:
+    if (!is_bv_type(op) || is_signed_bit(op->type))
+      return expr2tc();
+  }
   const expr2tc *choice = nullptr;
   size_t at = 0;
   size_t n = 0;
@@ -152,6 +166,23 @@ static expr2tc fold_into_choice(const expr2tc &op)
   return apply_to_choice(op, at, *choice);
 }
 
+bool goto_symext::fold_choice_tests(expr2tc &expr)
+{
+  if (is_nil_expr(expr))
+    return false;
+  bool changed = false;
+  expr->Foreach_operand(
+    [&changed](expr2tc &e) { changed |= fold_choice_tests(e); });
+  if (!is_bool_type(expr))
+    return changed;
+  if (const expr2tc folded = fold_into_choice(expr))
+  {
+    expr = folded;
+    return true;
+  }
+  return changed;
+}
+
 bool goto_symext::chase_copies(expr2tc &expr) const
 {
   if (is_nil_expr(expr))
@@ -172,6 +203,9 @@ bool goto_symext::chase_copies(expr2tc &expr) const
     if (chase_copies(e))
       changed = true;
   });
+  // A test of a choice stays: it also bounds what the choice is assigned to.
+  if (is_bool_type(expr))
+    return changed;
   if (const expr2tc folded = fold_into_choice(expr))
   {
     expr = folded;
