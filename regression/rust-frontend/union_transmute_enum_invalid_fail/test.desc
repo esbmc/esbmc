@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+^Violated property:$
+^  trying to construct an enum from an invalid value$
+^VERIFICATION FAILED$
