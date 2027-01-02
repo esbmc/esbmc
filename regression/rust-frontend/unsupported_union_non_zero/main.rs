@@ -1,5 +1,5 @@
 union Bits {
-    flag: bool,
+    some: std::num::NonZeroU8,
     byte: u8,
 }
 
