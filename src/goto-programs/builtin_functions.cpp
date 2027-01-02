@@ -223,6 +223,14 @@ void goto_convertt::emit_assert_fail_noreturn(
   a->location.user_provided(true);
 }
 
+/// Under --termination a failed assertion still ends the program, which the
+/// divergence check (make_divergence_program) needs to see. Symex skips these
+/// user assertions under --no-assertions, so the verdict is unchanged.
+bool goto_convertt::keeps_skipped_assertions() const
+{
+  return options.get_bool_option("termination");
+}
+
 void goto_convertt::do_esbmc_assert(
   const exprt &lhs,
   const exprt &function,
@@ -237,7 +245,9 @@ void goto_convertt::do_esbmc_assert(
   }
 
   const bool is_witness = base_name == "__ESBMC_witness_assert";
-  if (options.get_bool_option("no-assertions") && !is_witness)
+  if (
+    options.get_bool_option("no-assertions") && !is_witness &&
+    !keeps_skipped_assertions())
     return;
 
   goto_programt::targett t = dest.add_instruction(ASSERT);
@@ -282,7 +292,8 @@ void goto_convertt::do_assert_fail(
   if (options.get_bool_option("no-assertions"))
   {
     emit_assert_fail_noreturn(function.location(), dest);
-    return;
+    if (!keeps_skipped_assertions())
+      return;
   }
 
   goto_programt::targett t = dest.add_instruction(ASSERT);

@@ -10,6 +10,7 @@
 #include <goto-programs/goto_functions_algorithm.h>
 #include <goto-programs/goto_recurrent_state.h>
 #include <util/base/threeval.h>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -102,6 +103,9 @@ protected:
     bool has_replace_all);
 
   int do_bmc_strategy(optionst &options, goto_functionst &goto_functions);
+
+  std::optional<goto_programt::const_targett>
+  reach_divergent_loop(const optionst &options, uint64_t k_step);
 
   int do_ts_strategy(optionst &options, goto_functionst &goto_functions);
   int do_ts_fallback(
@@ -233,6 +237,10 @@ protected:
 
   // coverage mode
   bool is_coverage;
+
+  // --termination: the program with its divergent loop heads marked, or null
+  // when it has none (see make_divergence_program).
+  std::unique_ptr<goto_functionst> divergence_program;
 
   /// Exit status when get_goto_program stops early: 6 after an error, 0 once
   /// an output-only option such as --goto2c or --output-goto did its job.

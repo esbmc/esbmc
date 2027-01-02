@@ -1,7 +1,8 @@
 // eca-shape benchmark where EVERY (state, input) hits a branch, so the
 // fall-through `return -2` is unreachable and the period-1 fixpoint
 // detector finds nothing. The program still runs forever: choosing
-// input == 1 every iteration repeats the initial state.
+// input == 1 every iteration never returns, which the divergence check
+// finds by reaching the loop.
 
 extern int __VERIFIER_nondet_int(void);
 
