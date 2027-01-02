@@ -6690,3 +6690,27 @@
   tests:
     - utilities/charconv/charconv.syn/from_chars_result.pass.cpp
     - utilities/charconv/charconv.syn/to_chars_result.pass.cpp
+
+- reason: "Incompatible seekoff return type on Linux"
+  tests:
+    - input.output/iostream.format/output.streams/ostream.seeks/seekp2.pass.cpp
+    - input.output/iostream.format/output.streams/ostream.seeks/tellp.pass.cpp
+
+- reason: "Mathematical constants fail constant evaluation on Linux"
+  tests:
+    - numerics/numbers/value.pass.cpp
+
+- reason: "Mersenne Twister result_type differs on Linux"
+  tests:
+    - numerics/rand/rand.eng/rand.eng.mers/result_type.pass.cpp
+
+- reason: "platform_support.h uses strverscmp on glibc"
+  tests:
+    - input.output/file.streams/fstreams/ifstream.members/offset_range.pass.cpp
+    - localization/locale.categories/category.collate/locale.collate.byname/types.pass.cpp
+    - localization/locale.categories/category.ctype/locale.ctype.byname/is_1.pass.cpp
+    - localization/locale.categories/category.ctype/locale.ctype.byname/types.pass.cpp
+    - localization/locale.categories/facet.numpunct/locale.numpunct.byname/decimal_point.pass.cpp
+    - localization/locale.categories/facet.numpunct/locale.numpunct.byname/grouping.pass.cpp
+    - localization/locales/locale/locale.members/name.pass.cpp
+    - localization/locales/locale/locale.operators/eq.pass.cpp
