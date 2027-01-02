@@ -6,4 +6,4 @@ class Box:
 
 b = Box()
 b.values.append("x")
-b.values.pop()
+assert b.values.pop() == 1.5
