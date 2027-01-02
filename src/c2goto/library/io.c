@@ -254,11 +254,12 @@ __ESBMC_HIDE:;
     "the pointer to a file object must be a valid argument");
 
   // do nothing, report error
-  if (size < 2)
+  if (size <= 0)
     return NULL;
 
   // C17 7.21.7.2: read at most size - 1 characters, keeping a newline; on
   // end-of-file before any character, leave str unchanged and return NULL.
+  // A size of 1 reads nothing, so it stores an empty string even there.
   int i = 0;
   while (i < size - 1)
   {
