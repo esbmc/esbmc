@@ -1,0 +1,6 @@
+CORE
+main.rs
+
+file .*main\.rs line 16\b
+assertion failed: to\.a != a \|\| to\.b != 7
+^VERIFICATION FAILED$
