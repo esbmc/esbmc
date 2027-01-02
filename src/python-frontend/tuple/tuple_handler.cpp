@@ -763,32 +763,19 @@ exprt tuple_handler::handle_tuple_subscript(
         lessthan2tc(idxnorm2, zero2), greaterthanequal2tc(idxnorm2, n2))));
 
     // Build chain: i==n-1 ? element_(n-1) : (... ? ... : element_0)
-    // V.3: build the index select chain in IREP2. This path is gated to
-    // base_type_eq-homogeneous tuples (checked above), so the if2t branch
-    // types normally agree; a defensive exact-type guard keeps any
-    // base_type_eq-but-not-identical component on the legacy builder.
-    const type2tc ft2 = migrate_type(first_type);
-    // idx2t and idxnorm2 are already in scope from the index-norm block above.
+    // A lone element is no chain, and keeps its exact type.
     exprt chain = get_tuple_element(array, tuple_type, 0);
-    for (size_t k = 1; k < n; ++k)
+    if (n > 1)
     {
-      exprt member = get_tuple_element(array, tuple_type, k);
-      const expr2tc cond2 =
-        equality2tc(idxnorm2, from_integer(BigInt(k), idx2t));
-      if (member.type() == first_type && chain.type() == first_type)
-      {
-        expr2tc member2;
-        expr2tc chain2;
-        migrate_expr(member, member2);
-        migrate_expr(chain, chain2);
-        chain = migrate_expr_back(if2tc(ft2, cond2, member2, chain2));
-      }
-      else
-      {
-        if_exprt sel(migrate_expr_back(cond2), member, chain);
-        sel.type() = first_type;
-        chain = sel;
-      }
+      const type2tc ft2 = migrate_type(first_type);
+      expr2tc chain2 = migrate_expr(chain);
+      for (size_t k = 1; k < n; ++k)
+        chain2 = if2tc(
+          ft2,
+          equality2tc(idxnorm2, from_integer(BigInt(k), idx2t)),
+          get_tuple_element2(array, tuple_type, k),
+          chain2);
+      chain = migrate_expr_back(chain2);
     }
 
     if (element.contains("lineno"))
