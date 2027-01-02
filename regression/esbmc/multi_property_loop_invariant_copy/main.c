@@ -1,4 +1,5 @@
-/* Both copies --loop-invariant makes of assert(n != 7) are proved. */
+/* Both copies --loop-invariant makes of assert(n != 7) are proved, and share a
+   row. */
 #include <assert.h>
 
 unsigned nondet_uint();

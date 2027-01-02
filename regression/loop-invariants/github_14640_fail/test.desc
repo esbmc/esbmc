@@ -1,0 +1,6 @@
+CORE
+main.c
+--k-induction --multi-property --loop-invariant
+^\s+FAILED\s+\[main\.assertion\.3\]\s+line 7\s+i is not 2$
+^\*\* 1 of 3 properties failed, 2 passed$
+^VERIFICATION FAILED$

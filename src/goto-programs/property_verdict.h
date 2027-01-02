@@ -46,6 +46,9 @@ struct property_locationt
   /// The source-level pointer a dereference check is about, else nil: it
   /// orders and labels the checks of several pointers at one position.
   expr2tc pointer;
+  /// The asserting instruction's copy_group: the report lists an assertion and
+  /// --loop-invariant's copies of it in one row.
+  unsigned copy_group = 0;
   /// The class a CBMC goto-binary tagged the assertion with, when the report
   /// names the row after it rather than after the description.
   std::string property_class;
@@ -186,6 +189,11 @@ public:
 
   /// A copy of the results recorded so far, keyed by property.
   std::map<std::string, property_resultt> snapshot() const;
+
+  /// snapshot() with one row for an assertion and its copies, which has their
+  /// dominant verdict. An instance left unchecked takes back a Passed, since
+  /// nothing proved that one.
+  std::map<std::string, property_resultt> report() const;
 
   /// Discards all verdicts.
   void clear();

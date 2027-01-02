@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <utility>
 
 property_verdict_tablet goto_functionst::property_verdicts;
 std::unordered_set<std::string> goto_functionst::reached_claims;
@@ -50,6 +51,7 @@ property_locationt property_location(
   if (is_own_assertion(pc, description))
   {
     loc.instruction = pc.location_number;
+    loc.copy_group = pc.copy_group;
     if (pc.is_assert())
       loc.condition = pc.guard;
   }
@@ -253,6 +255,55 @@ property_verdict_tablet::snapshot() const
 {
   std::scoped_lock lock(mutex);
   return results;
+}
+
+/// Joins the result \p copy of another instance of an assertion to \p row.
+static void join(property_resultt &row, const property_resultt &copy)
+{
+  // Whichever row comes first in the table, the joined one is ordered and
+  // labelled alike.
+  row.loc.instruction = std::min(row.loc.instruction, copy.loc.instruction);
+  if (is_nil_expr(row.loc.condition))
+    row.loc.condition = copy.loc.condition;
+
+  const bool unchecked = row.verdict == property_verdictt::NotChecked ||
+                         copy.verdict == property_verdictt::NotChecked;
+  if (
+    row.unreached != copy.unreached ? row.unreached
+                                    : copy.verdict > row.verdict)
+  {
+    row.verdict = copy.verdict;
+    row.note = copy.note;
+    row.unreached = copy.unreached;
+  }
+  if (unchecked)
+    withdraw(row);
+}
+
+std::map<std::string, property_resultt> property_verdict_tablet::report() const
+{
+  std::map<std::string, property_resultt> rows = snapshot();
+  // The first row of each assertion that has copies, by its group and its key
+  // without the instruction's address.
+  std::map<std::pair<unsigned, std::string>, property_resultt *> joined;
+  for (auto it = rows.begin(); it != rows.end();)
+  {
+    auto &[key, result] = *it;
+    const unsigned group = result.loc.copy_group;
+    if (group != 0)
+    {
+      const auto [first, inserted] = joined.try_emplace(
+        std::pair(group, key.substr(0, key.rfind('\t'))), &result);
+      if (!inserted)
+      {
+        join(*first->second, result);
+        it = rows.erase(it);
+        continue;
+      }
+    }
+    ++it;
+  }
+  return rows;
 }
 
 void property_verdict_tablet::clear()
