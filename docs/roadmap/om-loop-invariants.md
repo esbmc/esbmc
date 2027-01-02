@@ -24,6 +24,7 @@ times are indicative only.
 | 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
 | 4 | nested loops | not started; needs 2 |
+| 0l | a solver failure in the base case of `--k-induction-parallel` reads as no bug (soundness) | in review, branch `omi/kind-parallel-unknown-base` |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
 
@@ -586,3 +587,21 @@ regression suites or SV-COMP that step 1 does not, stop there and say so here.
 - Contents after a copy loop: they need quantifiers or summaries.
 - SV-COMP: not run.
 - Peak memory: not measured.
+
+## 9. Step 1 measured on top of the open steps
+
+On 2027-01-02, with master at `55f391029`, steps 0g (#14675), 0i (#14697) and 0j
+(#14737) merged, and the diff of step 1 applied. This repeats the measurement that
+step 1 was waiting for.
+
+- The first five programs of the table in §2, and the loop of step 1a, are proved at
+  k = 2 under Bitwuzla and Z3. Without step 1 none is proved (limit 25 s).
+- Variants of the five with no terminator when `n == 7`, and variants with a false
+  claim, stay `FAILED` under both solvers.
+- `k-induction`, `loop-invariants` and `synth_loop_invariant_*`: all 901 tests pass
+  under Bitwuzla. Under Z3 900 pass, and `cpp_priority_queue_size_bug` runs over 100 s
+  with step 1 and without it.
+- Without the entry flag in the `ASSUME`, `while (n != 7) n++; while (a[n] != 0)
+  { *p = *p + 1; n++; }` over `char a[7]` is proved, so the flag has to stay.
+- Not measured: the C tests that call string functions, and step 0k (#14761), which
+  was opened later.
