@@ -1,0 +1,3 @@
+regression/esbmc/open_memstream
+regression/esbmc/open_memstream_fail
+regression/esbmc/open_memstream_leak_fail

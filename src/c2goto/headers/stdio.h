@@ -116,6 +116,7 @@ FILE *freopen(
   FILE *__ESBMC_restrict stream);
 FILE *fdopen(int fd, const char *mode);
 FILE *fmemopen(void *buf, size_t size, const char *mode);
+FILE *open_memstream(char **bufp, size_t *sizep);
 int fclose(FILE *stream);
 int fflush(FILE *stream);
 size_t fread(
