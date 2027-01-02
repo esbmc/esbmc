@@ -22,6 +22,7 @@ times are indicative only.
 | 0e | no-op-cycle guards no reachable state satisfies, under `--termination` (soundness) | merged, #14602 |
 | 1a | entry tests joined in program order; part of step 1 | tried, not opened; needs 0f |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
+| 0i | the inductive step of a loop bounded to one iteration (soundness) | in review, branch `omi/kind-single-iteration-entry` |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 | 0c | a call whose target a havoc drops disables the inductive step (soundness) | merged, #14515 |
@@ -560,6 +561,42 @@ true invariant fails in the combined mode.
 **Step 5. Evaluation.** A script with a fixed program list: feature on, feature
 off, plain k-induction, three runs each. If step 2 or 3 proves nothing in the
 regression suites or SV-COMP that step 1 does not, stop there and say so here.
+
+**Step 0i. Loops bounded to one iteration.** With `--k-induction --unwindset 2:1`
+this program was proved, although the claim fails for `n == 3`.
+`--k-induction-parallel`, `--loop-invariant` and `--unwindsetname main:0:1` gave the
+same verdict, and so did `--inductive-step --unwind 1`
+and, without an option, `__ESBMC_unroll(0)`:
+
+```c
+unsigned nondet_uint(void);
+int main(void)
+{
+  unsigned n = nondet_uint(), x = 0;
+  while (x < n)
+    x++;
+  __ESBMC_assert(x != 3, "");
+  return 0;
+}
+```
+
+The step starts in a state that enters the loop. Cut after one iteration, a loop
+tested at its head reaches neither its exit nor the next evaluation of the guard, so
+the step has nothing to refute. The step is now disabled when it cuts a loop at a bound of 1 without an
+unwinding assertion. The base case and the forward condition still run.
+
+- *Measured.* With `--unwindsetname main:0:1` added to the 490 tests of
+  `regression/k-induction` (8 s), master proves 25 tests that expect `FAILED` under
+  Bitwuzla and 24 under Z3; now none is proved.
+- *Cost.* Valid proofs are lost too, as the rule does not look at the shape of the
+  loop: a `do`-`while` does reach its exit in one iteration. A bound of 2 is enough.
+- *Not affected.* The transition-system extractor runs the step with `--unwind 1`,
+  but keeps the unwinding assertion and models the back edge itself.
+- *Tried first.* Dropping only the assumed entry condition is not enough: a loop
+  entered at its test never runs its body in the step
+  (`kind_single_iteration_past_head`).
+- *For step 1.* Its argument needs the iteration before the violation, and so a
+  bound of at least 2 for every loop. This step provides that.
 
 ## 8. Not covered
 
