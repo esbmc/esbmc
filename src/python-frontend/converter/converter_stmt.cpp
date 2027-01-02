@@ -1504,8 +1504,8 @@ static void reject_optional_pointer_store(
       "str or a value of unknown type");
 }
 
-// A str stored on another path keeps the variable's array type, which
-// cannot hold a function.
+// A str stored on another path keeps the variable's str type, a char array
+// or a char *, which cannot hold a function.
 static void refuse_function_into_str(
   const symbolt *lhs_symbol,
   const exprt &lhs,
@@ -1513,7 +1513,7 @@ static void refuse_function_into_str(
 {
   const typet &stored =
     rhs.type().is_pointer() ? rhs.type().subtype() : rhs.type();
-  if (lhs.type().is_array() && stored.is_code())
+  if (type_utils::is_string_type(lhs.type()) && stored.is_code())
     throw std::runtime_error(
       "unsupported: '" + (lhs_symbol ? lhs_symbol->name.as_string() : "") +
       "' holds a str or a function depending on the path");
