@@ -1,0 +1,4 @@
+CORE
+main.c
+--function main --replace-call-with-contract f --k-induction
+^VERIFICATION SUCCESSFUL$
