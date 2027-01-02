@@ -3521,7 +3521,8 @@ bool convertert::has_padding(size_t type) const
 }
 
 // The types of the values in a value of the type, itself included, and with
-// `pointees` those that can be reached from it through pointers.
+// `pointees` those that can be reached from it through pointers. A `dyn` value
+// has any of the types that the crate coerces to it.
 std::set<size_t> convertert::parts(size_t type, bool pointees) const
 {
   std::set<size_t> result;
@@ -3540,6 +3541,9 @@ std::set<size_t> convertert::parts(size_t type, bool pointees) const
     else if (info.kind != rust_typet::fn_pointer)
       next.insert(
         next.end(), info.fields.data, info.fields.data + info.fields.size);
+    if (info.kind == rust_typet::dyn_)
+      for (size_t i = 1; i < info.discriminants.size; i += 2)
+        next.push_back(type_index(info.discriminants.data[i]));
   }
   return result;
 }
