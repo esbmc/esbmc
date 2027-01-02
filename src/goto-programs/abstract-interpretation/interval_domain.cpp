@@ -360,6 +360,21 @@ interval_domaint::get_top_interval_from_expr(const expr2tc &e) const
   return result;
 }
 
+interval_domaint::integer_intervalt interval_domaint::cast_integer_interval(
+  const integer_intervalt &from,
+  const typecast2t &cast) const
+{
+  if (is_bv_type(cast.from))
+    return wrap_to_type(wrap_to_type(from, cast.from->type), cast.type);
+
+  integer_intervalt truth_values;
+  truth_values.set_lower(0);
+  truth_values.set_upper(1);
+  return is_bool_type(cast.from) && from.is_subseteq(truth_values)
+           ? wrap_to_type(from, cast.type)
+           : integer_intervalt();
+}
+
 template <class T>
 T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   const
@@ -381,6 +396,8 @@ T interval_domaint::get_interval_from_typecast(const typecast2t &cast, T result)
   }
   if (!T::is_representable(cast.from->type))
     return result;
+  if constexpr (std::is_same_v<T, integer_intervalt>)
+    return cast_integer_interval(get_interval<T>(cast.from), cast);
   return T::cast(get_interval<T>(cast.from), cast.type);
 }
 
@@ -1015,14 +1032,8 @@ void interval_domaint::transform(
     break;
 
   case ASSIGN:
-  {
-    const expr2tc &target = to_code_assign2t(instruction.code).target;
-    if (is_symbol2t(target) || is_typecast2t(target))
-      assign(instruction.code);
-    else
-      havoc_target(target, &ai);
+    assign(instruction.code, false, &ai);
     break;
-  }
 
   case GOTO:
   {
@@ -1153,16 +1164,13 @@ void interval_domaint::apply_return(
   // c:callee:ret is not tracked across a self-recursive return.
   if (caller == callee)
   {
-    if (is_symbol2t(code.ret))
-      havoc_rec(code.ret);
-    else
-      clear_state();
+    havoc_target(code.ret, &ai);
     return;
   }
 
   expr2tc return_var =
     symbol2tc(code.ret->type, fmt::format("c:{}:ret", callee));
-  assign(code_assign2tc(code.ret, return_var));
+  assign(code_assign2tc(code.ret, return_var), false, &ai);
 }
 
 /// What @p callee, outside the caller's call cycle, cannot write still holds
@@ -1409,7 +1417,10 @@ void interval_domaint::join_snapshot(
   join(*intervals, *snapshot, false);
 }
 
-void interval_domaint::assign(const expr2tc &expr, const bool recursive)
+void interval_domaint::assign(
+  const expr2tc &expr,
+  const bool recursive,
+  const ai_baset *ai)
 {
   assert(is_code_assign2t(expr));
   auto const &c = to_code_assign2t(expr);
@@ -1419,7 +1430,9 @@ void interval_domaint::assign(const expr2tc &expr, const bool recursive)
   {
     const expr2tc &object = to_typecast2t(c.target).from;
     assign(
-      code_assign2tc(object, typecast2tc(object->type, c.source)), recursive);
+      code_assign2tc(object, typecast2tc(object->type, c.source)),
+      recursive,
+      ai);
     return;
   }
 
@@ -1428,7 +1441,7 @@ void interval_domaint::assign(const expr2tc &expr, const bool recursive)
 
   if (!is_symbol2t(c.target))
   {
-    havoc_target(c.target);
+    havoc_target(c.target, ai);
     return;
   }
 
