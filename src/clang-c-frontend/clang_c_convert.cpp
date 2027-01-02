@@ -4188,10 +4188,29 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       if (get_expr(*goto_stmt.getTarget(), target))
         return true;
 
+      // The target is read once: `goto *labels[*++pc]` has a side effect.
+      locationt location;
+      get_start_location_from_stmt(stmt, location);
+      const std::string path = location.file().as_string();
+      symbolt &once =
+        anon_symbol.new_symbol(context, target.type(), path + "$goto_target$");
+      get_default_symbol(
+        once,
+        get_modulename_from_path(path),
+        target.type(),
+        once.name,
+        once.id,
+        location);
+      once.file_local = true;
+      code_declt store(symbol_expr(once), target);
+      store.location() = location;
+      target = symbol_expr(once);
+
       // Dispatch over every address-taken label. A label address is the only
       // value the target can legally hold, so the chain is exhaustive; the
       // trailing assertion catches the programs where it is not.
       code_blockt dispatch;
+      dispatch.move_to_operands(store);
       for (std::size_t i = 0; i < address_taken_labels.size(); ++i)
       {
         code_ifthenelset branch;
@@ -4203,7 +4222,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
       }
 
       code_assertt unreached{false_exprt()};
-      get_start_location_from_stmt(stmt, unreached.location());
+      unreached.location() = location;
       unreached.location().comment("invalid computed goto target");
       dispatch.copy_to_operands(unreached);
 
