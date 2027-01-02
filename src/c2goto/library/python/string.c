@@ -1300,11 +1300,13 @@ __ESBMC_HIDE:;
     k++;
   }
   buf[tok_len] = '\0';
-  items[*count].value = buf;
-  items[*count].type_id = 0;
-  items[*count].size = tok_len + 1;
+  // One store: field by field at a symbolic index, each field is a whole
+  // array update, and the symbolic split solves several times slower.
+  items[*count] = (PyObject){buf, 0, 0, tok_len + 1};
   (*count)++;
 }
+
+PyObject *__ESBMC_create_inf_obj();
 
 // Python string split - splits a string by separator and returns a Python list
 // (PyListObject*) of the substring tokens. Mirrors CPython semantics and the
@@ -1333,8 +1335,10 @@ __ESBMC_HIDE:;
   size_t len_sep = __python_strnlen_bounded(sep, 64);
   size_t len_str = __python_strnlen_bounded(str, ESBMC_PY_STRNLEN_BOUND);
 
-  // At most len_str + 1 tokens (every character a separator boundary).
-  PyObject *items = __ESBMC_alloca((len_str + 1) * sizeof(PyObject));
+  // Unbounded typed storage, as __ESBMC_list_create gives: an append to the
+  // result writes past the tokens, and a token pointer read back from bytes
+  // would point at every token.
+  PyObject *items = __ESBMC_create_inf_obj();
   PyListObject *list = __ESBMC_alloca(sizeof(PyListObject));
   size_t count = 0;
 
