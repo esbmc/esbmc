@@ -5674,7 +5674,41 @@ as for Challenge 30. Still laid out differently from Rust: enums with a pointer 
 
 Next: esbmc#14390, the copy of a symbolic length through a pointer with two targets, which esbmc#14645 ranks first for Ch17, Ch23, Ch24 and Ch25 (at most 36 of its 180 crates).
 
-### Challenges 26, 27 and 29: `make_mut`, `try_from`, `Weak`, `clone` and strings of any length (PR vrs/any-length-slice-operations)
+### Challenges 26, 27 and 29: slice operations and strings of any length, `from_utf8_unchecked` (PR vrs/any-length-slice-operations)
 
-Status: in progress (this PR). Named next by the entry of esbmc#14614. `scripts/vrs/any_length_slice_harnesses.py` gains 130 crates; run natively on 200 seeds with lengths up to 6,
-all 130 have the expected verdict. Not measured with ESBMC yet.
+Status: done in this PR (`vrs/any-length-slice-operations`, esbmc#14739). Named next by the entry of esbmc#14614. The string crates need a `str` of any length, which a crate can only make
+with `str::from_utf8_unchecked`, and the driver rejected that call.
+
+The crate's calls of `str::from_utf8_unchecked`, its `_mut` form and `String::from_utf8_unchecked` now assert that the bytes are UTF-8, at one arbitrary index instead of in a loop. **Found on
+the way:** `str::get_unchecked` of a range that cuts a character was verified, though its documented contract excludes it. core does not check that and the result is no undefined behaviour of the
+language, so this is a missed contract violation, not a missed memory error. It is asserted now.
+
+`scripts/vrs/any_length_slice_harnesses.py` gains 130 crates, 48 for each of `Rc` and `Arc` and 34 for `Box`, for `u8`, `u32` and `i64`, each with a `_fail` twin: `make_mut` of a shared, a unique and a
+`Weak`-referenced slice, `downgrade` with `upgrade`, `from` a `Box`, `try_from` to an array of 4, `new_zeroed_slice`, `clone` and `into_vec` of a `Box`, and the conversions of `str`. The length is any from 1 to the
+largest that fits in an allocation. Run natively on 200 seeds with lengths up to 6, all 130 have the expected verdict.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `9f26b97de` with this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.8.12, verify-rust-std `583ec8f9c776` (unchanged,
+nothing is copied). Plain `esbmc main.rs`, 60 s, 7 GB, 4 jobs:
+
+| 130 new crates | Bitwuzla | Z3 |
+|---|---|---|
+| expected verdict: `Rc`, 48 | 41 (85.4%), at most 56.2 s | 1 (2.1%) |
+| expected verdict: `Arc`, 48 | 30 (62.5%), at most 25.0 s | 1 (2.1%) |
+| expected verdict: `Box`, 34 | 32 (94.1%), at most 19.0 s | 21 (61.8%), at most 52.9 s |
+| expected verdict, all | 103 (79.2%) | 23 (17.7%) |
+| wrong verdict | 0 | 0 |
+| none in 60 s | 25 (19.2%) | 105 (80.8%) |
+| rejected | 2 (1.5%) | 2 (1.5%) |
+
+Without this PR the 22 string crates are rejected at `from_utf8_unchecked`; 20 of them have their verdict now under Bitwuzla. The other 108 do not use what changed. So these results rest mostly on
+Bitwuzla alone. CBMC (Kani) was not run on the crates, for the reason in the entry of esbmc#14614: its `memcpy` of a symbolic count loses elements that are not bytes.
+
+**What stops the 27 under Bitwuzla.** In the 18 `make_mut` crates of `Arc` a copy falls back to the byte loop, which symex unwinds without bound. The 7 of `Rc` (`make_mut`, shared and with a `Weak`)
+have no verdict in 60 s; one of that kind was traced, and it reaches the solver. 2 are rejected at `From<String> for Box<str>`, for which rustc exports no MIR; `into_boxed_str` does the same.
+
+**What is proved** (Bitwuzla), **with no bound on the length**, for slices of zeros and one arbitrary value: `try_from`, `new_zeroed_slice`, `from` a `Box`, a `&str` and a `String`, `Rc<str>` to
+`Rc<[u8]>`, `upgrade` and the drop of one owner, each for `Rc` and `Arc`; `make_mut` of a unique `Rc`; `clone`, `into_vec`, `into_string` of a `Box`. They keep the length and the elements and have no undefined behaviour
+that ESBMC checks. **What is not.** Slices with more values that are not zero, other types, text with more than one byte that is not zero, and the crates in the table without a verdict. The functions have no contract annotations. No challenge is solved: a
+submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+Next: the copy in `Arc::make_mut` that falls back to the byte loop (18 crates), which may be the copy through a pointer with several targets of esbmc#14390, ranked first by esbmc#14645.

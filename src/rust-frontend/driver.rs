@@ -3957,19 +3957,32 @@ fn vec_set_len(tcx: TyCtxt<'_>, def: DefId) -> bool {
 // The function of `utf8` in `runtime.rs` that asserts the contract of `def`, an `unsafe`
 // function of `str` or `String` whose result must be UTF-8.
 fn utf8_model(tcx: TyCtxt<'_>, def: DefId) -> Option<DefId> {
-    if def.is_local() {
-        return None;
-    }
-    let model = match tcx.def_path_str(def).as_str() {
-        "std::str::from_utf8_unchecked" | "core::str::<impl str>::from_utf8_unchecked" => {
-            "from_utf8_unchecked"
+    let owner = tcx
+        .inherent_impl_of_assoc(def)
+        .map(|i| tcx.type_of(i).instantiate_identity().skip_normalization());
+    // Not by its printed path, which has the name that the crate gives to `core`.
+    let of_str = owner.map_or_else(
+        || {
+            tcx.crate_name(def.krate).as_str() == "core"
+                && tcx
+                    .def_path(def)
+                    .to_string_no_crate_verbose()
+                    .starts_with("::str::converts::")
+        },
+        |t| t.is_str(),
+    );
+    let of_string = owner
+        .and_then(|t| t.ty_adt_def())
+        .is_some_and(|adt| tcx.is_lang_item(adt.did(), LangItem::String));
+    let name = tcx.item_name(def);
+    let model = match name.as_str() {
+        "from_utf8_unchecked" if of_string => "string",
+        "from_utf8_unchecked" | "from_utf8_unchecked_mut" | "get_unchecked"
+        | "get_unchecked_mut"
+            if of_str =>
+        {
+            name.as_str()
         }
-        "std::str::from_utf8_unchecked_mut" | "core::str::<impl str>::from_utf8_unchecked_mut" => {
-            "from_utf8_unchecked_mut"
-        }
-        "std::string::String::from_utf8_unchecked" => "string",
-        "core::str::<impl str>::get_unchecked" => "get_unchecked",
-        "core::str::<impl str>::get_unchecked_mut" => "get_unchecked_mut",
         _ => return None,
     };
     runtime_item(tcx, &["utf8", model])
