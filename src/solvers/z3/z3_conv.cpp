@@ -1,5 +1,7 @@
 #include <algorithm>
+#include <cassert>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <limits>
 #include <tuple>
@@ -106,39 +108,9 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
     array_iface(true, true),
     fp_convt(this),
     z3_ctx(context_config(z3::config(), _options)),
-    /* A goal in pure bit-vector logic goes to `qfbv`: the lazy bit-blasting
-     * of `smt` does not finish on a widening multiplication overflow check
-     * (builtin_overflow_generic). `qfbv` does not finish on the loop invariant
-     * of github_12552, which `smt` answers in seconds, so a goal `qfbv` has
-     * not decided within bv_tactic_time_limit_ms goes to `smt` instead. One
-     * `smt` has not decided in that time either goes back to `qfbv`, now with
-     * no limit: `qfbv` takes 18 s on the base case of the Rust test
-     * binary_heap_concrete_pass, which `smt` does not finish.
-     *
-     * Otherwise `smt` is incomplete for nonlinear real arithmetic, which the
-     * integer/real encoding (--ir) produces from a float multiplication, and
-     * the relevancy=0 below makes it give up rather than grind: it reports
-     * "incomplete (theory arithmetic)", which reaches the user as "SMT solver
-     * failed" with no verdict. Fall back to the complete NRA procedure, which
-     * declines any goal outside QF_NRA and leaves the result unknown exactly
-     * as before. */
-    solver(
-      (z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
-       z3::tactic(z3_ctx, "simplify") &
-       z3::tactic(
-         z3_ctx,
-         Z3_tactic_cond(
-           z3_ctx,
-           z3::probe(z3_ctx, "is-qfbv"),
-           z3::try_for(z3::tactic(z3_ctx, "qfbv"), bv_tactic_time_limit_ms) |
-             z3::try_for(z3::tactic(z3_ctx, "smt"), bv_tactic_time_limit_ms) |
-             z3::tactic(z3_ctx, "qfbv"),
-           z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
-        .mk_solver())
+    solver(make_solver())
 {
-  if (_options.get_bool_option("smt-assumptions"))
-    solver = z3::solver(z3_ctx);
-  z3::params p(z3_ctx);
+  z3::params &p = solver_params;
   p.set("relevancy", 0U);
   p.set("model", true);
   p.set("proof", false);
@@ -149,6 +121,9 @@ z3_convt::z3_convt(const namespacet &_ns, const optionst &_options)
       set_user_param(p, kv);
       if (kv.starts_with("timeout="))
         timeout_ms = strtoul(kv.c_str() + 8, nullptr, 10);
+      // Z3 takes 0 for no limit.
+      if (timeout_ms == 0)
+        timeout_ms = std::numeric_limits<unsigned>::max();
     }
   // Z3 checks the parameters when the solver first runs, so a name or value
   // it rejects reaches error_handler.
@@ -163,15 +138,70 @@ z3_convt::~z3_convt()
   delete_all_asts();
 }
 
+z3::solver z3_convt::make_solver()
+{
+  if (options.get_bool_option("smt-assumptions"))
+    return z3::solver(z3_ctx);
+  /* A goal in pure bit-vector logic goes to `qfbv`: the lazy bit-blasting
+   * of `smt` does not finish on a widening multiplication overflow check
+   * (builtin_overflow_generic). `qfbv` does not finish on the loop invariant
+   * of github_12552, which `smt` answers in seconds, so a goal `qfbv` has
+   * not decided within bv_tactic_time_limit_ms goes to `smt` instead. One
+   * `smt` has not decided in that time either goes back to `qfbv`, now with
+   * no limit: `qfbv` takes 18 s on the base case of the Rust test
+   * binary_heap_concrete_pass, which `smt` does not finish.
+   *
+   * Otherwise `smt` is incomplete for nonlinear real arithmetic, which the
+   * integer/real encoding (--ir) produces from a float multiplication, and
+   * the relevancy=0 in solver_params makes it give up rather than grind: it
+   * reports "incomplete (theory arithmetic)", which reaches the user as "SMT
+   * solver failed" with no verdict. Fall back to the complete NRA procedure,
+   * which declines any goal outside QF_NRA and leaves the result unknown
+   * exactly as before. */
+  return (z3::tactic(z3_ctx, "simplify") & z3::tactic(z3_ctx, "solve-eqs") &
+          z3::tactic(z3_ctx, "simplify") &
+          z3::tactic(
+            z3_ctx,
+            Z3_tactic_cond(
+              z3_ctx,
+              z3::probe(z3_ctx, "is-qfbv"),
+              z3::try_for(z3::tactic(z3_ctx, "qfbv"), bv_tactic_time_limit_ms) |
+                z3::try_for(
+                  z3::tactic(z3_ctx, "smt"), bv_tactic_time_limit_ms) |
+                z3::tactic(z3_ctx, "qfbv"),
+              z3::tactic(z3_ctx, "smt") | z3::tactic(z3_ctx, "qfnra-nlsat"))))
+    .mk_solver();
+}
+
+void z3_convt::replace_solver()
+{
+  const z3::expr_vector asserted = solver.assertions();
+  assert(asserted.size() == num_asserted);
+  solver = make_solver();
+  solver.set(solver_params);
+  unsigned next = 0;
+  for (const unsigned level_start : level_starts)
+  {
+    for (; next < level_start; next++)
+      solver.add(asserted[next]);
+    solver.push();
+  }
+  for (; next < num_asserted; next++)
+    solver.add(asserted[next]);
+}
+
 void z3_convt::push_ctx()
 {
   smt_solver_baset::push_ctx();
   solver.push();
+  level_starts.push_back(num_asserted);
 }
 
 void z3_convt::pop_ctx()
 {
   solver.pop();
+  num_asserted = level_starts.back();
+  level_starts.pop_back();
   smt_solver_baset::pop_ctx();
 }
 
@@ -191,10 +221,32 @@ void z3_convt::dump_debug_smt()
 
 smt_resultt z3_convt::dec_solve()
 {
+  return dec_solve_within(timeout_ms);
+}
+
+smt_resultt z3_convt::dec_solve_within(unsigned ms)
+{
   pre_solve();
   dump_debug_smt();
 
-  z3::check_result result = solver.check();
+  if (interrupted)
+    replace_solver();
+
+  const unsigned limit = std::min(ms, timeout_ms);
+  // Setting a parameter, even to its own value, can change how Z3 searches.
+  const bool lower_limit = limit < timeout_ms;
+  if (lower_limit)
+    solver.set("timeout", limit);
+  const auto start = std::chrono::steady_clock::now();
+  const z3::check_result result = solver.check();
+  const std::chrono::duration<double, std::milli> elapsed =
+    std::chrono::steady_clock::now() - start;
+  // A limit can also pass just as an answer comes back.
+  interrupted = !options.get_bool_option("smt-assumptions") &&
+                (result == z3::unknown ||
+                 elapsed.count() >= std::min(limit, bv_tactic_time_limit_ms));
+  if (lower_limit)
+    solver.set("timeout", timeout_ms);
 
   if (result == z3::sat)
     return P_SATISFIABLE;
@@ -204,14 +256,6 @@ smt_resultt z3_convt::dec_solve()
 
   log_warning("Z3 solver returned unknown: {}", solver.reason_unknown());
   return P_ERROR;
-}
-
-smt_resultt z3_convt::dec_solve_within(unsigned ms)
-{
-  solver.set("timeout", std::min(ms, timeout_ms));
-  const smt_resultt result = dec_solve();
-  solver.set("timeout", timeout_ms);
-  return result;
 }
 
 smt_resultt z3_convt::dec_solve_assuming(const ast_vec &assumptions)
@@ -245,6 +289,7 @@ void z3_convt::assert_ast_in_solver(smt_astt a)
 {
   z3::expr theval = to_solver_smt_ast<z3_smt_ast>(a)->a;
   solver.add(theval);
+  num_asserted++;
 }
 
 z3::expr

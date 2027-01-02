@@ -1,0 +1,5 @@
+CORE
+main.c
+--z3 --k-induction --multi-property --max-k-step 4 --smt-during-symex --smt-symex-assert --memory-leak-check --force-malloc-success --smt-symex-probe-time-limit 1
+^  FAILED .* line 11  \*p is not 2$
+^VERIFICATION FAILED$
