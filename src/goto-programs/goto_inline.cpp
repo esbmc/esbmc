@@ -413,6 +413,45 @@ void goto_inline(
     }
 }
 
+// Symbols of function type used as a value, i.e. not as the callee of a call.
+// An indirect call reaches such a function through a pointer, which inlining
+// leaves in place, so symex needs its body.
+static void collect_function_values(
+  const expr2tc &e,
+  std::unordered_set<irep_idt, irep_id_hash> &out)
+{
+  if (is_nil_expr(e))
+    return;
+  if (is_symbol2t(e) && is_code_type(e->type))
+  {
+    out.insert(to_symbol2t(e).thename);
+    return;
+  }
+  e->foreach_operand(
+    [&out](const expr2tc &op) { collect_function_values(op, out); });
+}
+
+static std::unordered_set<irep_idt, irep_id_hash>
+functions_used_as_values(const goto_functionst &goto_functions)
+{
+  std::unordered_set<irep_idt, irep_id_hash> out;
+  for (const auto &f : goto_functions.function_map)
+    for (const auto &instr : f.second.body.instructions)
+    {
+      if (instr.is_function_call())
+      {
+        const code_function_call2t &call = to_code_function_call2t(instr.code);
+        collect_function_values(call.ret, out);
+        for (const auto &arg : call.operands)
+          collect_function_values(arg, out);
+      }
+      else
+        collect_function_values(instr.code, out);
+      collect_function_values(instr.guard, out);
+    }
+  return out;
+}
+
 void goto_inline(
   goto_functionst &goto_functions,
   optionst &options,
@@ -427,6 +466,7 @@ void goto_inline(
   if (it == goto_functions.function_map.end())
     return;
 
+  const auto used_as_values = functions_used_as_values(goto_functions);
   goto_inline.goto_inline(it->second.body);
 
   // Functions with a restrictive exception specification are intentionally not
@@ -434,27 +474,31 @@ void goto_inline(
   // creates a real frame whose boundary the specification is enforced at. Make
   // each such function self-contained by inlining its own (non-restrictive)
   // callees into it, so its preserved body does not depend on bodies we are
-  // about to release.
-  for (auto &it : goto_functions.function_map)
+  // about to release. The same holds for functions used as values, which an
+  // indirect call executes.
+  const auto preserved = [&](const goto_functionst::function_mapt::value_type
+                               &f) {
+    return f.second.exception_spec.is_restrictive() ||
+           used_as_values.count(f.first) != 0;
+  };
+  for (auto &f : goto_functions.function_map)
     if (
-      it.first != "__ESBMC_main" && it.second.body_available &&
-      it.second.exception_spec.is_restrictive())
-      goto_inline.goto_inline(it.second.body);
+      f.first != "__ESBMC_main" && f.second.body_available && preserved(f))
+      goto_inline.goto_inline(f.second.body);
 
   // clean up: every callee has been inlined into __ESBMC_main (or into a
-  // preserved restrictive function), so the other function bodies are stale and
-  // can be released. Preserve the entry point keyed by the bare name
-  // "__ESBMC_main" (NOT the user's `main`, which is keyed by its mangled symbol
-  // identifier `c:@F@main`; comparing against the literal "main" matched
-  // nothing and silently cleared every body, including the entry, leaving symex
-  // with an empty program), together with the restrictive functions whose
-  // frames symex still executes.
-  for (auto &it : goto_functions.function_map)
-    if (
-      it.first != "__ESBMC_main" && !it.second.exception_spec.is_restrictive())
+  // preserved function), so the other function bodies are stale and can be
+  // released. Preserve the entry point keyed by the bare name "__ESBMC_main"
+  // (NOT the user's `main`, which is keyed by its mangled symbol identifier
+  // `c:@F@main`; comparing against the literal "main" matched nothing and
+  // silently cleared every body, including the entry, leaving symex with an
+  // empty program), together with the preserved functions whose frames symex
+  // still executes.
+  for (auto &f : goto_functions.function_map)
+    if (f.first != "__ESBMC_main" && !preserved(f))
     {
-      it.second.body_available = false;
-      it.second.body.clear();
+      f.second.body_available = false;
+      f.second.body.clear();
     }
 }
 
