@@ -226,6 +226,9 @@ public:
 
   std::string dump_smt() override;
   void print_model() override;
+  bool has_native_lambdas() const override;
+  smt_astt
+  mk_array_lambda(smt_astt index, smt_astt body, smt_sortt sort) override;
   smt_astt mk_quantifier(
     bool is_forall,
     std::vector<smt_astt> lhs,

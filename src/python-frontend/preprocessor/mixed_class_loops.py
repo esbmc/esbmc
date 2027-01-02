@@ -27,7 +27,7 @@ import ast
 import copy
 import itertools
 
-from preprocessor.binding_sites import mentions
+from preprocessor.binding_sites import is_read, mentions
 from preprocessor.function_value_types import _REFLECTIVE
 from preprocessor.receiver_classes import (_assign, _assigned_literals, _binding_nodes,
                                            _bound_classes, _constructed_classes, _module_classes,
@@ -108,9 +108,7 @@ def _unrolled(loop, fresh):
 
 def _read_other_than(body, name, reads):
     """Whether this scope reads `name` other than at the nodes `reads`."""
-    return any(
-        isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Load)
-        and id(n) not in reads for n in _own_nodes(body))
+    return any(is_read(n, name) and id(n) not in reads for n in _own_nodes(body))
 
 
 def _sole_literal_binding(body, name):
