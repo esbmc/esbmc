@@ -1,0 +1,5 @@
+regression/esbmc/environ_strings
+regression/esbmc/environ_strings_fail
+regression/esbmc/environ_is_envp
+regression/esbmc/environ_function_fail
+regression/esbmc-unix/environ_partial_order

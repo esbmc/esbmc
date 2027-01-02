@@ -160,4 +160,10 @@ protected:
 /// expression rewrite, so whichever adjust pass is in charge has to make it.
 void declare_argc_argv(contextt &context, const symbolt &main_symbol);
 
+/// Declares `envp'`, an array of `envp_size'` strings, unless it exists.
+void declare_envp(
+  contextt &context,
+  const type2tc &count_type,
+  const type2tc &string_type);
+
 #endif /* CLANG_C_FRONTEND_CLANG_C_ADJUST_H_ */
