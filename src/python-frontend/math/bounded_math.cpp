@@ -92,31 +92,39 @@ exprt abs_value(const exprt &x)
   return migrate_expr_back(abs2tc(x2->type, x2));
 }
 
-// x rounded to an integral value in the IEEE rounding mode `mode`.
-exprt rounded(const exprt &x, ieee_floatt::rounding_modet mode)
+expr2tc number2(double value)
 {
-  expr2tc x2;
-  migrate_expr(x, x2);
-  return migrate_expr_back(nearbyint2tc(
-    x2->type, x2, constant_int2tc(get_int32_type(), BigInt(mode))));
+  return from_double(value, double_type2());
 }
 
-exprt is_integral(const exprt &x)
+expr2tc finite(const expr2tc &x)
 {
-  return and_exprt(
-    not_exprt(or_exprt(is_nan(x), is_infinite(x))),
-    equality_exprt(rounded(x, ieee_floatt::ROUND_TO_ZERO), x));
+  return not2tc(or2tc(isnan2tc(x), isinf2tc(x)));
+}
+
+// x rounded to an integral value in the IEEE rounding mode `mode`.
+expr2tc rounded(const expr2tc &x, ieee_floatt::rounding_modet mode)
+{
+  return nearbyint2tc(
+    x->type, x, constant_int2tc(get_int32_type(), BigInt(mode)));
+}
+
+expr2tc is_integral(const expr2tc &x)
+{
+  return and2tc(
+    finite(x), equality2tc(rounded(x, ieee_floatt::ROUND_TO_ZERO), x));
+}
+
+expr2tc half_of(const expr2tc &x)
+{
+  return ieee_div2tc(
+    double_type2(), x, number2(2.0), python_expr::rounding_mode());
 }
 
 // floor(x) is even; x finite, below 2^53 in magnitude.
-exprt even_floor(const exprt &x)
+expr2tc even_floor(const expr2tc &x)
 {
-  const exprt floor = rounded(x, ieee_floatt::ROUND_TO_MINUS_INF);
-  exprt half("ieee_div", double_type());
-  half.copy_to_operands(floor, number(2.0));
-  half.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return is_integral(half);
+  return is_integral(half_of(rounded(x, ieee_floatt::ROUND_TO_MINUS_INF)));
 }
 
 // c with the sign of y, as C's copysign; y may be a signed zero.
@@ -207,35 +215,57 @@ std::optional<double> literal_double(const exprt &e)
   return std::nullopt;
 }
 
-exprt odd_integer(const exprt &y)
+expr2tc odd_integer(const expr2tc &y)
 {
-  exprt half("ieee_div", double_type());
-  half.copy_to_operands(y, number(2.0));
-  half.add("rounding_mode") =
-    symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-  return and_exprt(is_integral(y), not_exprt(is_integral(half)));
+  return and2tc(is_integral(y), not2tc(is_integral(half_of(y))));
+}
+
+expr2tc multiply(const expr2tc &a, const expr2tc &b)
+{
+  return ieee_mul2tc(double_type2(), a, b, python_expr::rounding_mode());
 }
 
 // Whether a * b rounds to `product` exactly, by fma(a, b, -product) == 0.
-exprt exact_product(const exprt &a, const exprt &b, const exprt &product)
+expr2tc
+exact_product(const expr2tc &a, const expr2tc &b, const expr2tc &product)
 {
-  expr2tc a2;
-  expr2tc b2;
-  expr2tc p2;
-  migrate_expr(a, a2);
-  migrate_expr(b, b2);
-  migrate_expr(product, p2);
-  const expr2tc rm = symbol2tc(get_int32_type(), "c:@__ESBMC_rounding_mode");
-  const expr2tc residual =
-    ieee_fma2tc(a2->type, a2, b2, neg2tc(p2->type, p2), rm);
-  return migrate_expr_back(equality2tc(residual, gen_zero(residual->type)));
+  const expr2tc residual = ieee_fma2tc(
+    a->type,
+    a,
+    b,
+    neg2tc(product->type, product),
+    python_expr::rounding_mode());
+  return equality2tc(residual, gen_zero(residual->type));
 }
 
-exprt negated(const exprt &x)
+expr2tc negated(const expr2tc &x)
 {
-  exprt result("unary-", double_type());
-  result.copy_to_operands(x);
-  return result;
+  return neg2tc(double_type2(), x);
+}
+
+expr2tc less(const expr2tc &a, double b)
+{
+  return lessthan2tc(a, number2(b));
+}
+
+expr2tc greater(const expr2tc &a, double b)
+{
+  return greaterthan2tc(a, number2(b));
+}
+
+expr2tc equal(const expr2tc &a, double b)
+{
+  return equality2tc(a, number2(b));
+}
+
+expr2tc choose(const expr2tc &cond, const expr2tc &then_, const expr2tc &else_)
+{
+  return if2tc(double_type2(), cond, then_, else_);
+}
+
+expr2tc choose(const expr2tc &cond, double then_, double else_)
+{
+  return choose(cond, number2(then_), number2(else_));
 }
 
 exprt less(const exprt &a, double b)
@@ -248,18 +278,11 @@ exprt greater(const exprt &a, double b)
   return binary_relation_exprt(a, ">", number(b));
 }
 
-exprt finite(const exprt &x)
-{
-  return not_exprt(or_exprt(is_nan(x), is_infinite(x)));
-}
-
 // The exponent e of a >= 0 written m * 2^e with m in [0.5, 1), from its bits;
 // `low` asks for the bound below a subnormal's, `high` for the one above.
-exprt binary_exponent(const exprt &a, bool high)
+expr2tc binary_exponent(const expr2tc &a, bool high)
 {
-  expr2tc a2;
-  migrate_expr(a, a2);
-  const expr2tc bits = bitcast2tc(get_uint64_type(), a2);
+  const expr2tc bits = bitcast2tc(get_uint64_type(), a);
   const expr2tc biased = typecast2tc(
     get_int64_type(),
     lshr2tc(get_uint64_type(), bits, constant_int2tc(get_uint64_type(), 52)));
@@ -274,7 +297,120 @@ exprt binary_exponent(const exprt &a, bool high)
     equality2tc(biased, constant_int2tc(get_int64_type(), 0)),
     subnormal,
     normal);
-  return migrate_expr_back(typecast2tc(double_type2(), exponent));
+  return typecast2tc(double_type2(), exponent);
+}
+
+expr2tc power_infinite_exponent(const expr2tc &x, const expr2tc &y)
+{
+  const expr2tc ax = abs2tc(x->type, x);
+  return choose(
+    equal(ax, 1.0),
+    number2(1.0),
+    choose(equality2tc(less(ax, 1.0), greater(y, 0.0)), 0.0, inf));
+}
+
+expr2tc
+power_infinite_base(const expr2tc &x, const expr2tc &y, const expr2tc &odd)
+{
+  const expr2tc positive_y = greater(y, 0.0);
+  return choose(
+    greater(x, 0.0),
+    choose(positive_y, inf, 0.0),
+    choose(positive_y, choose(odd, -inf, inf), choose(odd, -0.0, 0.0)));
+}
+
+expr2tc power_zero_base(const expr2tc &x, const expr2tc &y, const expr2tc &odd)
+{
+  const expr2tc negative = typecast2tc(get_bool_type(), signbit2tc(x));
+  return choose(
+    greater(y, 0.0),
+    choose(odd, x, number2(0.0)),
+    choose(odd, choose(negative, -inf, inf), number2(inf)));
+}
+
+// a^y overflows for a >= 1 < y once y * e_low >= 1025, and cannot while
+// y * e_high <= 1022, where 2^(e_low - 1) <= a < 2^e_high; likewise for
+// a < 1 and y < 0 with (1 / a)^-y.
+expr2tc power_overflow(const expr2tc &a, const expr2tc &y, const expr2tc &m)
+{
+  const expr2tc high = binary_exponent(a, true);
+  const expr2tc low = binary_exponent(a, false);
+  const expr2tc low_minus_one = ieee_sub2tc(
+    double_type2(), low, number2(1.0), python_expr::rounding_mode());
+  const expr2tc neg_y = negated(y);
+  const expr2tc grows =
+    and2tc(greaterthanequal2tc(a, number2(1.0)), greater(y, 0.0));
+  const expr2tc shrinks = and2tc(less(a, 1.0), less(y, 0.0));
+  const expr2tc safe = or2tc(
+    and2tc(grows, lessthanequal2tc(multiply(y, high), number2(1022.0))),
+    and2tc(
+      shrinks,
+      lessthanequal2tc(multiply(neg_y, negated(low)), number2(1022.0))));
+  const expr2tc sure = or2tc(
+    and2tc(
+      grows, greaterthanequal2tc(multiply(y, low_minus_one), number2(1025.0))),
+    and2tc(
+      shrinks,
+      greaterthanequal2tc(multiply(neg_y, negated(high)), number2(1025.0))));
+  return and2tc(
+    or2tc(not2tc(safe), finite(m)), or2tc(not2tc(sure), isinf2tc(m)));
+}
+
+// m within the library's ulps of `product`, which rounded `steps` times,
+// while the product stays normal.
+expr2tc relative_to(const expr2tc &product, const expr2tc &m, int steps)
+{
+  const double tolerance =
+    ((2.0 * steps) + (2.0 * transcendental::max_ulps()) + 4.0) * 0x1p-53;
+  const expr2tc normal = and2tc(
+    greaterthanequal2tc(product, number2(0x1p-1000)),
+    lessthanequal2tc(product, number2(0x1p1000)));
+  const expr2tc radius = multiply(product, number2(tolerance));
+  const expr2tc rm = python_expr::rounding_mode();
+  return or2tc(
+    not2tc(normal),
+    and2tc(
+      greaterthanequal2tc(m, ieee_sub2tc(double_type2(), product, radius, rm)),
+      lessthanequal2tc(m, ieee_add2tc(double_type2(), product, radius, rm))));
+}
+
+// A literal exponent of 1 keeps |x|; 0.5 is sqrt and 2..8 in magnitude the
+// product (its reciprocal for a negative one), within the ulps of the
+// library plus the product's own rounding while the product stays normal.
+expr2tc power_literal_exponent(
+  const expr2tc &a,
+  const std::optional<double> &literal,
+  const expr2tc &m)
+{
+  if (!literal)
+    return gen_true_expr();
+  const double exponent = *literal;
+  if (exponent == 1.0)
+    return equality2tc(m, a);
+  const expr2tc rm = python_expr::rounding_mode();
+  if (exponent == 0.5)
+    return relative_to(ieee_sqrt2tc(double_type2(), a, rm), m, 1);
+  if (
+    exponent != std::floor(exponent) || std::fabs(exponent) < 2 ||
+    std::fabs(exponent) > 8)
+    return gen_true_expr();
+  const int steps = static_cast<int>(std::fabs(exponent));
+  expr2tc product = a;
+  std::vector<expr2tc> factors_exact;
+  for (int k = 1; k < steps; ++k)
+  {
+    const expr2tc next = multiply(product, a);
+    factors_exact.push_back(exact_product(product, a, next));
+    product = next;
+  }
+  if (exponent < 0)
+    return relative_to(
+      ieee_div2tc(double_type2(), number2(1.0), product, rm), m, steps);
+  // Every implementation returns a product it can represent exactly.
+  const expr2tc exact = conjunction(factors_exact);
+  return or2tc(
+    and2tc(exact, equality2tc(m, product)),
+    and2tc(not2tc(exact), relative_to(product, m, steps)));
 }
 } // namespace
 
@@ -375,94 +511,54 @@ exprt bounded_math::binary(
 // power_magnitude bounds.
 exprt bounded_math::power(const exprt &a, const exprt &b, math_module module)
 {
-  const exprt x = read_once(a);
-  const exprt y = read_once(b);
-  const std::optional<double> base = literal_double(x);
-  const std::optional<double> exponent = literal_double(y);
+  const exprt base_value = read_once(a);
+  const exprt exponent_value = read_once(b);
+  const std::optional<double> base = literal_double(base_value);
+  const std::optional<double> exponent = literal_double(exponent_value);
   if (base && exponent)
     return constant_power(*base, *exponent, module);
-  const exprt zero = number(0.0);
-  const exprt odd = odd_integer(y);
-  const exprt domain = and_exprt(
-    and_exprt(less(x, 0.0), finite(x)),
-    and_exprt(finite(y), not_exprt(is_integral(y))));
-  const exprt regular = and_exprt(
-    and_exprt(finite(x), finite(y)),
-    and_exprt(
-      and_exprt(
-        not_exprt(equality_exprt(x, zero)), not_exprt(equality_exprt(y, zero))),
-      and_exprt(not_exprt(equality_exprt(x, number(1.0))), not_exprt(domain))));
-  const exprt magnitude = power_magnitude(abs_value(x), y, regular);
-  const exprt general =
-    if_exprt(and_exprt(less(x, 0.0), odd), negated(magnitude), magnitude);
-  const exprt result = if_exprt(
-    or_exprt(equality_exprt(y, zero), equality_exprt(x, number(1.0))),
-    number(1.0),
-    if_exprt(
-      or_exprt(is_nan(x), is_nan(y)),
-      number(NAN),
-      if_exprt(
-        is_infinite(y),
+  const expr2tc x = migrate_expr(base_value);
+  const expr2tc y = migrate_expr(exponent_value);
+  const expr2tc odd = odd_integer(y);
+  const expr2tc domain = and2tc(
+    and2tc(less(x, 0.0), finite(x)), and2tc(finite(y), not2tc(is_integral(y))));
+  const expr2tc regular = and2tc(
+    and2tc(finite(x), finite(y)),
+    and2tc(
+      and2tc(not2tc(equal(x, 0.0)), not2tc(equal(y, 0.0))),
+      and2tc(not2tc(equal(x, 1.0)), not2tc(domain))));
+  const expr2tc magnitude =
+    power_magnitude(abs2tc(x->type, x), y, exponent, regular);
+  const expr2tc general =
+    choose(and2tc(less(x, 0.0), odd), negated(magnitude), magnitude);
+  const expr2tc result = choose(
+    or2tc(equal(y, 0.0), equal(x, 1.0)),
+    number2(1.0),
+    choose(
+      or2tc(isnan2tc(x), isnan2tc(y)),
+      number2(NAN),
+      choose(
+        isinf2tc(y),
         power_infinite_exponent(x, y),
-        if_exprt(
-          is_infinite(x),
+        choose(
+          isinf2tc(x),
           power_infinite_base(x, y, odd),
-          if_exprt(
-            equality_exprt(x, zero),
+          choose(
+            equal(x, 0.0),
             power_zero_base(x, y, odd),
-            if_exprt(domain, number(NAN), general))))));
+            choose(domain, number2(NAN), general))))));
   if (module == math_module::math)
   {
     raise_if(
-      or_exprt(
-        domain,
-        and_exprt(equality_exprt(x, zero), and_exprt(less(y, 0.0), finite(y)))),
+      or2tc(domain, and2tc(equal(x, 0.0), and2tc(less(y, 0.0), finite(y)))),
       "ValueError",
       "math domain error");
     raise_if(
-      and_exprt(and_exprt(finite(x), finite(y)), is_infinite(result)),
+      and2tc(and2tc(finite(x), finite(y)), isinf2tc(result)),
       "OverflowError",
       "math range error");
   }
-  return result;
-}
-
-exprt bounded_math::power_infinite_exponent(const exprt &x, const exprt &y)
-{
-  const exprt ax = abs_value(x);
-  return if_exprt(
-    equality_exprt(ax, number(1.0)),
-    number(1.0),
-    if_exprt(
-      equality_exprt(less(ax, 1.0), greater(y, 0.0)),
-      number(0.0),
-      number(inf)));
-}
-
-exprt bounded_math::power_infinite_base(
-  const exprt &x,
-  const exprt &y,
-  const exprt &odd)
-{
-  const exprt positive_y = greater(y, 0.0);
-  return if_exprt(
-    greater(x, 0.0),
-    if_exprt(positive_y, number(inf), number(0.0)),
-    if_exprt(
-      positive_y,
-      if_exprt(odd, number(-inf), number(inf)),
-      if_exprt(odd, number(-0.0), number(0.0))));
-}
-
-exprt bounded_math::power_zero_base(
-  const exprt &x,
-  const exprt &y,
-  const exprt &odd)
-{
-  return if_exprt(
-    greater(y, 0.0),
-    if_exprt(odd, x, number(0.0)),
-    if_exprt(odd, with_sign_of(inf, x), number(inf)));
+  return migrate_expr_back(result);
 }
 
 // |x|^y for x and y finite and away from the special values: within the
@@ -470,156 +566,45 @@ exprt bounded_math::power_zero_base(
 // (sqrt for 0.5), on the side of 1 and of |x| monotonicity gives, and
 // infinite exactly where the binary exponents of |x| and y say it overflows.
 // A factor of 2^-48 covers every implementation's rounding.
-exprt bounded_math::power_magnitude(
-  const exprt &a,
-  const exprt &y,
-  const exprt &regular)
+expr2tc bounded_math::power_magnitude(
+  const expr2tc &a,
+  const expr2tc &y,
+  const std::optional<double> &exponent,
+  const expr2tc &regular)
 {
-  const exprt m = fresh("$math$", nil_exprt());
-  const exprt one = number(1.0);
-  const exprt down = number(1 - 0x1p-48);
-  const exprt up = number(1 + 0x1p-48);
-  const exprt above_one = or_exprt(
-    and_exprt(greater(a, 1.0), greater(y, 0.0)),
-    and_exprt(less(a, 1.0), less(y, 0.0)));
-  const exprt below_one = or_exprt(
-    and_exprt(greater(a, 1.0), less(y, 0.0)),
-    and_exprt(less(a, 1.0), greater(y, 0.0)));
-  const exprt a_down = ieee_op("ieee_mul", a, down);
-  const exprt a_up = ieee_op("ieee_mul", a, up);
-  const exprt beyond_a = if_exprt(
-    binary_relation_exprt(a, ">=", one),
-    binary_relation_exprt(m, ">=", a_down),
-    binary_relation_exprt(m, "<=", a_up));
-  const exprt within_a = if_exprt(
-    binary_relation_exprt(a, ">=", one),
-    binary_relation_exprt(m, "<=", a_up),
-    binary_relation_exprt(m, ">=", a_down));
-  const exprt shape = and_exprt(
-    and_exprt(
-      binary_relation_exprt(m, ">=", number(0.0)),
-      and_exprt(
-        or_exprt(not_exprt(above_one), binary_relation_exprt(m, ">=", down)),
-        or_exprt(not_exprt(below_one), binary_relation_exprt(m, "<=", up)))),
-    and_exprt(
-      or_exprt(binary_relation_exprt(y, "<", one), beyond_a),
-      or_exprt(or_exprt(less(y, 0.0), greater(y, 1.0)), within_a)));
-  assume(or_exprt(
-    not_exprt(regular),
-    and_exprt(
+  const expr2tc m = migrate_expr(fresh("$math$", nil_exprt()));
+  const expr2tc one = number2(1.0);
+  const expr2tc down = number2(1 - 0x1p-48);
+  const expr2tc up = number2(1 + 0x1p-48);
+  const expr2tc above_one = or2tc(
+    and2tc(greater(a, 1.0), greater(y, 0.0)),
+    and2tc(less(a, 1.0), less(y, 0.0)));
+  const expr2tc below_one = or2tc(
+    and2tc(greater(a, 1.0), less(y, 0.0)),
+    and2tc(less(a, 1.0), greater(y, 0.0)));
+  const expr2tc not_below_a = greaterthanequal2tc(m, multiply(a, down));
+  const expr2tc not_above_a = lessthanequal2tc(m, multiply(a, up));
+  const expr2tc a_from_one = greaterthanequal2tc(a, one);
+  const expr2tc beyond_a =
+    if2tc(get_bool_type(), a_from_one, not_below_a, not_above_a);
+  const expr2tc within_a =
+    if2tc(get_bool_type(), a_from_one, not_above_a, not_below_a);
+  const expr2tc shape = and2tc(
+    and2tc(
+      greaterthanequal2tc(m, number2(0.0)),
+      and2tc(
+        or2tc(not2tc(above_one), greaterthanequal2tc(m, down)),
+        or2tc(not2tc(below_one), lessthanequal2tc(m, up)))),
+    and2tc(
+      or2tc(less(y, 1.0), beyond_a),
+      or2tc(or2tc(less(y, 0.0), greater(y, 1.0)), within_a)));
+  assume(or2tc(
+    not2tc(regular),
+    and2tc(
       shape,
-      and_exprt(power_overflow(a, y, m), power_literal_exponent(a, y, m)))));
+      and2tc(
+        power_overflow(a, y, m), power_literal_exponent(a, exponent, m)))));
   return m;
-}
-
-// a^y overflows for a >= 1 < y once y * e_low >= 1025, and cannot while
-// y * e_high <= 1022, where 2^(e_low - 1) <= a < 2^e_high; likewise for
-// a < 1 and y < 0 with (1 / a)^-y.
-exprt bounded_math::power_overflow(
-  const exprt &a,
-  const exprt &y,
-  const exprt &m)
-{
-  const exprt high = binary_exponent(a, true);
-  const exprt low = binary_exponent(a, false);
-  const exprt neg_y = negated(y);
-  const exprt grows =
-    and_exprt(binary_relation_exprt(a, ">=", number(1.0)), greater(y, 0.0));
-  const exprt shrinks = and_exprt(less(a, 1.0), less(y, 0.0));
-  const exprt safe = or_exprt(
-    and_exprt(
-      grows,
-      binary_relation_exprt(
-        ieee_op("ieee_mul", y, high), "<=", number(1022.0))),
-    and_exprt(
-      shrinks,
-      binary_relation_exprt(
-        ieee_op("ieee_mul", neg_y, negated(low)), "<=", number(1022.0))));
-  const exprt sure = or_exprt(
-    and_exprt(
-      grows,
-      binary_relation_exprt(
-        ieee_op("ieee_mul", y, ieee_op("ieee_sub", low, number(1.0))),
-        ">=",
-        number(1025.0))),
-    and_exprt(
-      shrinks,
-      binary_relation_exprt(
-        ieee_op("ieee_mul", neg_y, negated(high)), ">=", number(1025.0))));
-  return and_exprt(
-    or_exprt(not_exprt(safe), finite(m)),
-    or_exprt(not_exprt(sure), is_infinite(m)));
-}
-
-// A literal exponent of 1 keeps |x|; 0.5 is sqrt and 2..8 in magnitude the
-// product (its reciprocal for a negative one), within the ulps of the
-// library plus the product's own rounding while the product stays normal.
-exprt bounded_math::power_literal_exponent(
-  const exprt &a,
-  const exprt &y,
-  const exprt &m)
-{
-  const std::optional<double> literal = literal_double(y);
-  if (!literal)
-    return true_exprt();
-  const double exponent = *literal;
-  if (exponent == 1.0)
-    return equality_exprt(m, a);
-  exprt product;
-  std::size_t steps = 0;
-  if (exponent == 0.5)
-  {
-    exprt root("ieee_sqrt", double_type());
-    root.copy_to_operands(a);
-    root.add("rounding_mode") =
-      symbol_exprt("c:@__ESBMC_rounding_mode", int_type());
-    product = std::move(root);
-    steps = 1;
-  }
-  else if (
-    exponent == std::floor(exponent) && std::fabs(exponent) >= 2 &&
-    std::fabs(exponent) <= 8)
-  {
-    steps = static_cast<std::size_t>(std::fabs(exponent));
-    product = a;
-    exprt::operandst exact;
-    for (std::size_t k = 1; k < steps; ++k)
-    {
-      const exprt next = ieee_op("ieee_mul", product, a);
-      exact.push_back(exact_product(product, a, next));
-      product = next;
-    }
-    // Every implementation returns a product it can represent exactly.
-    if (exponent > 0)
-      return or_exprt(
-        and_exprt(and_exprt(exact), equality_exprt(m, product)),
-        and_exprt(not_exprt(and_exprt(exact)), relative_to(product, m, steps)));
-    product = ieee_op("ieee_div", number(1.0), product);
-  }
-  else
-    return true_exprt();
-  return relative_to(product, m, steps);
-}
-
-// m within the library's ulps of `product`, which rounded `steps` times,
-// while the product stays normal.
-exprt bounded_math::relative_to(
-  const exprt &product,
-  const exprt &m,
-  std::size_t steps)
-{
-  const double tolerance =
-    ((2.0 * steps) + (2.0 * transcendental::max_ulps()) + 4.0) * 0x1p-53;
-  const exprt normal = and_exprt(
-    binary_relation_exprt(product, ">=", number(0x1p-1000)),
-    binary_relation_exprt(product, "<=", number(0x1p1000)));
-  const exprt radius = ieee_op("ieee_mul", product, number(tolerance));
-  return or_exprt(
-    not_exprt(normal),
-    between(
-      m,
-      ieee_op("ieee_sub", product, radius),
-      ieee_op("ieee_add", product, radius)));
 }
 
 // pow of two literals: math.* the C library's value and its errors, raised
@@ -971,27 +956,26 @@ exprt bounded_math::gamma_family(const std::string &function, const exprt &x)
   const exprt tiny_negative = and_exprt(
     binary_relation_exprt(x, "<", zero),
     binary_relation_exprt(x, ">", number(-5.5626846462680084e-309)));
-  const exprt pole =
-    and_exprt(binary_relation_exprt(x, "<=", zero), is_integral(x));
+  const expr2tc x2 = migrate_expr(x);
+  const exprt pole = migrate_expr_back(
+    and2tc(lessthanequal2tc(x2, number2(0.0)), is_integral(x2)));
   const exprt negative_infinity =
     and_exprt(is_infinite(x), binary_relation_exprt(x, "<", zero));
   const exprt between_poles = fresh("$math$", nil_exprt());
-  const exprt finite =
-    not_exprt(or_exprt(is_nan(between_poles), is_infinite(between_poles)));
+  const expr2tc value = migrate_expr(between_poles);
   // gamma only underflows to zero well below x = -170.
-  const exprt underflow = and_exprt(
-    binary_relation_exprt(x, "<", number(-170.0)),
-    equality_exprt(between_poles, zero));
+  const expr2tc underflow = and2tc(less(x2, -170.0), equal(value, 0.0));
   assume(
-    gamma ? and_exprt(
-              finite,
-              or_exprt(
+    gamma ? and2tc(
+              finite(value),
+              or2tc(
                 underflow,
-                if_exprt(
-                  even_floor(x),
-                  binary_relation_exprt(between_poles, ">", zero),
-                  binary_relation_exprt(between_poles, "<", zero))))
-          : finite);
+                if2tc(
+                  get_bool_type(),
+                  even_floor(x2),
+                  greater(value, 0.0),
+                  less(value, 0.0))))
+          : finite(value));
   const exprt result = if_exprt(
     is_nan(x),
     x,
@@ -1079,6 +1063,14 @@ void bounded_math::raise_math_errors(
 }
 
 void bounded_math::raise_if(
+  const expr2tc &condition,
+  const std::string &exception,
+  const std::string &message)
+{
+  raise_if(migrate_expr_back(condition), exception, message);
+}
+
+void bounded_math::raise_if(
   const exprt &condition,
   const std::string &exception,
   const std::string &message)
@@ -1103,4 +1095,9 @@ void bounded_math::assume(const exprt &condition)
   code_assumet assumption(condition);
   assumption.location() = converter_.get_location_from_decl(call_);
   converter_.add_instruction(assumption);
+}
+
+void bounded_math::assume(const expr2tc &condition)
+{
+  assume(migrate_expr_back(condition));
 }
