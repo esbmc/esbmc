@@ -5862,9 +5862,44 @@ made from the pointer: that is reported only if both are dropped (esbmc#14657). 
 
 Next: esbmc#14390 if esbmc#14797 does not land; then, by the survey of esbmc#14723, `get_mut_unchecked` of a slice or `str` (Ch26 and Ch27, 4 crates) and the `dyn` forms of the raw-pointer functions (24).
 
+### Challenges 23, 25 and 27: copies of a symbolic length with several targets (PR vrs/copy-several-targets)
+
+Status: done in this PR (`vrs/copy-several-targets`, esbmc#14797). Ranked first by the entry of esbmc#14645: 32 of the 180 crates of `scripts/vrs/any_length_vec_harnesses.py` stopped at a copy whose
+destination may be one of several heap arrays (esbmc#14390). The entry of esbmc#14739 names the same fallback for the 18 `make_mut` crates of `Arc`.
+
+**The obstacle fixed here, in shared code.** symex modelled a copy of a symbolic length only if each pointer had one target, and otherwise unwound a loop over the bytes. It now assigns each destination under
+its own guard, and the byte comes from the source that the pointer refers to. The buffer of a grown `Vec` was a dangling address first, so its value set also has a target without a name; a
+copy through such a pointer fails the bounds check unless it refers to one of the arrays.
+
+Measured 2027-01-02 on ESBMC 9.0.3, master `692975710` with and without this PR, Linux x86_64, LLVM 18.1.3, Rust `nightly-2026-05-01`, Bitwuzla 0.9.0, Z3 4.13.3, verify-rust-std `583ec8f9c776` (unchanged,
+nothing is copied). `esbmc main.rs --bitwuzla` or `--z3`, 7 GB, 4 jobs (2 for Z3):
+
+| Crates, limit | Master, Bitwuzla | This PR, Bitwuzla | This PR, Z3 |
+|---|---|---|---|
+| all 180 of Ch17, 23, 24, 25, 30 s: expected verdict | 132 (73.3%) | 158 (87.8%) | not run |
+| the 32 that stopped at the copy, 30 s: expected verdict | 0 | 25 (78.1%) | 2 (6.3%) |
+| `Arc::make_mut` of `u8` (Ch27), 6 crates, 120 s | not run | 6 (100%), at most 70.3 s | not run |
+| wrong verdict or rejected | 0 | 0 | 0 |
+
+The other crates have no verdict in the limit. No crate that had a verdict on master lost it. The results for any length rest on Bitwuzla alone. CBMC was not run on these crates: its `memcpy` of a symbolic count
+loses elements that are not bytes (see the entry of esbmc#14614). The 12 `make_mut` crates of `Arc` for `u32` and `i64` have none in 25 s and were not run longer.
+
+**What stops the 22 under Bitwuzla.** `make_contiguous` of `VecDeque` (4) and `resize` to a shorter length (4) as in the entry of esbmc#14645. For the other 14 the copy is no longer the obstacle:
+`insert`, `remove` and `rotate_left` of `VecDeque`, `insert` and `remove` of `Vec`, `drain` of a middle range and `extend_from_within`. One of `extend_from_within` and one of `VecDeque::insert` were traced, and both reach the solver.
+
+**What is proved** (Bitwuzla), **with no bound on the loops and any length up to a quarter of the largest allocation**, for slices of zeros and one arbitrary value: `append` and `extend_from_slice` of `Vec`, and
+`append`, `push_back` and `push_front` of `VecDeque`, for `u8` and `u32`; `Vec::insert` and `Arc::make_mut` for `u8`. They keep the length and the elements and have no undefined behaviour that ESBMC checks.
+**What is not.** A `Vec` with more than one value that is not zero, a generic `T`, elements with drop glue, and the 22. The functions have no contract annotations. No challenge is solved: a submission needs
+contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
+
+**Found on the way.** A `memcpy` through a pointer with one named target, or of a constant length, is proved wrongly where the pointer refers to an object that the value set does not name (esbmc#14800, on master
+too, and in C). Still open from esbmc#14390: a struct as the destination, and `memset` with two targets.
+
+Next: esbmc#14800, a wrong verdict. Then the copy out of the struct buffer in `ptr_rotate_memmove` (`make_contiguous`, 4 crates), which is the struct case of esbmc#14390, and the loop of `extend_with` (`resize`, 4).
+
 ### Challenges 26 and 27: `get_mut_unchecked` of slices and `str` (PR vrs/rc-arc-get-mut-unchecked-slice)
 
-Status: done in this PR (`vrs/rc-arc-get-mut-unchecked-slice`, esbmc#14821). Named next by the entry of esbmc#14808. esbmc#14390, ranked first there, and esbmc#14800, found by it, are named by the open esbmc#14797.
+Status: done in this PR (`vrs/rc-arc-get-mut-unchecked-slice`, esbmc#14821). Named next by the entry of esbmc#14808. esbmc#14390, ranked first there, was addressed in part by esbmc#14797, which found esbmc#14800.
 
 `Rc::get_mut_unchecked` and `Arc::get_mut_unchecked` are in the lists of unsafe functions of the two challenges. They take a `T: ?Sized` and were rejected for a slice or a `str`; alloc's own bodies run now. Their
 contract wants every other pointer to the value to have its exact type, and std's example of a breach is a write of bytes to an `Rc<[u8]>` made from an `Rc<str>`. ESBMC does not check that a `str` is UTF-8 when it is
@@ -5888,4 +5923,4 @@ that have a verdict (see `COVERAGE.md`).
 count stay, and there is no undefined behaviour that ESBMC checks. **What is not.** That no other borrow is active, a `dyn` and a struct with a slice tail, which stay rejected, and a value with more than
 one element that is not zero. The functions have no contract annotations. No challenge is solved: a submission needs contracts and harnesses in `alloc`, run by the ESBMC `--binary` workflow, as for Challenge 30.
 
-Next: esbmc#14800, a wrong verdict, once esbmc#14797 has landed; then, by the survey of esbmc#14723, the `dyn` forms of the raw-pointer functions (Ch26, Ch27 and Ch29, 24 crates).
+Next: esbmc#14800, a wrong verdict; then, by the survey of esbmc#14723, the `dyn` forms of the raw-pointer functions (Ch26, Ch27 and Ch29, 24 crates).

@@ -25,10 +25,8 @@ static expr2tc normalize_negative_index(const exprt &index, const exprt &len)
 
 static expr2tc index_out_of_range(const expr2tc &position, const exprt &len)
 {
-  const expr2tc len2 = build_typecast2(len, signed_size_type2());
-  return or2tc(
-    lessthan2tc(position, gen_zero(position->type)),
-    greaterthanequal2tc(position, len2));
+  return build_out_of_range2(
+    position, build_typecast2(len, signed_size_type2()));
 }
 
 // The position \p index reads in a list of length \p len, in a signed type.
@@ -249,19 +247,11 @@ exprt python_list::build_list_at_call(
     // the error, matching CPython and the negative-index path. Unsigned
     // indices other than source subscripts (loop counters) early-return above
     // without a bounds call, so the hot path is unaffected.
-    expr2tc oob = index_out_of_range(position, size);
-
-    exprt raise = converter_.get_exception_handler().gen_exception_raise(
-      "IndexError", "list index out of range");
-    codet throw_code("expression");
-    throw_code.operands().push_back(raise);
-
-    code_ifthenelset guard;
-    guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = std::move(throw_code);
-    guard.location() = location;
-    guard.location().property("skipped");
-    converter_.add_instruction(guard);
+    converter_.emit_guarded_raise(
+      index_out_of_range(position, size),
+      "IndexError",
+      "list index out of range",
+      location);
   }
 
   // Use the converted expression directly in the call
@@ -827,19 +817,11 @@ exprt python_list::index_bool_mask_rows(
 
   if (!config.options.get_bool_option("no-bounds-check"))
   {
-    expr2tc oob = index_out_of_range(position, count_member);
-
-    exprt raise = converter_.get_exception_handler().gen_exception_raise(
-      "IndexError", "index out of range for boolean-mask row selection");
-    codet throw_code("expression");
-    throw_code.operands().push_back(raise);
-
-    code_ifthenelset guard;
-    guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = std::move(throw_code);
-    guard.location() = location;
-    guard.location().property("skipped");
-    converter_.add_instruction(guard);
+    converter_.emit_guarded_raise(
+      index_out_of_range(position, count_member),
+      "IndexError",
+      "index out of range for boolean-mask row selection",
+      location);
   }
 
   return build_index(rows_member, converted_index, row_type);
@@ -1320,21 +1302,11 @@ exprt python_list::resolve_fixed_axis_index(
 
   if (!config.options.get_bool_option("no-bounds-check"))
   {
-    expr2tc oob = or2tc(
-      lessthan2tc(normalized, gen_zero(signed_t2)),
-      greaterthanequal2tc(normalized, len2));
-
-    exprt raise = converter_.get_exception_handler().gen_exception_raise(
-      "IndexError", "index is out of bounds for axis " + std::to_string(axis));
-    codet throw_code("expression");
-    throw_code.operands().push_back(raise);
-
-    code_ifthenelset guard;
-    guard.cond() = migrate_expr_back(oob);
-    guard.then_case() = std::move(throw_code);
-    guard.location() = location;
-    guard.location().property("skipped");
-    converter_.add_instruction(guard);
+    converter_.emit_guarded_raise(
+      build_out_of_range2(normalized, len2),
+      "IndexError",
+      "index is out of bounds for axis " + std::to_string(axis),
+      location);
   }
 
   return build_typecast(migrate_expr_back(normalized), size_type());
@@ -3412,6 +3384,25 @@ void python_list::emit_slice_zero_step_raise(
   converter_.add_instruction(throw_code);
 }
 
+void python_list::wrap_negative_index(
+  const symbolt &index,
+  const expr2tc &length,
+  const locationt &location)
+{
+  const expr2tc index2 = symbol_expr2tc(index);
+  code_assignt wrap(
+    build_symbol(index),
+    migrate_expr_back(add2tc(index2->type, index2, length)));
+  wrap.location() = location;
+
+  code_ifthenelset guard;
+  guard.cond() = migrate_expr_back(lessthan2tc(index2, gen_zero(index2->type)));
+  guard.then_case() = std::move(wrap);
+  guard.location() = location;
+  guard.location().property("skipped");
+  converter_.add_instruction(guard);
+}
+
 // Normalizes a logical (possibly negative) numpy-view index against
 // `length`, raises IndexError if still out of bounds after normalizing, and
 // scales the result by `stride` (a view's indices are logical (0..length),
@@ -3452,39 +3443,13 @@ exprt python_list::normalize_and_scale_index(
   idx_init.location() = loc;
   converter_.add_instruction(idx_init);
 
-  const exprt &view_len = length;
-  exprt idx_lt_zero =
-    build_less_than(build_symbol(idx_sym), from_integer(0, ll_type));
-  code_assignt normalize(
-    build_symbol(idx_sym), build_add(build_symbol(idx_sym), view_len, ll_type));
-  normalize.location() = loc;
-
-  code_ifthenelset normalize_guard;
-  normalize_guard.cond() = std::move(idx_lt_zero);
-  normalize_guard.then_case() = std::move(normalize);
-  normalize_guard.location() = loc;
-  normalize_guard.location().property("skipped");
-  converter_.add_instruction(normalize_guard);
-
-  const type2tc ll_type2 = get_int64_type();
-  const expr2tc idx2 = symbol_expr2tc(idx_sym);
-  expr2tc len2;
-  migrate_expr(view_len, len2);
-  expr2tc still_negative = lessthan2tc(idx2, gen_zero(ll_type2));
-  expr2tc past_end = greaterthanequal2tc(idx2, len2);
-
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "IndexError", "index is out of bounds for numpy view");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
-  throw_code.location() = loc;
-
-  code_ifthenelset oob_guard;
-  oob_guard.cond() = migrate_expr_back(or2tc(still_negative, past_end));
-  oob_guard.then_case() = std::move(throw_code);
-  oob_guard.location() = loc;
-  oob_guard.location().property("skipped");
-  converter_.add_instruction(oob_guard);
+  const expr2tc len2 = migrate_expr(length);
+  wrap_negative_index(idx_sym, len2, loc);
+  converter_.emit_guarded_raise(
+    build_out_of_range2(symbol_expr2tc(idx_sym), len2),
+    "IndexError",
+    "index is out of bounds for numpy view",
+    loc);
 
   exprt scaled = stride == from_integer(1, ll_type)
                    ? build_symbol(idx_sym)
@@ -6007,22 +5972,24 @@ exprt python_list::handle_index_access(
   if (is_char_array)
   {
     const typet ll_type = signedbv_typet(64);
+    const type2tc ll_type2 = get_int64_type();
     const locationt loc = converter_.get_location_from_decl(list_value_);
     const bool by_codepoint = converter_.has_non_ascii_str_literal();
     const exprt text =
       converter_.get_string_handler().get_array_base_address(array);
 
     // Logical string length excludes the null terminator
-    const exprt str_len =
+    const expr2tc str_len =
       by_codepoint
-        ? build_typecast(
+        ? build_typecast2(
             build_call_expr(
               irep_idt("c:@F@__python_str_codepoint_len"), size_type(), {text}),
-            ll_type)
-        : build_sub(
-            build_typecast(to_array_type(resolved_array_type).size(), ll_type),
-            from_integer(1, ll_type),
-            ll_type);
+            ll_type2)
+        : sub2tc(
+            ll_type2,
+            build_typecast2(
+              to_array_type(resolved_array_type).size(), ll_type2),
+            gen_one(ll_type2));
 
     symbolt &idx_sym = converter_.create_tmp_symbol(
       list_value_, "$str_idx$", ll_type, gen_zero(ll_type));
@@ -6034,16 +6001,7 @@ exprt python_list::handle_index_access(
     idx_init.location() = loc;
     converter_.add_instruction(idx_init);
 
-    // A negative index counts from the end: idx += len(s)
-    const exprt is_negative = build_less_than(idx, from_integer(0, ll_type));
-    code_assignt normalize(idx, build_add(idx, str_len, ll_type));
-    normalize.location() = loc;
-    code_ifthenelset norm_guard;
-    norm_guard.cond() = is_negative;
-    norm_guard.then_case() = std::move(normalize);
-    norm_guard.location() = loc;
-    norm_guard.location().property("skipped");
-    converter_.add_instruction(norm_guard);
+    wrap_negative_index(idx_sym, str_len, loc);
 
     exprt raise = converter_.get_exception_handler().gen_exception_raise(
       "IndexError", "string index out of range");
@@ -6051,7 +6009,8 @@ exprt python_list::handle_index_access(
     throw_code.operands().push_back(raise);
 
     code_ifthenelset guard;
-    guard.cond() = build_or(is_negative, build_greater_equal(idx, str_len));
+    guard.cond() =
+      migrate_expr_back(build_out_of_range2(symbol_expr2tc(idx_sym), str_len));
     guard.then_case() = std::move(throw_code);
     if (!list_value_.value("esbmc_in_bounds", false))
       converter_.add_instruction(guard);
@@ -6114,48 +6073,18 @@ exprt python_list::handle_index_access(
     converter_.add_instruction(idx_init);
 
     // --- 3. Normalize negative index: if (idx < 0) idx += (ll)len ---
-    // ($str_idx$ and the 0 literal are both ll_type — same width)
-    exprt idx_lt_zero =
-      build_less_than(build_symbol(idx_sym), from_integer(0, ll_type));
-
-    exprt idx_plus_len = build_add(
-      build_symbol(idx_sym),
-      build_typecast(build_symbol(len_sym), ll_type),
-      ll_type);
-
-    code_assignt normalize(build_symbol(idx_sym), idx_plus_len);
-    normalize.location() = loc;
-
-    code_ifthenelset norm_guard;
-    norm_guard.cond() = std::move(idx_lt_zero);
-    norm_guard.then_case() = std::move(normalize);
-    norm_guard.location() = loc;
-    norm_guard.location().property("skipped");
-    norm_guard.location().property("skipped");
-    converter_.add_instruction(norm_guard);
+    const expr2tc len2 = typecast2tc(get_int64_type(), symbol_expr2tc(len_sym));
+    wrap_negative_index(idx_sym, len2, loc);
 
     // --- 4. OOB check: if (idx < 0 || idx >= (ll)len) raise IndexError ---
-    // V.3: built in IREP2, back-migrated for the legacy code_ifthenelset.
-    const type2tc oob_llt = get_int64_type();
-    const expr2tc oob_idx = symbol_expr2tc(idx_sym);
-    const expr2tc oob_len = build_typecast2(build_symbol(len_sym), oob_llt);
-    expr2tc still_neg = lessthan2tc(oob_idx, gen_zero(oob_llt));
-    expr2tc idx_ge_len = greaterthanequal2tc(oob_idx, oob_len);
-
-    exprt raise = converter_.get_exception_handler().gen_exception_raise(
-      "IndexError", "string index out of range");
-    codet throw_code("expression");
-    throw_code.operands().push_back(raise);
-
-    code_ifthenelset oob_guard;
-    oob_guard.cond() = migrate_expr_back(or2tc(still_neg, idx_ge_len));
-    oob_guard.then_case() = std::move(throw_code);
-    oob_guard.location() = loc;
-    oob_guard.location().property("skipped");
     // A lowered for-loop over a str reads below its code-point length, which
     // never exceeds its byte length (#10259).
     if (!list_value_.value("esbmc_in_bounds", false))
-      converter_.add_instruction(oob_guard);
+      converter_.emit_guarded_raise(
+        build_out_of_range2(symbol_expr2tc(idx_sym), len2),
+        "IndexError",
+        "string index out of range",
+        loc);
 
     // --- 5. __python_str_slice(array, idx, idx+1, 1) ---
     // idx is now a normalized, in-bounds positive index; the slice helper
@@ -6237,6 +6166,7 @@ exprt python_list::guard_bytes_param_index(
   idx_init.location() = loc;
   converter_.add_instruction(idx_init);
 
+  // Not wrap_negative_index(): that would give the assignment a location.
   code_ifthenelset norm_guard;
   norm_guard.cond() = build_less_than(idx, from_integer(0, ll_type));
   norm_guard.then_case() = code_assignt(idx, build_add(idx, len, ll_type));
@@ -6244,18 +6174,11 @@ exprt python_list::guard_bytes_param_index(
   norm_guard.location().property("skipped");
   converter_.add_instruction(norm_guard);
 
-  exprt raise = converter_.get_exception_handler().gen_exception_raise(
-    "IndexError", "index out of range");
-  codet throw_code("expression");
-  throw_code.operands().push_back(raise);
-  code_ifthenelset oob_guard;
-  oob_guard.cond() = build_or(
-    build_less_than(idx, from_integer(0, ll_type)),
-    build_greater_equal(idx, len));
-  oob_guard.then_case() = std::move(throw_code);
-  oob_guard.location() = loc;
-  oob_guard.location().property("skipped");
-  converter_.add_instruction(oob_guard);
+  converter_.emit_guarded_raise(
+    build_out_of_range2(symbol_expr2tc(idx_sym), symbol_expr2tc(len_sym)),
+    "IndexError",
+    "index out of range",
+    loc);
 
   return idx;
 }
