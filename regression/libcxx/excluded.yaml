@@ -1187,6 +1187,8 @@
   tests:
     - containers/unord/unord.map/unord.map.cnstr/assign_copy.addressof.compile.pass.cpp
     - containers/unord/unord.map/unord.map.cnstr/assign_move.addressof.compile.pass.cpp
+    - containers/unord/unord.map/unord.map.modifiers/erase_const_iter.addressof.compile.pass.cpp
+    - containers/unord/unord.map/unord.map.modifiers/erase_range.addressof.compile.pass.cpp
     - containers/unord/unord.map/unord.map.swap/swap.addressof.compile.pass.cpp
     - containers/unord/unord.multimap/unord.multimap.cnstr/assign_copy.addressof.compile.pass.cpp
 
