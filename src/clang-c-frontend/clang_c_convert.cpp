@@ -988,6 +988,8 @@ bool clang_c_convertert::get_function(
   // Save old_functionDecl, to be restored at the end of this method
   const clang::FunctionDecl *old_functionDecl = current_functionDecl;
   current_functionDecl = &fd;
+  // The body of a lambda in a default argument has its own locations.
+  llvm::SaveAndRestore<const clang::Expr *> own_locations(default_use, nullptr);
 
   // TODO: use fd.isMain to flag and check the flag on clang_c_adjust_expr
   // to saner way to add argc/argv/envp
@@ -4283,7 +4285,7 @@ bool clang_c_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
 
     const clang::SourceLocExpr &loc =
       static_cast<const clang::SourceLocExpr &>(stmt);
-    clang::APValue value = loc.EvaluateInContext(*ASTContext, nullptr);
+    clang::APValue value = loc.EvaluateInContext(*ASTContext, default_use);
 
     /* An APValue represents some constant. For constants derived from source
      * locations, it could either be a string (file / function name) or an int

@@ -1032,6 +1032,8 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CXXDefaultArgExpr &cxxdarg =
       static_cast<const clang::CXXDefaultArgExpr &>(stmt);
 
+    llvm::SaveAndRestore<const clang::Expr *> use(
+      default_use, enter_default(cxxdarg));
     if (get_expr(*cxxdarg.getExpr(), new_expr))
       return true;
 
@@ -1043,6 +1045,8 @@ bool clang_cpp_convertert::get_expr(const clang::Stmt &stmt, exprt &new_expr)
     const clang::CXXDefaultInitExpr &cxxdie =
       static_cast<const clang::CXXDefaultInitExpr &>(stmt);
 
+    llvm::SaveAndRestore<const clang::Expr *> use(
+      default_use, enter_default(cxxdie));
     default_init_function.push_back(current_functionDecl);
     const bool failed =
       get_expr(elided_copy_source(*cxxdie.getExpr()), new_expr);
@@ -2837,6 +2841,12 @@ bool clang_cpp_convertert::get_member_initializer(
   const typet &member_type,
   exprt &rhs)
 {
+  // member_result_object peels the use of a default member initializer.
+  llvm::SaveAndRestore<const clang::Expr *> use(
+    default_use,
+    llvm::isa<clang::CXXDefaultInitExpr>(member_init)
+      ? enter_default(member_init)
+      : default_use);
   const clang::Expr &init = member_result_object(member_init);
   const auto *ctor_expr = llvm::dyn_cast<clang::CXXConstructExpr>(&init);
   if (

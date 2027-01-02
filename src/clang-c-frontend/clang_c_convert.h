@@ -133,6 +133,17 @@ protected:
    *  automatic, not static. */
   bool in_ctor_initializer = false;
 
+  /** The use of a default argument or default member initializer that is being
+   *  converted, the outermost one: __builtin_LINE() and the like in it name
+   *  the place of the use ([support.srcloc.cons]). */
+  const clang::Expr *default_use = nullptr;
+
+  /** What `default_use` is while `use` is converted. */
+  const clang::Expr *enter_default(const clang::Expr &use) const
+  {
+    return default_use ? default_use : &use;
+  }
+
   /** A block-scope VLA's size, bound to a local just before its declarator
    *  (C11 6.7.6.2p5, 6.7.8p3). Keyed by clang's size expression, which every
    *  expression typed by that declarator shares. */
