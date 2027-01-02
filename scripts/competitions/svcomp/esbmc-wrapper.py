@@ -799,6 +799,39 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
   return res if keep else None
 
 
+# An unreach-call task first looks for a violation at k = 1 and 2. The main run
+# steps from 1 to 3, and at k = 3 a driver's nested loops can use up the memory
+# although the error is reachable at k = 2. Wall-clock seconds, at most a sixth of
+# the time limit, and memory cap.
+SMALL_BOUNDS_TIMEOUT = 60
+SMALL_BOUNDS_MEMLIMIT = "4g"
+SMALL_BOUNDS_STEPS = "--k-step 1 --max-k-step 2 "
+# --falsification prunes guards by intervals during symex, k-induction does not.
+SMALL_BOUNDS_SEARCH = "--falsification --no-interval-symex-guard "
+
+
+def violated_at_small_bounds(command_line, strat, prop, benchmark, witness, witness_path,
+                             time_limit):
+  """Whether an unreach-call violation is found at k = 1 or 2, solving one claim
+  at a time. Nothing else the run answers counts. A program with threads is left
+  out, as a per-claim run goes on to further interleavings, and a dry run prints
+  the main command."""
+  if (prop != Property.reach or witness_path or "--k-induction " not in command_line
+      or (args and args.dry_run)
+      or check_if_benchmark_contains_pthread(benchmark)):
+    return False
+  # --unlimited-k-steps would override --max-k-step.
+  command_line = (command_line.replace(strategy_flags(strat), SMALL_BOUNDS_SEARCH)
+                  .replace("--k-step 2 --unlimited-k-steps ", SMALL_BOUNDS_STEPS)
+                  + PER_CLAIM_FLAGS + "--memlimit " + SMALL_BOUNDS_MEMLIMIT + " ")
+  output = run(command_line, min(SMALL_BOUNDS_TIMEOUT, time_limit // 6))
+  violated = parse_result(output.decode(), prop) == Result.fail_reach
+  rename_per_claim_witness(witness)
+  if not violated:
+    settle_memory_witness(witness, keep=False)
+  return violated
+
+
 def confirmed_by_integer_encoding(esbmc_command_line, the_output, prop, elapsed):
   """Does a --ir re-run violate the same property at the same file and line?
 
@@ -1375,6 +1408,9 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
                                 witness_path, time_limit)
   if result:
     return result
+  if violated_at_small_bounds(esbmc_command_line, strat, prop, benchmark,
+                              witness_name(benchmark, esbmc_ci), witness_path, time_limit):
+    return Result.fail_reach
   result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
                                      witness_name(benchmark, esbmc_ci), witness_path)
   if result:

@@ -2053,15 +2053,93 @@ VERIFICATION FAILED
 
     def test_other_runs_skip_it(self):
         _, calls, _ = self.run_wrapper(self.SUCCESSFUL, "", prop=self.REACH)
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertIn("--static-reachability-check", calls[0])
-        self.assertIn("--k-step 2 ", calls[1])
+        self.assertIn("--k-step 2 ", calls[2])
         _, calls, _ = self.run_wrapper("",
                                        self.DEREF,
                                        extra=("--witness", "witness.yml",
                                               "--validate-violation-witness"))
         self.assertEqual(len(calls), 1)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[0])
+
+
+class SmallBoundsRoundTest(unittest.TestCase):
+    """An unreach-call task looks for a violation at k = 1 and 2 before the main
+    run, and only a violation found there is kept."""
+
+    REACH = LeakFreeRoundTest.REACH
+    VIOLATION = """
+Violated property:
+  file task.c line 1 column 20 function main
+  reach_error
+
+VERIFICATION FAILED
+"""
+    SUCCESSFUL = "VERIFICATION SUCCESSFUL\n"
+
+    def run_wrapper(self, main, small, prop=REACH, **options):
+        """The verdict, the command lines and the witnesses when the small bounds
+        answer `small` and every other run answers `main`."""
+        return LeakFreeRoundTest().run_wrapper(main, main, prop=prop, per_claim=small, **options)
+
+    def test_a_violation_ends_the_task(self):
+        verdict, calls, witness = self.run_wrapper("", self.VIOLATION)
+        self.assertEqual(verdict, "FALSE_REACH")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--static-reachability-check", calls[0])
+        self.assertIn(wrapper.SMALL_BOUNDS_SEARCH, calls[1])
+        self.assertIn(wrapper.PER_CLAIM_FLAGS, calls[1])
+        self.assertIn(wrapper.SMALL_BOUNDS_STEPS, calls[1])
+        self.assertIn("--memlimit " + wrapper.SMALL_BOUNDS_MEMLIMIT, calls[1])
+        self.assertNotIn("--unlimited-k-steps", calls[1])
+        self.assertIn("G ! call(reach_error())", witness)
+
+    def test_no_other_answer_is_kept(self):
+        for small in (self.SUCCESSFUL, "ERROR: Timed out\n", "ERROR: Out of memory\n",
+                      "VERIFICATION UNKNOWN\n",
+                      self.VIOLATION.replace("reach_error", "unwinding assertion loop 1")):
+            verdict, calls, witness = self.run_wrapper("VERIFICATION UNKNOWN\n", small)
+            self.assertEqual(verdict, "Unknown")
+            self.assertEqual(len(calls), 3)
+            self.assertIn("--k-induction ", calls[2])
+            self.assertEqual(witness, "")
+
+    def test_other_runs_skip_it(self):
+        threaded = "int main() { pthread_create(0, 0, 0, 0); }\n"
+        violation = ("--witness", "witness.yml", "--validate-violation-witness")
+        correctness = ("--witness", "yml", "--validate-correctness-witness")
+        overflow = "CHECK( init(main()), LTL(G ! overflow) )\n"
+        cases = (("program", threaded), ("extra", violation), ("extra", correctness),
+                 ("prop", overflow), ("extra", ("-s", "incr")))
+        for name, value in cases:
+            _, calls, _ = self.run_wrapper("VERIFICATION UNKNOWN\n", self.VIOLATION,
+                                           **{name: value})
+            self.assertFalse(any(wrapper.SMALL_BOUNDS_STEPS in c for c in calls), value)
+
+    def test_it_takes_at_most_a_sixth_of_the_time_limit(self):
+        for limit, expected in ((900, wrapper.SMALL_BOUNDS_TIMEOUT), (30, 5)):
+            with mock.patch.object(wrapper, "run", return_value=b"") as run, \
+                    tempfile.NamedTemporaryFile(suffix=".c") as task:
+                wrapper.verify("kinduction", wrapper.Property.reach, 64, task.name,
+                               wrapper.esbmc_dargs, False, None, "violation", time_limit=limit)
+            rounds = [c.args[1] for c in run.call_args_list
+                      if wrapper.SMALL_BOUNDS_STEPS in c.args[0]]
+            self.assertEqual(rounds, [expected])
+
+    def test_a_dry_run_prints_the_main_command(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".c") as task, \
+                tempfile.NamedTemporaryFile("w", suffix=".prp") as prop:
+            prop.write(self.REACH)
+            prop.flush()
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
+            out = subprocess.run(
+                [sys.executable, script, "-n", "-p", prop.name, "-s", "kinduction", task.name],
+                capture_output=True,
+                text=True,
+                check=True).stdout
+        self.assertIn("--k-induction ", out)
+        self.assertNotIn(wrapper.SMALL_BOUNDS_STEPS, out)
 
 
 class StaticRaceCheckTest(unittest.TestCase):
