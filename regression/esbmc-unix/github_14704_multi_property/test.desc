@@ -1,0 +1,6 @@
+CORE
+main.c
+--loop-invariant-check --unwind 5 --incremental-context-bound --multi-property
+^The result within the current context bound is unknown$
+^Checking with context bound 2$
+^VERIFICATION UNKNOWN$
