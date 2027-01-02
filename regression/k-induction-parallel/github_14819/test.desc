@@ -1,0 +1,7 @@
+CORE
+main.c
+--k-induction-parallel --max-k-step 3
+\A(?![\s\S]*Results:[\s\S]*Results:)
+^Inductive process finished \(safety proven\)\.$
+^  PASSED +\[main\.assertion\.1\]  line 8  x is 1$[\s\S]*^Solution found by the inductive step \(k = 2\)$
+^VERIFICATION SUCCESSFUL$
