@@ -5,6 +5,7 @@
 #include <set>
 #include <vector>
 #include <irep2/irep2_guard.h>
+#include <irep2/irep2_utils.h>
 #include <util/lang/c_types.h>
 #include <util/irep/migrate.h>
 #include <util/base/prefix.h>
@@ -120,8 +121,8 @@ struct collected
   struct read
   {
     irep_idt sid;
-    expr2tc index;  // nil for a scalar
-    guard2tc guard; // condition under which the read is evaluated
+    expr2tc defined; // holds iff what is read has been written
+    guard2tc guard;  // condition under which the read is evaluated
   };
   std::vector<read> reads;        // one ASSERT per entry
   std::set<irep_idt> whole_flips; // shadow ids whose whole shadow flips true
@@ -178,10 +179,12 @@ void collect(
       return; // bare array name as r-value (rare/degenerate); skip
     // Two guards are not merged: `|=` reorders conjuncts, which would evaluate
     // `*p` ahead of the `p &&` that protects it.
+    expr2tc defined = symbol2tc(get_bool_type(), sid);
     if (std::none_of(out.reads.begin(), out.reads.end(), [&](const auto &r) {
-          return r.sid == sid && (r.guard.is_true() || r.guard == guard);
+          return r.defined == defined &&
+                 (r.guard.is_true() || r.guard == guard);
         }))
-      out.reads.push_back({sid, expr2tc(), guard});
+      out.reads.push_back({sid, defined, guard});
     return;
   }
 
@@ -202,7 +205,18 @@ void collect(
     if (!sid.empty() && is_array_type(by_sid.at(sid).type))
     {
       collect(i.index, false, guard, shadows, by_sid, out);
-      out.reads.push_back({sid, i.index, guard});
+      // An out-of-range read is a bounds violation, and the shadow has no
+      // element to consult for it (#14662).
+      const type2tc &shadow_t = by_sid.at(sid).type;
+      const type2tc &index_t = i.index->type;
+      guard2tc in_range = guard;
+      in_range.add(greaterthanequal2tc(i.index, gen_zero(index_t)));
+      in_range.add(lessthan2tc(
+        i.index, typecast2tc(index_t, to_array_type(shadow_t).array_size)));
+      out.reads.push_back(
+        {sid,
+         index2tc(get_bool_type(), symbol2tc(shadow_t, sid), i.index),
+         in_range});
       return;
     }
     break; // not a tracked array
@@ -240,17 +254,30 @@ void collect(
     return;
   }
 
-  // A guard from the body may mention the bound variable, which means nothing
-  // outside the quantifier, so reads in the body take the quantifier's guard.
+  // The body is evaluated for every value of the bound variable, which is not
+  // the program variable of the same name. The body writes nothing, so an
+  // address taken there initialises nothing.
   case expr2t::forall_id:
   case expr2t::exists_id:
   {
-    const std::size_t outer_reads = out.reads.size();
-    expr->foreach_operand([&](const expr2tc &e) {
-      collect(e, lvalue_ctx, guard2tc(), shadows, by_sid, out);
-    });
-    for (std::size_t i = outer_reads; i < out.reads.size(); ++i)
-      out.reads[i].guard = guard;
+    const expr2tc &binder = *expr->get_sub_expr(0);
+    std::map<irep_idt, irep_idt> free_shadows = shadows;
+    free_shadows.erase(quantifier_bound_name(binder));
+
+    collected body;
+    collect(
+      *expr->get_sub_expr(1),
+      lvalue_ctx,
+      guard2tc(),
+      free_shadows,
+      by_sid,
+      body);
+    for (auto &[sid, defined, inner] : body.reads)
+    {
+      inner.guard_expr(defined);
+      out.reads.push_back(
+        {sid, forall2tc(get_bool_type(), binder, defined), guard});
+    }
     return;
   }
 
@@ -404,21 +431,10 @@ bool goto_check_uninit_vars::runOnFunction(
       t->function = it->function;
     };
 
-    for (auto &[sid, idx, guard] : co.reads)
+    for (auto &[sid, defined, guard] : co.reads)
     {
-      const shadow_record &rec = by_sid.at(sid);
-      expr2tc defined = symbol2tc(rec.type, sid);
-      if (!is_nil_expr(idx))
-      {
-        // An out-of-range read is a bounds violation, and the shadow has no
-        // element to consult for it (#14662).
-        guard.add(greaterthanequal2tc(idx, gen_zero(idx->type)));
-        guard.add(lessthan2tc(
-          idx, typecast2tc(idx->type, to_array_type(rec.type).array_size)));
-        defined = index2tc(get_bool_type(), defined, idx);
-      }
       guard.guard_expr(defined);
-      emit_assert(defined, rec);
+      emit_assert(defined, by_sid.at(sid));
     }
 
     while (!new_code.instructions.empty())
