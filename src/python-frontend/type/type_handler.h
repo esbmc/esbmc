@@ -298,7 +298,6 @@ public:
   /// gives that type, else empty. The type of a variable is not tracked per
   /// path, so one rebound to another type has none here.
   std::string get_stable_var_type(const std::string &var_name) const;
-  std::string get_annotation_type(const nlohmann::json &annotation) const;
   std::string get_var_classname(const nlohmann::json &value_node) const;
 
   /*

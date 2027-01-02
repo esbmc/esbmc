@@ -329,12 +329,8 @@ std::string type_handler::get_var_type(const std::string &var_name) const
   if (!ref.contains("annotation") || ref["annotation"].is_null())
     return std::string();
 
-  return get_annotation_type(ref["annotation"]);
-}
+  const auto &annotation = ref["annotation"];
 
-std::string
-type_handler::get_annotation_type(const nlohmann::json &annotation) const
-{
   // A simple `Alias = bytes`-style annotation names the alias, not the
   // builtin; dispatch decisions elsewhere (e.g. len()'s strlen-vs-
   // get_object_size choice, builder.cpp) key off the builtin name.
@@ -445,9 +441,12 @@ std::string type_handler::assigned_type(
       json_utils::is_class(callee, converter_.ast()))
       return callee;
   }
-  return stmt.value("_type", "") == "AnnAssign"
-           ? get_annotation_type(stmt["annotation"])
-           : "";
+  if (stmt.value("_type", "") != "AnnAssign")
+    return "";
+  // list[int] is a list; list | None has no name here, as it may be None.
+  const std::string annotated =
+    json_utils::get_annotation_type_name(stmt["annotation"]);
+  return annotated.substr(0, annotated.find('['));
 }
 
 /// Whether every binding of @p name under @p node gives it @p type. @p scope
