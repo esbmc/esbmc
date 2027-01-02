@@ -197,6 +197,12 @@ protected:
   /// loop to the unwinder.
   std::optional<std::vector<expr2tc>> written_targets(const loopst &loop);
 
+  /// Whether symex may find the target of a later write in a value of \p type:
+  /// a pointer, or an integer that the program may turn into one.
+  bool holds_target(const type2tc &type) const;
+  /// Whether some integer is cast to a pointer, once holds_target needs it.
+  mutable std::optional<bool> integers_become_pointers;
+
   /// Whether the havoc of \p loop, whose written_targets are \p targets, may
   /// take the target from a pointer with no claim to report the writes that
   /// are then lost, in this iteration or later.
