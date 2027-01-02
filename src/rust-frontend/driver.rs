@@ -914,9 +914,11 @@ impl<'tcx> Types<'tcx> {
             layout,
             niche,
             exact,
+            sole,
             ..
         }) = placed
         {
+            info.untagged = sole.unwrap_or_default();
             if exact {
                 info.length = layout.size.bytes();
                 info.offsets.insert(0, 0);
@@ -1111,6 +1113,8 @@ struct EnumLayout<'tcx> {
     exact: bool,
     // The type of a tag of its own; None if the tag is a niche.
     tag: Option<Ty<'tcx>>,
+    // The variant that has all the values of an enum without a tag, whose type is `()`.
+    sole: Option<usize>,
     niche: Option<NicheTag<'tcx>>,
     layout: ty::layout::TyAndLayout<'tcx>,
 }
@@ -1144,12 +1148,6 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
         return None;
     }
     let layout = tcx.layout_of(env.as_query_input(t)).ok()?;
-    let Variants::Multiple {
-        tag, tag_encoding, ..
-    } = &layout.variants
-    else {
-        return None;
-    };
     let mut exact = true;
     let mut payloads = Vec::new();
     for (index, variant) in def.variants().iter_enumerated() {
@@ -1163,6 +1161,23 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             payloads.push(index);
         }
     }
+    let (tag, tag_encoding) = match &layout.variants {
+        Variants::Multiple {
+            tag, tag_encoding, ..
+        } => (tag, tag_encoding),
+        // rustc lays the enum out as a struct of this variant's fields. Another
+        // variant has no values, and no field of it takes space.
+        Variants::Single { index } => {
+            return exact.then(|| EnumLayout {
+                exact,
+                tag: Some(tcx.types.unit),
+                sole: Some(index.as_usize()),
+                niche: None,
+                layout,
+            });
+        }
+        Variants::Empty => return None,
+    };
     let offset = layout.fields.offset(0);
     match tag_encoding {
         TagEncoding::Direct => {
@@ -1174,6 +1189,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
                 EnumLayout {
                     exact,
                     tag: Some(ty::layout::IntegerExt::to_ty(&tag, tcx, signed)),
+                    sole: None,
                     niche: None,
                     layout,
                 }
@@ -1222,6 +1238,7 @@ fn enum_layout<'tcx>(tcx: TyCtxt<'tcx>, t: Ty<'tcx>, depth: u32) -> Option<EnumL
             Some(EnumLayout {
                 exact,
                 tag: None,
+                sole: None,
                 niche: Some(NicheTag {
                     untagged: untagged_variant.as_usize(),
                     absent,
@@ -1270,12 +1287,13 @@ fn niche_field<'tcx>(
         | ty::FnPtr(..) => (offset.bytes() == 0).then(Vec::new)?,
         ty::Adt(def, _) if def.is_enum() => {
             let inner = enum_layout(tcx, t, 0)?;
-            if inner.layout.fields.offset(0) != offset {
-                return None;
-            }
-            match inner.niche {
-                Some(niche) => [vec![niche.untagged + 1], niche.path].concat(),
-                None => vec![0],
+            match (inner.sole, inner.niche) {
+                (Some(sole), _) => {
+                    [vec![sole + 1], niche_field(tcx, inner.layout, offset)?].concat()
+                }
+                _ if inner.layout.fields.offset(0) != offset => return None,
+                (_, Some(niche)) => [vec![niche.untagged + 1], niche.path].concat(),
+                _ => vec![0],
             }
         }
         ty::Adt(..) if has_model(tcx, t) => return None,
@@ -3416,7 +3434,8 @@ fn string_helper(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 .starts_with("std::slice::<impl [T]>::to_vec"))
 }
 // alloc's stable sorts of a slice and their closures: `sort`, `sort_by`,
-// `sort_by_key` and the `stable_sort` they share, which calls core's driftsort.
+// `sort_by_key` and the `stable_sort` they share, which calls core's driftsort,
+// and `sort_by_cached_key`, which sorts a `Vec` of the keys and indices.
 fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
     let def = tcx.typeck_root_def_id(def);
     tcx.crate_name(def.krate).as_str() == "alloc"
@@ -3426,6 +3445,7 @@ fn slice_sort_item(tcx: TyCtxt<'_>, def: DefId) -> bool {
                 "std::slice::<impl [T]>::sort"
                     | "std::slice::<impl [T]>::sort_by"
                     | "std::slice::<impl [T]>::sort_by_key"
+                    | "std::slice::<impl [T]>::sort_by_cached_key"
             ))
 }
 // `concat` and `join` of a slice, alloc's impls for slices of strings and of
