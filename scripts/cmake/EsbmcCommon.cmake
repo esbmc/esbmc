@@ -37,11 +37,13 @@ foreach(component filesystem system)
   endif()
 endforeach()
 
-# Enabled frontends, consumed as #ifdef by src/esbmc/globals.cpp,
-# src/c2goto/cprover_library.cpp and others.
+# Enabled frontends, consumed as #ifdef by src/esbmc and src/c2goto only. Kept
+# off esbmc_common: a definition there is on every compile command, so builds
+# with different frontends could not share a ccache.
+add_library(esbmc_frontends INTERFACE)
 foreach(frontend SOLIDITY JIMPLE PYTHON LD)
   if(ENABLE_${frontend}_FRONTEND)
-    target_compile_definitions(esbmc_common INTERFACE ENABLE_${frontend}_FRONTEND)
+    target_compile_definitions(esbmc_frontends INTERFACE ENABLE_${frontend}_FRONTEND)
   endif()
 endforeach()
 
