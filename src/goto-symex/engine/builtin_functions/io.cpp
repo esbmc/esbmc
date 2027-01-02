@@ -38,16 +38,29 @@ static expr2tc va_list_object(expr2tc ap)
   }
 }
 
+/// The operands of @p e when it is a call that takes a va_list, its last one,
+/// to print or to read input.
+static const std::vector<expr2tc> *va_list_call_operands(const expr2tc &e)
+{
+  if (is_code_printf2t(e) && takes_va_list(to_code_printf2t(e).kind))
+    return &to_code_printf2t(e).operands;
+  if (!is_code_function_call2t(e))
+    return nullptr;
+  const code_function_call2t &call = to_code_function_call2t(e);
+  return is_symbol2t(call.function) && !call.operands.empty() &&
+             !input_without_va_list(to_symbol2t(call.function).thename).empty()
+           ? &call.operands
+           : nullptr;
+}
+
 bool goto_symext::recover_va_list_args(
-  const code_printf2t &call,
+  const std::vector<expr2tc> &operands,
   size_t fmt_idx,
   std::list<expr2tc> &out)
 {
-  assert(takes_va_list(call.kind));
-
   // Every v* signature takes the va_list as its last operand, right after
   // the format string.
-  if (call.operands.size() != fmt_idx + 2)
+  if (operands.size() != fmt_idx + 2)
     return false;
 
   // The frontends model a va_list as an opaque token: under the clang
@@ -69,7 +82,7 @@ bool goto_symext::recover_va_list_args(
   if (frame.va_index == UINT_MAX || frame.va_cursor != frame.va_index)
     return false;
 
-  const expr2tc ap = va_list_object(call.operands[fmt_idx + 1]);
+  const expr2tc ap = va_list_object(operands[fmt_idx + 1]);
   // va_start on a struct member takes its address, which keeps the struct
   // unsplit, so a va_list in a split field was copied from another one.
   if (!is_symbol2t(ap) || art1->split_structs.is_field(to_symbol2t(ap).thename))
@@ -147,10 +160,9 @@ bool goto_symext::recover_va_list_args(
       if (is_nil_expr(e) || addr_taken)
         return;
       // A v* call reads its va_list operand, which x86_64 passes as &ap[0].
-      if (is_code_printf2t(e) && takes_va_list(to_code_printf2t(e).kind))
+      if (const std::vector<expr2tc> *const ops = va_list_call_operands(e))
       {
-        const std::vector<expr2tc> &ops = to_code_printf2t(e).operands;
-        std::for_each(ops.begin(), ops.end() - 1, scan);
+        std::for_each(ops->begin(), ops->end() - 1, scan);
         return;
       }
       if ((is_address_of2t(e)) && (is_symbol_named(va_list_object(e), ap_id)))
@@ -187,7 +199,7 @@ goto_symext::printf_args(const code_printf2t &call, size_t fmt_idx)
     call.kind == printf_kindt::VSPRINTF || call.kind == printf_kindt::VSNPRINTF)
   {
     std::list<expr2tc> recovered;
-    recover_va_list_args(call, fmt_idx, recovered);
+    recover_va_list_args(call.operands, fmt_idx, recovered);
     return {recovered.begin(), recovered.end()};
   }
   return {call.operands.begin() + fmt_idx + 1, call.operands.end()};
@@ -1062,7 +1074,8 @@ void goto_symext::symex_printf(const expr2tc &lhs, expr2tc &rhs)
   std::list<expr2tc> recovered_args;
   const bool va_recovered =
     args_behind_va_list &&
-    recover_va_list_args(to_code_printf2t(rhs), fmt_idx, recovered_args);
+    recover_va_list_args(
+      to_code_printf2t(rhs).operands, fmt_idx, recovered_args);
   const bool args_known = !args_behind_va_list || va_recovered;
   const bool printf_check =
     options.get_bool_option("printf-check") && args_known;
@@ -1592,6 +1605,40 @@ scanf_allocates(const scanf_conversion &conversion, const expr2tc &operand)
          is_pointer_type(to_pointer_type(operand->type).subtype);
 }
 
+expr2tc goto_symext::input_from_va_list(const code_function_call2t &call)
+{
+  const irep_idt &callee = to_symbol2t(call.function).thename;
+  const irep_idt direct = input_without_va_list(callee);
+  if (direct.empty() || call.operands.size() < 2)
+    return expr2tc();
+  const auto it = goto_functions.function_map.find(callee);
+  if (it != goto_functions.function_map.end() && it->second.body_available)
+    return expr2tc();
+
+  std::list<expr2tc> targets;
+  if (!recover_va_list_args(call.operands, call.operands.size() - 2, targets))
+    return expr2tc();
+  std::vector<expr2tc> operands(call.operands.begin(), call.operands.end() - 1);
+  operands.insert(operands.end(), targets.begin(), targets.end());
+  return code_function_call2tc(
+    call.ret, symbol2tc(call.function->type, direct), operands);
+}
+
+bool goto_symext::symex_modelled_call(const code_function_call2t &call)
+{
+  if (const expr2tc input = input_from_va_list(call); !is_nil_expr(input))
+  {
+    cur_state->source.pc++;
+    symex_input(to_code_function_call2t(input));
+    return true;
+  }
+  const std::string &id = to_symbol2t(call.function).thename.as_string();
+  if (!has_prefix(id, "c:@F@__builtin") || !run_builtin(call, id))
+    return false;
+  cur_state->source.pc++;
+  return true;
+}
+
 void goto_symext::symex_input(const code_function_call2t &func_call)
 {
   assert(is_symbol2t(func_call.function));
@@ -1601,12 +1648,12 @@ void goto_symext::symex_input(const code_function_call2t &func_call)
 
   if (func_name == "c:@F@scanf")
   {
-    assert(func_call.operands.size() >= 2 && "Wrong scanf signature");
+    assert(!func_call.operands.empty() && "Wrong scanf signature");
     fmt_idx = 0;
   }
   else if (func_name == "c:@F@fscanf" || func_name == "c:@F@sscanf")
   {
-    assert(func_call.operands.size() >= 3 && "Wrong fscanf/sscanf signature");
+    assert(func_call.operands.size() >= 2 && "Wrong fscanf/sscanf signature");
     fmt_idx = 1;
   }
   else

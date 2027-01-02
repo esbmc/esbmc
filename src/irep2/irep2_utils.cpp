@@ -74,6 +74,14 @@ bool mentions_symbol(const expr2tc &e, const irep_idt &id)
   return found;
 }
 
+irep_idt input_without_va_list(const irep_idt &function)
+{
+  const std::string &id = function.as_string();
+  if (id != "c:@F@vscanf" && id != "c:@F@vsscanf" && id != "c:@F@vfscanf")
+    return irep_idt();
+  return "c:@F@" + id.substr(std::size("c:@F@v") - 1);
+}
+
 bool contains_sideeffect(const expr2tc &e)
 {
   if (is_nil_expr(e))

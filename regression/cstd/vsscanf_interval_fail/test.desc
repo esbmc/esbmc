@@ -1,0 +1,5 @@
+CORE
+main.c
+--interval-analysis
+^  file .*main\.c line 18 column \d+ function main$
+^VERIFICATION FAILED$

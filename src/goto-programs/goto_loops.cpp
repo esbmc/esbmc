@@ -1000,12 +1000,14 @@ bool goto_loopst::compute_function_summary(
   if (!it->second.body_available)
   {
     // Under this option symex lets the call write globals and what pointers
-    // reach (#12005); an ESBMC intrinsic has its own model.
+    // reach (#12005); an ESBMC intrinsic has its own model. vsscanf writes
+    // through arguments that only symex can name.
     function_summaryt &summary = function_summary_cache[fname];
     summary.writes_through_pointer = summary.pointer_write_unresolvable =
       summary.unnamed_write =
-        config.options.get_bool_option("havoc-undefined-functions") &&
-        !has_prefix(id2string(fname), "c:@F@__ESBMC_");
+        (config.options.get_bool_option("havoc-undefined-functions") &&
+         !has_prefix(id2string(fname), "c:@F@__ESBMC_")) ||
+        !input_without_va_list(fname).empty();
     merge_summary(summary, out);
     return true;
   }

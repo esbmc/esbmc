@@ -607,18 +607,8 @@ void goto_symext::symex_step(reachability_treet &art)
       break;
     }
 
-    if (is_symbol2t(call.function))
-    {
-      const irep_idt &id = to_symbol2t(call.function).thename;
-      if (has_prefix(id.as_string(), "c:@F@__builtin"))
-      {
-        if (run_builtin(call, id.as_string()))
-        {
-          cur_state->source.pc++;
-          return;
-        }
-      }
-    }
+    if (is_symbol2t(call.function) && symex_modelled_call(call))
+      return;
 
     if (validate_witness)
     {

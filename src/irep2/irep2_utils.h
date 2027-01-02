@@ -369,6 +369,10 @@ inline bool is_lvalue(const expr2tc &e)
 /// Whether the symbol named @p id occurs in @p e.
 bool mentions_symbol(const expr2tc &e, const irep_idt &id);
 
+/// The input function that does what \p function does but takes its targets as
+/// arguments, as sscanf for vsscanf; empty for any other function.
+irep_idt input_without_va_list(const irep_idt &function);
+
 /// Whether @p e contains a sideeffect2t.
 bool contains_sideeffect(const expr2tc &e);
 

@@ -1,0 +1,6 @@
+CORE
+main.c
+--multi-property
+^  PASSED .*line 23  
+^  FAILED .*line 24  
+^VERIFICATION FAILED$

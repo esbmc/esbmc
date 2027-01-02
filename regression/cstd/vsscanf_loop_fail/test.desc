@@ -1,0 +1,5 @@
+CORE
+main.c
+--k-induction
+^  file .*main\.c line 19 column \d+ function main$
+^VERIFICATION FAILED$
