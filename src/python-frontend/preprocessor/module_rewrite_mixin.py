@@ -3,7 +3,7 @@ import copy
 from collections import Counter
 
 from preprocessor.arm_names import name_variables_per_arm
-from preprocessor.binding_sites import binding_sites, has_yield, names_in
+from preprocessor.binding_sites import binding_sites, has_yield, names_in, read_counts
 from preprocessor.bound_method_dispatch import _scope_nodes, dispatch_rebound_methods
 from preprocessor.bound_method_values import lower_method_values
 from preprocessor.builtin_arity import raise_for_wrong_argument_counts
@@ -787,8 +787,7 @@ class ModuleRewriteMixin:
         The function name must be bound once and only ever called directly,
         so no call goes unseen."""
         counts = Counter(name for n in ast.walk(node) for name in self._names_bound_by(n))
-        loads = Counter(n.id for n in ast.walk(node)
-                        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+        loads = read_counts(node)
         calls = {}
         for n in ast.walk(node):
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
