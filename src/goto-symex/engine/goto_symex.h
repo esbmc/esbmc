@@ -945,6 +945,10 @@ protected:
     const expr2tc &src_arg,
     const expr2tc &n_arg);
 
+  /** Whether the value set of @p ptr holds an unknown or invalid target, which
+   *  an INTERNAL dereference drops. */
+  bool has_unnamed_target(const expr2tc &ptr);
+
   /** An INTERNAL dereference drops an unknown or invalid target without a
    *  claim, so the memory builtins claim it themselves when @p ptr's value
    *  set holds one and @p n is nonzero. */
@@ -965,13 +969,48 @@ protected:
   /** Models a symbolic-length memcpy/memmove between byte arrays when one of
    *  them has a symbolic size, which memcpy_symbolic_length cannot bound: the
    *  destination becomes an array lambda reading the source over the range,
-   *  and the range is claimed to fit both objects (#11265). Returns false,
-   *  changing nothing, unless each pointer resolves to one byte array, besides
-   *  any zero-length objects (#14370), and the destination is writable. */
+   *  and the range is claimed to fit both objects (#11265). A pointer with
+   *  several targets selects one by its guard (#14390). Returns false,
+   *  changing nothing, unless each pointer resolves to byte arrays, besides
+   *  any zero-length objects (#14370), and the destinations are writable. */
   bool memcpy_dynamic(
     const expr2tc &dst_arg,
     const expr2tc &src_arg,
     const expr2tc &n);
+
+  /** The byte arrays a pointer may refer to, each with its renamed guard and
+   *  offset, and the offset and size of the one it does refer to. */
+  struct byte_arrayst
+  {
+    std::list<dereference_callbackt::internal_item> targets;
+    expr2tc offset;
+    expr2tc size;
+  };
+
+  /** Resolve @p ptr to distinct byte arrays of finite size. Where @p ptr
+   *  refers to a zero-length object beside them, or several of them do not
+   *  cover its value set, the size is 0; that takes @p check_bounds. Returns
+   *  false on any miss. */
+  bool resolve_byte_arrays(
+    const expr2tc &ptr,
+    bool check_bounds,
+    byte_arrayst &arrays);
+
+  /** The two assignments of memcpy_dynamic to one destination: a store for
+   *  each of @p nbytes bytes, or an array lambda. */
+  void copy_by_stores(
+    const dereference_callbackt::internal_item &dst,
+    const std::list<dereference_callbackt::internal_item> &sources,
+    const expr2tc &n,
+    uint64_t nbytes);
+  void copy_by_lambda(
+    const dereference_callbackt::internal_item &dst,
+    const std::list<dereference_callbackt::internal_item> &sources,
+    const expr2tc &n);
+
+  /** Whether an array lambda that later reads do not reduce can be encoded: it
+   *  takes a quantifier, and the array flattener cannot merge it. */
+  static bool encodes_array_lambdas(const optionst &options);
 
   /** Resolve @p ptr to a single fixed-size scalar or array object, giving
    *  the renamed, simplified byte @p offset into it (constant or not) and the
