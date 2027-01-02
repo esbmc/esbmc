@@ -715,6 +715,14 @@ PER_CLAIM_TIMEOUT = 30
 # file_operations::is_model_source
 MODEL_SOURCE = re.compile(r"^/esbmc-vfs/|c2goto/library")
 
+# valid-memsafety then runs all its checks with k = 1, 3, 7, 15, ...: a loop over
+# a buffer of some hundred bytes needs about ten rounds instead of a hundred. It
+# comes before the main run and does not replace it, because a large k can cost
+# more than the rounds it saves (#13693).
+DOUBLING_SEARCH = "--k-step 1 --k-step-factor 2 "
+DOUBLING_TIMEOUT = 120
+DOUBLING_MEMLIMIT = "4g"
+
 # unreach-call first looks for a violation at k = 1 and 2. The main run skips
 # k = 2, where a driver's event loop runs once, and at k = 3 the formula of a
 # large driver no longer fits in memory (#13249).
@@ -804,6 +812,21 @@ def verify_without_leak_check(command_line, prop, benchmark, witness, witness_pa
           and "\n  assertion " not in first_violation_text(COUNTEREXAMPLE.sub("", output)))
   settle_memory_witness(witness, keep)
   return res if keep else None
+
+
+def verify_memory_by_doubling_k(command_line, strat, prop, benchmark, witness_path,
+                                time_limit):
+  """The verdict of a valid-memsafety run that doubles k, or None. It drops no
+  check and keeps the unwinding assertions, so either answer counts. A dry run
+  prints the main command."""
+  if (prop != Property.memory or (args and args.dry_run) or witness_path
+      or strategy_flags(strat) not in command_line
+      or check_if_benchmark_contains_pthread(benchmark)):
+    return None
+  command_line = (command_line.replace("--k-step 2 ", DOUBLING_SEARCH)
+                  + "--memlimit " + DOUBLING_MEMLIMIT + " ")
+  res = parse_result(run(command_line, min(DOUBLING_TIMEOUT, time_limit // 4)).decode(), prop)
+  return res if res == Result.success or Result.is_fail(res) else None
 
 
 def violated_at_small_bound(command_line, strat, prop, benchmark, witness, witness_path,
@@ -1405,6 +1428,10 @@ def verify(strat, prop, arch, benchmark, dargs, esbmc_ci, witness_path, validate
     return result
   result = verify_without_leak_check(esbmc_command_line, prop, benchmark,
                                      witness_name(benchmark, esbmc_ci), witness_path)
+  if result:
+    return result
+  result = verify_memory_by_doubling_k(esbmc_command_line, strat, prop, benchmark,
+                                       witness_path, time_limit)
   if result:
     return result
   if violated_at_small_bound(esbmc_command_line, strat, prop, benchmark,

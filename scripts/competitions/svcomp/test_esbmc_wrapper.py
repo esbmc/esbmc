@@ -1920,26 +1920,37 @@ VERIFICATION FAILED
     GRAPHML = ('<data key="specification">'
                'CHECK( init(main()), LTL(G ! call(__VERIFIER_error())) )</data>\n')
 
-    def run_wrapper(self, first, second, prop=MEMSAFETY, extra=(), per_claim="",
-                    program="int main() { return 0; }\n"):
+    def run_wrapper(self,
+                    first,
+                    second,
+                    prop=MEMSAFETY,
+                    extra=(),
+                    per_claim="",
+                    program="int main() { return 0; }\n",
+                    doubling=None):
         """Run the wrapper on a stand-in esbmc that answers a run with the leak
-        check with `second`, a per-claim one with `per_claim` and any other with
-        `first`. A per-claim run tags its witnesses as ESBMC does."""
+        check with `second`, or with `doubling` if it doubles k, a per-claim one
+        with `per_claim` and any other with `first`. A per-claim run tags its
+        witnesses as ESBMC does."""
         with tempfile.TemporaryDirectory() as d:
             for name, text in (("first.out", first), ("second.out", second), ("task.prp", prop),
-                               ("task.c", program), ("yml", self.YAML),
-                               ("graphml", self.GRAPHML), ("per_claim.out", per_claim)):
+                               ("task.c", program), ("yml", self.YAML), ("graphml", self.GRAPHML),
+                               ("per_claim.out", per_claim),
+                               ("doubling.out", second if doubling is None else doubling)):
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(text)
             esbmc = os.path.join(d, "esbmc")
             with open(esbmc, "w", encoding="utf-8") as f:
-                f.write('#!/bin/sh\necho "$@" >> calls.log\n'
-                        'case "$*" in *--memory-leak-check*) cat second.out; exit ;;'
-                        ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
-                        ' *) out=first tag= ;; esac\n'
-                        'cat $out.out\n'
-                        'grep -q "VERIFICATION FAILED" $out.out || exit 0\n'
-                        'for e in yml graphml; do cp $e ${tag}witness.$e; done\n')
+                f.write(
+                    '#!/bin/sh\necho "$@" >> calls.log\n'
+                    'case "$*" in *"%s"*--memory-leak-check*) cat doubling.out; exit ;; esac\n' %
+                    wrapper.DOUBLING_SEARCH.strip() +
+                    'case "$*" in *--memory-leak-check*) cat second.out; exit ;;'
+                    ' *--multi-property*) out=per_claim tag=base-k12-0- ;;'
+                    ' *) out=first tag= ;; esac\n'
+                    'cat $out.out\n'
+                    'grep -q "VERIFICATION FAILED" $out.out || exit 0\n'
+                    'for e in yml graphml; do cp $e ${tag}witness.$e; done\n')
             os.chmod(esbmc, 0o755)
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "esbmc-wrapper.py")
             out = subprocess.run(
@@ -2014,13 +2025,14 @@ VERIFICATION FAILED
                                          per_claim="ERROR: SMT solver failed on 'c'\n" + self.DEREF)
         self.assertEqual(verdict, "TRUE")
 
-    def test_a_program_with_threads_has_no_per_claim_round(self):
+    def test_a_program_with_threads_has_only_the_first_and_the_main_run(self):
         verdict, calls, _ = self.run_wrapper("ERROR: Timed out\n",
                                              self.SUCCESSFUL,
                                              per_claim=self.DEREF,
                                              program="int main() { pthread_create(0, 0, f, 0); }\n")
         self.assertEqual(verdict, "TRUE")
         self.assertEqual(len(calls), 2)
+        self.assertIn("--k-step 2 ", calls[1])
 
     def test_a_proof_is_not_kept(self):
         verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK)
@@ -2028,8 +2040,24 @@ VERIFICATION FAILED
         self.assertEqual(len(calls), 2)
         self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[1])
         self.assertNotIn(wrapper.LEAK_FREE_SEARCH, calls[1])
-        self.assertIn("--k-step 2 ", calls[1])
-        self.assertNotIn("--memlimit", calls[1])
+
+    def test_a_round_that_doubles_k_comes_before_the_main_run(self):
+        for doubling, expected in ((self.SUCCESSFUL, "TRUE"), (self.DEREF, "FALSE_DEREF")):
+            verdict, calls, _ = self.run_wrapper("", self.LEAK, doubling=doubling)
+            self.assertEqual(verdict, expected)
+            self.assertIn(wrapper.DOUBLING_SEARCH, calls[-1])
+            self.assertIn(wrapper.LEAK_CHECK_FLAGS, calls[-1])
+            self.assertIn("--memlimit " + wrapper.DOUBLING_MEMLIMIT, calls[-1])
+
+    def test_the_main_run_follows_an_unanswered_round_that_doubles_k(self):
+        unwinding = self.VIOLATION.replace("dereference failure: %s", "unwinding assertion loop 1")
+        for doubling in ("ERROR: Timed out\n", "ERROR: Out of memory\n", "VERIFICATION UNKNOWN\n",
+                         unwinding):
+            verdict, calls, _ = self.run_wrapper(self.SUCCESSFUL, self.LEAK, doubling=doubling)
+            self.assertEqual(verdict, "FALSE_MEMTRACK")
+            self.assertEqual(len(calls), 3)
+            self.assertIn("--k-step 2 ", calls[2])
+            self.assertNotIn("--memlimit", calls[2])
 
     def test_a_violation_after_a_failed_assert_is_not_kept(self):
         failed_assert = self.VIOLATION.replace("dereference failure: %s", "assertion p")
