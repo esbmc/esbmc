@@ -129,6 +129,12 @@ A pointer the body reassigns is havocked too, so the invariant has to say where 
 points. After `p = p->next` the check can report a false alarm even for an exact
 invariant, because the havocked pointer has lost its targets.
 
+With `--no-pointer-check` or `--no-standard-checks` no claim would report a write
+through a pointer that lost its targets. In both modes the invariant of a loop that
+reassigns a pointer, other than one declared in its body, or writes an object that
+holds one is then not used: `the havoc may lose what a pointer points to, which needs
+pointer checks`.
+
 ### `--loop-invariant-check` — Havoc Abstraction Mode
 
 Applies the classic Hoare rule, replacing the annotated loop with:

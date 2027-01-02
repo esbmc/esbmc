@@ -499,10 +499,14 @@ static bool ends_at_violation(optionst &options, bool &any_violation_found)
 
 /// Whether the forward condition and inductive step may follow the base case:
 /// a proof needs the base case refuted, not merely left unviolated. A
-/// formula-only run decides no phase, so each still emits its formula.
+/// formula-only run decides no phase, so each still emits its formula. In one
+/// property table, a claim a weak loop invariant leaves unknown has its own
+/// row, so the others can still be proved.
 static bool may_follow_base_case(const optionst &options, const tvt &base_case)
 {
-  return base_case.is_false() || options.get_bool_option("smt-formula-only");
+  return base_case.is_false() || options.get_bool_option("smt-formula-only") ||
+         (options.get_bool_option("k-step-property-table") &&
+          options.get_bool_option("base-case-weak-invariant"));
 }
 
 // The bound after @p k: k * factor + inc. A base case at a bound covers every
@@ -1124,6 +1128,8 @@ int esbmc_parseoptionst::do_context_bound_deepening(
     return 6;
   }
 
+  const bool measures_coverage =
+    options.get_bool_option("coverage-measurement");
   options.set_option("suppress-bounded-success", true);
 
   for (int cb = 1; cb <= max_cb; ++cb)
@@ -1150,9 +1156,19 @@ int esbmc_parseoptionst::do_context_bound_deepening(
         "it",
         cb);
       options.set_option("suppress-bounded-success", false);
-      log_success("\nVERIFICATION SUCCESSFUL");
+      // The probes of a coverage run say nothing about the program's claims.
+      if (!measures_coverage)
+        log_success("\nVERIFICATION SUCCESSFUL");
       return 0;
     }
+  }
+
+  if (measures_coverage)
+  {
+    note_cov_incomplete(
+      "the run ended at --max-context-bound with thread schedules left; goals "
+      "that need more context switches were never explored");
+    return 0;
   }
 
   log_status(

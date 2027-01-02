@@ -13,7 +13,8 @@ times are indicative only.
 | step | content | state |
 |---|---|---|
 | A | this document and `scripts/om_loop_inventory.py` | merged, #14482 |
-| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | in review, #14694 |
+| 0h | the havoc of `--loop-invariant` misses writes through pointers (soundness) | merged, #14694 |
+| 0j | without pointer checks the invariant havoc loses later writes (soundness) | in review, branch `omi/lost-writes-no-pointer-check` |
 | 0 | library loops decide the inductive step (soundness) | merged, #14480 |
 | 0b | unknown pointer targets in the inductive step (soundness) | merged, #14514 |
 | 0d | claims on inserted instructions as hypotheses (soundness) | merged, #14568 |
@@ -24,6 +25,7 @@ times are indicative only.
 | 1 | no property checks on the entry condition k-induction assumes, and its tests in program order (1a) | written and measured, not opened; needs 0g, see §7 |
 | 2 | lockstep equalities, checked before the step assumes them | not started; needs 1 |
 | 3 | lockstep for pointers and for loops in callees | not started; needs 2 |
+| 0i | the inductive step of a loop bounded to one iteration (soundness) | in review, branch `omi/kind-single-iteration-entry` |
 | 4 | nested loops | not started; needs 2 |
 | 5 | evaluation (Phase C) and stop-or-continue decision | not started; needs 2 |
 
@@ -411,6 +413,26 @@ and a loop that calls its own function, which is now declined.
 - *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
   locals of a C++ function with a class parameter are not havocked (#9701).
 
+**Step 0j. Lost writes without pointer checks.** The havoc takes the target
+from every pointer it covers, and symex drops a write through a pointer without one.
+A pointer check reports that. Under `--no-pointer-check` or `--no-standard-checks` nothing did, so both
+schemas accepted `a[3] == 0` over `*p = 1; p++`, and lost writes after a loop that
+only moves a pointer. There, a loop is now declined when the havoc covers a pointer
+that outlives the iteration, or an object that holds one (`unchecked_*`).
+
+- *Cost.* A declined loop is unwound or left to k-induction. With `--no-pointer-check`
+  added to the annotated tests, five with long loops (`github_11995*`,
+  `github_13310_other_global`) go over 15 s, two of which found a bug before.
+- *Tried first.* Giving such a pointer its targets back keeps more invariants, but
+  misses a pointer that the loop moves and later code writes through, and the
+  snapshot of a `malloc` result aborts the encoding. Step 3 needs a complete version
+  of this, since SV-COMP runs reachability without pointer checks.
+- *Also fixed.* Since step 0h, a loop that writes what it allocates, `p = malloc(4);
+  *p = i`, aborted under `--loop-invariant`, as the havoc took the allocation for an
+  address.
+- *Still open.* An address kept in an integer, and a struct written through a pointer
+  to another member (#14721).
+
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume
 the entry condition of every user loop, and when no state satisfied one, no loop
@@ -562,6 +584,42 @@ true invariant fails in the combined mode.
 **Step 5. Evaluation.** A script with a fixed program list: feature on, feature
 off, plain k-induction, three runs each. If step 2 or 3 proves nothing in the
 regression suites or SV-COMP that step 1 does not, stop there and say so here.
+
+**Step 0i. Loops bounded to one iteration.** With `--k-induction --unwindset 2:1`
+this program was proved, although the claim fails for `n == 3`.
+`--k-induction-parallel`, `--loop-invariant` and `--unwindsetname main:0:1` gave the
+same verdict, and so did `--inductive-step --unwind 1`
+and, without an option, `__ESBMC_unroll(0)`:
+
+```c
+unsigned nondet_uint(void);
+int main(void)
+{
+  unsigned n = nondet_uint(), x = 0;
+  while (x < n)
+    x++;
+  __ESBMC_assert(x != 3, "");
+  return 0;
+}
+```
+
+The step starts in a state that enters the loop. Cut after one iteration, a loop
+tested at its head reaches neither its exit nor the next evaluation of the guard, so
+the step has nothing to refute. The step is now disabled when it cuts a loop at a bound of 1 without an
+unwinding assertion. The base case and the forward condition still run.
+
+- *Measured.* With `--unwindsetname main:0:1` added to the 490 tests of
+  `regression/k-induction` (8 s), master proves 25 tests that expect `FAILED` under
+  Bitwuzla and 24 under Z3; now none is proved.
+- *Cost.* Valid proofs are lost too, as the rule does not look at the shape of the
+  loop: a `do`-`while` does reach its exit in one iteration. A bound of 2 is enough.
+- *Not affected.* The transition-system extractor runs the step with `--unwind 1`,
+  but keeps the unwinding assertion and models the back edge itself.
+- *Tried first.* Dropping only the assumed entry condition is not enough: a loop
+  entered at its test never runs its body in the step
+  (`kind_single_iteration_past_head`).
+- *For step 1.* Its argument needs the iteration before the violation, and so a
+  bound of at least 2 for every loop. This step provides that.
 
 ## 8. Not covered
 
