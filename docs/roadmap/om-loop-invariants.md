@@ -402,8 +402,10 @@ and a loop that calls its own function, which is now declined.
   misses a pointer that the loop moves and later code writes through, and the
   snapshot of a `malloc` result aborts the encoding. Step 3 needs a complete version
   of this, since SV-COMP runs reachability without pointer checks.
-- *Still open.* `sprintf` in a loop writes a buffer that neither schema havocs, and
-  locals of a C++ function with a class parameter are not havocked (#9701).
+- *Still open.* Without pointer checks, an address kept in an integer and a struct
+  written through a pointer to another member (#14721). `sprintf` in a loop writes a
+  buffer that neither schema havocs, and locals of a C++ function with a class
+  parameter are not havocked (#9701).
 
 **Step 0f. Termination with entry flags.** Under `--termination` the inductive
 step shows that no execution that completes an iteration ends. It used to assume
