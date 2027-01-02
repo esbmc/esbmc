@@ -2,7 +2,6 @@
 #include <python-frontend/python_converter.h>
 #include <python-frontend/python_expr_builder.h>
 #include <python-frontend/exception/python_exception_handler.h>
-#include <python-frontend/type/type_utils.h>
 #include <irep2/irep2_utils.h>
 #include <util/arith/arith_tools.h>
 #include <util/arith/ieee_float.h>
@@ -50,47 +49,11 @@ exprt ieee_op(const irep_idt &op, const exprt &a, const exprt &b)
 }
 } // namespace python_frontend
 
-using python_frontend::ieee_op;
-using python_frontend::is_nan;
 using python_frontend::number;
-using python_frontend::sign_bit;
 
 namespace
 {
 const double inf = INFINITY;
-
-exprt between(const exprt &value, double low, double high)
-{
-  return and_exprt(
-    binary_relation_exprt(value, ">=", from_double(low, double_type())),
-    binary_relation_exprt(value, "<=", from_double(high, double_type())));
-}
-
-// An exact value at a signed zero, where the bounds cannot keep the sign.
-exprt at_zero(const std::string &function, const exprt &x)
-{
-  static const std::set<std::string> one = {
-    "exp", "exp2", "cos", "cosh", "erfc"};
-  if (one.contains(function))
-    return from_double(1.0, double_type());
-  if (transcendental::keeps_signed_zero(function))
-    return x;
-  return nil_exprt();
-}
-
-exprt is_infinite(const exprt &x)
-{
-  expr2tc x2;
-  migrate_expr(x, x2);
-  return migrate_expr_back(isinf2tc(x2));
-}
-
-exprt abs_value(const exprt &x)
-{
-  expr2tc x2;
-  migrate_expr(x, x2);
-  return migrate_expr_back(abs2tc(x2->type, x2));
-}
 
 expr2tc number2(double value)
 {
@@ -127,12 +90,6 @@ expr2tc even_floor(const expr2tc &x)
   return is_integral(half_of(rounded(x, ieee_floatt::ROUND_TO_MINUS_INF)));
 }
 
-// c with the sign of y, as C's copysign; y may be a signed zero.
-exprt with_sign_of(double c, const exprt &y)
-{
-  return if_exprt(sign_bit(y), number(-c), number(c));
-}
-
 // A constant of arctan2 widened by a relative 2^-48 on each side, more than
 // any implementation's rounding.
 double below(double c)
@@ -143,33 +100,6 @@ double below(double c)
 double above(double c)
 {
   return c * (1 + 0x1p-48);
-}
-
-exprt arithmetic(const irep_idt &op, const exprt &a, const exprt &b)
-{
-  exprt result(op, double_type());
-  result.copy_to_operands(a, b);
-  return result;
-}
-
-exprt between(const exprt &value, const exprt &low, const exprt &high)
-{
-  return and_exprt(
-    binary_relation_exprt(value, ">=", low),
-    binary_relation_exprt(value, "<=", high));
-}
-
-// Where math.* raises "math domain error": outside the domain, at a pole, or
-// at an infinity of a periodic function.
-exprt domain_error(const std::string &function, const exprt &x)
-{
-  const transcendental::domain domain = transcendental::domain_of(function);
-  exprt::operandst outside = {not_exprt(between(x, domain.low, domain.high))};
-  for (double pole : domain.poles)
-    outside.push_back(equality_exprt(x, from_double(pole, double_type())));
-  if (domain.periodic)
-    outside.push_back(is_infinite(x));
-  return and_exprt(not_exprt(is_nan(x)), or_exprt(outside));
 }
 
 // The powers every implementation computes exactly: an integral result of
@@ -268,14 +198,77 @@ expr2tc choose(const expr2tc &cond, double then_, double else_)
   return choose(cond, number2(then_), number2(else_));
 }
 
-exprt less(const exprt &a, double b)
+expr2tc between(const expr2tc &value, const expr2tc &low, const expr2tc &high)
 {
-  return binary_relation_exprt(a, "<", number(b));
+  return and2tc(greaterthanequal2tc(value, low), lessthanequal2tc(value, high));
 }
 
-exprt greater(const exprt &a, double b)
+expr2tc between(const expr2tc &value, double low, double high)
 {
-  return binary_relation_exprt(a, ">", number(b));
+  return between(value, number2(low), number2(high));
+}
+
+// Set for a negative number and for -0.0.
+expr2tc has_sign(const expr2tc &x)
+{
+  return typecast2tc(get_bool_type(), signbit2tc(x));
+}
+
+// c with the sign of y, as C's copysign; y may be a signed zero.
+expr2tc with_sign_of(double c, const expr2tc &y)
+{
+  return choose(has_sign(y), -c, c);
+}
+
+// An exact value at a signed zero, where the bounds cannot keep the sign.
+expr2tc at_zero(const std::string &function, const expr2tc &x)
+{
+  static const std::set<std::string> one = {
+    "exp", "exp2", "cos", "cosh", "erfc"};
+  if (one.contains(function))
+    return number2(1.0);
+  return transcendental::keeps_signed_zero(function) ? x : expr2tc();
+}
+
+// Where math.* raises "math domain error": outside the domain, at a pole, or
+// at an infinity of a periodic function.
+expr2tc domain_error(const std::string &function, const expr2tc &x)
+{
+  const transcendental::domain domain = transcendental::domain_of(function);
+  std::vector<expr2tc> outside = {not2tc(between(x, domain.low, domain.high))};
+  for (double pole : domain.poles)
+    outside.push_back(equal(x, pole));
+  if (domain.periodic)
+    outside.push_back(isinf2tc(x));
+  return and2tc(not2tc(isnan2tc(x)), disjunction(outside));
+}
+
+// Neither x nor y is zero, infinite or NaN.
+expr2tc both_regular(const expr2tc &x, const expr2tc &y)
+{
+  return and2tc(
+    and2tc(
+      not2tc(or2tc(isinf2tc(x), isinf2tc(y))),
+      not2tc(or2tc(isnan2tc(x), isnan2tc(y)))),
+    and2tc(not2tc(equal(x, 0.0)), not2tc(equal(y, 0.0))));
+}
+
+// r^2 within the ulps of x^2 + y^2, while that sum stays normal: r is within
+// max_ulps of the exact hypot, and each square and the sum round once more.
+expr2tc squares_relation(const expr2tc &x, const expr2tc &y, const expr2tc &r)
+{
+  const expr2tc rm = python_expr::rounding_mode();
+  const expr2tc sum =
+    ieee_add2tc(double_type2(), multiply(x, x), multiply(y, y), rm);
+  const expr2tc normal = and2tc(greater(sum, 0x1p-1000), less(sum, 0x1p1000));
+  const expr2tc radius = multiply(
+    sum, number2(((2 * transcendental::max_ulps()) + 16) * DBL_EPSILON));
+  return or2tc(
+    not2tc(normal),
+    between(
+      multiply(r, r),
+      ieee_sub2tc(double_type2(), sum, radius, rm),
+      ieee_add2tc(double_type2(), sum, radius, rm)));
 }
 
 // The exponent e of a >= 0 written m * 2^e with m in [0.5, 1), from its bits;
@@ -321,11 +314,10 @@ power_infinite_base(const expr2tc &x, const expr2tc &y, const expr2tc &odd)
 
 expr2tc power_zero_base(const expr2tc &x, const expr2tc &y, const expr2tc &odd)
 {
-  const expr2tc negative = typecast2tc(get_bool_type(), signbit2tc(x));
   return choose(
     greater(y, 0.0),
     choose(odd, x, number2(0.0)),
-    choose(odd, choose(negative, -inf, inf), number2(inf)));
+    choose(odd, choose(has_sign(x), -inf, inf), number2(inf)));
 }
 
 // a^y overflows for a >= 1 < y once y * e_low >= 1025, and cannot while
@@ -362,16 +354,15 @@ expr2tc relative_to(const expr2tc &product, const expr2tc &m, int steps)
 {
   const double tolerance =
     ((2.0 * steps) + (2.0 * transcendental::max_ulps()) + 4.0) * 0x1p-53;
-  const expr2tc normal = and2tc(
-    greaterthanequal2tc(product, number2(0x1p-1000)),
-    lessthanequal2tc(product, number2(0x1p1000)));
+  const expr2tc normal = between(product, 0x1p-1000, 0x1p1000);
   const expr2tc radius = multiply(product, number2(tolerance));
   const expr2tc rm = python_expr::rounding_mode();
   return or2tc(
     not2tc(normal),
-    and2tc(
-      greaterthanequal2tc(m, ieee_sub2tc(double_type2(), product, radius, rm)),
-      lessthanequal2tc(m, ieee_add2tc(double_type2(), product, radius, rm))));
+    between(
+      m,
+      ieee_sub2tc(double_type2(), product, radius, rm),
+      ieee_add2tc(double_type2(), product, radius, rm)));
 }
 
 // A literal exponent of 1 keeps |x|; 0.5 is sqrt and 2..8 in magnitude the
@@ -453,10 +444,7 @@ bool bounded_math::outside_domain(const std::string &function, double x)
 
 exprt bounded_math::literal(const std::string &function, double x)
 {
-  const transcendental::interval result = transcendental::at(function, x);
-  if (result.low == result.high || std::isnan(result.low))
-    return from_double(result.low, double_type());
-  return within(result.low, result.high);
+  return migrate_expr_back(result_in(transcendental::at(function, x)));
 }
 
 exprt bounded_math::runtime(
@@ -464,16 +452,20 @@ exprt bounded_math::runtime(
   const exprt &x,
   math_module module)
 {
-  const exprt argument = read_once(x);
+  const expr2tc operand = read_once(x);
   if (function == "sqrt")
-    return converter_.get_math_handler().handle_sqrt(argument, call_);
+    return converter_.get_math_handler().handle_sqrt(
+      migrate_expr_back(operand), call_);
   if (transcendental::cpython_implements(function))
-    return gamma_family(function, argument);
-  const exprt value =
-    special_cases(function, argument, bounded_call(function, argument, module));
-  if (module == math_module::math)
-    raise_math_errors(function, argument, value);
-  return value;
+    return migrate_expr_back(gamma_family(function, operand));
+  const bool math = module == math_module::math;
+  const expr2tc value = special_cases(
+    function,
+    operand,
+    bounded_call(function, operand, math ? gen_true_expr() : gen_false_expr()));
+  if (math)
+    raise_math_errors(function, operand, value);
+  return migrate_expr_back(value);
 }
 
 exprt bounded_math::binary(
@@ -484,25 +476,19 @@ exprt bounded_math::binary(
 {
   if (function == "pow")
     return power(a, b, module);
-  const exprt x = read_once(a);
-  const exprt y = read_once(b);
-  if (x.is_constant() && y.is_constant())
-  {
-    const double first = ieee_floatt(to_constant_expr(x)).to_double();
-    const double second = ieee_floatt(to_constant_expr(y)).to_double();
-    const double value = transcendental::host_value(function, first, second);
-    // A zero, infinite or NaN argument gives a value C99 F.9 fixes exactly.
-    const bool special = first == 0.0 || second == 0.0 ||
-                         !std::isfinite(first) || !std::isfinite(second);
-    const transcendental::interval result =
-      module == math_module::math || special
-        ? transcendental::interval{value, value}
-        : transcendental::within_ulps(value);
-    return result.low == result.high || std::isnan(result.low)
-             ? number(result.low)
-             : within(result.low, result.high);
-  }
-  return function == "hypot" ? hypot(x, y) : arctan2(x, y);
+  const expr2tc x = read_once(a);
+  const expr2tc y = read_once(b);
+  if (!is_constant_floatbv2t(x) || !is_constant_floatbv2t(y))
+    return migrate_expr_back(function == "hypot" ? hypot(x, y) : arctan2(x, y));
+  const double first = to_constant_floatbv2t(x).value.to_double();
+  const double second = to_constant_floatbv2t(y).value.to_double();
+  const double value = transcendental::host_value(function, first, second);
+  // A zero, infinite or NaN argument gives a value C99 F.9 fixes exactly.
+  if (
+    module == math_module::math || first == 0.0 || second == 0.0 ||
+    !std::isfinite(first) || !std::isfinite(second))
+    return number(value);
+  return migrate_expr_back(result_in(transcendental::within_ulps(value)));
 }
 
 // pow(x, y) of math.pow (raising Python's errors) or numpy.power: the
@@ -511,14 +497,12 @@ exprt bounded_math::binary(
 // power_magnitude bounds.
 exprt bounded_math::power(const exprt &a, const exprt &b, math_module module)
 {
-  const exprt base_value = read_once(a);
-  const exprt exponent_value = read_once(b);
-  const std::optional<double> base = literal_double(base_value);
-  const std::optional<double> exponent = literal_double(exponent_value);
+  const expr2tc x = read_once(a);
+  const expr2tc y = read_once(b);
+  const std::optional<double> base = literal_double(a);
+  const std::optional<double> exponent = literal_double(b);
   if (base && exponent)
     return constant_power(*base, *exponent, module);
-  const expr2tc x = migrate_expr(base_value);
-  const expr2tc y = migrate_expr(exponent_value);
   const expr2tc odd = odd_integer(y);
   const expr2tc domain = and2tc(
     and2tc(less(x, 0.0), finite(x)), and2tc(finite(y), not2tc(is_integral(y))));
@@ -572,7 +556,7 @@ expr2tc bounded_math::power_magnitude(
   const std::optional<double> &exponent,
   const expr2tc &regular)
 {
-  const expr2tc m = migrate_expr(fresh("$math$", nil_exprt()));
+  const expr2tc m = unknown();
   const expr2tc one = number2(1.0);
   const expr2tc down = number2(1 - 0x1p-48);
   const expr2tc up = number2(1 + 0x1p-48);
@@ -623,160 +607,125 @@ exprt bounded_math::constant_power(
       finite_args && ((base < 0 && exponent != std::floor(exponent)) ||
                       (base == 0 && exponent < 0));
     if (domain)
-      raise_if(true_exprt(), "ValueError", "math domain error");
+      raise_if(gen_true_expr(), "ValueError", "math domain error");
     else if (finite_args && std::isinf(value))
-      raise_if(true_exprt(), "OverflowError", "math range error");
+      raise_if(gen_true_expr(), "OverflowError", "math range error");
     return number(domain ? NAN : value);
   }
   if (exact_power(base, exponent, value))
     return number(value);
   const transcendental::interval bound = transcendental::within_ulps(value);
-  return within(bound.low, bound.high);
+  return migrate_expr_back(within(bound.low, bound.high));
 }
 
 // An infinity wins over NaN, a zero argument leaves the other's magnitude,
 // and otherwise the result lies between the larger magnitude and the sum.
-exprt bounded_math::hypot(const exprt &x, const exprt &y)
+expr2tc bounded_math::hypot(const expr2tc &x, const expr2tc &y)
 {
-  const exprt ax = abs_value(x);
-  const exprt ay = abs_value(y);
-  const exprt zero = number(0.0);
-  const exprt regular = and_exprt(
-    and_exprt(
-      not_exprt(or_exprt(is_infinite(x), is_infinite(y))),
-      not_exprt(or_exprt(is_nan(x), is_nan(y)))),
-    and_exprt(
-      not_exprt(equality_exprt(x, zero)), not_exprt(equality_exprt(y, zero))));
-  const exprt larger = if_exprt(binary_relation_exprt(ax, ">=", ay), ax, ay);
+  const expr2tc ax = abs2tc(x->type, x);
+  const expr2tc ay = abs2tc(y->type, y);
+  const expr2tc larger = choose(greaterthanequal2tc(ax, ay), ax, ay);
   // hypot <= min(|x| + |y|, sqrt(2) * max(|x|, |y|)); the factor allows any
   // rounding of an implementation, and the bound an overflow to infinity.
-  const exprt sum = arithmetic("+", ax, ay);
-  const exprt diagonal = arithmetic("*", larger, number(std::numbers::sqrt2));
-  const exprt upper = arithmetic(
-    "*",
-    if_exprt(binary_relation_exprt(sum, "<=", diagonal), sum, diagonal),
-    number(1 + 0x1p-48));
+  const expr2tc sum =
+    ieee_add2tc(double_type2(), ax, ay, python_expr::rounding_mode());
+  const expr2tc diagonal = multiply(larger, number2(std::numbers::sqrt2));
+  const expr2tc upper = multiply(
+    choose(lessthanequal2tc(sum, diagonal), sum, diagonal),
+    number2(1 + 0x1p-48));
   // Constrained only for regular arguments, so the paths of NaN and infinite
   // arguments survive the assumption.
-  const exprt result = fresh("$math$", nil_exprt());
-  assume(or_exprt(
-    not_exprt(regular),
-    and_exprt(between(result, larger, upper), squares_relation(x, y, result))));
-  return if_exprt(
-    or_exprt(is_infinite(x), is_infinite(y)),
-    number(inf),
-    if_exprt(
-      or_exprt(is_nan(x), is_nan(y)),
-      number(NAN),
-      if_exprt(
-        equality_exprt(x, zero),
-        ay,
-        if_exprt(equality_exprt(y, zero), ax, result))));
-}
-
-// r^2 within the ulps of x^2 + y^2, while that sum stays normal: r is within
-// max_ulps of the exact hypot, and each square and the sum round once more.
-exprt bounded_math::squares_relation(
-  const exprt &x,
-  const exprt &y,
-  const exprt &r)
-{
-  const exprt sum =
-    ieee_op("ieee_add", ieee_op("ieee_mul", x, x), ieee_op("ieee_mul", y, y));
-  const exprt normal = and_exprt(greater(sum, 0x1p-1000), less(sum, 0x1p1000));
-  const exprt radius = ieee_op(
-    "ieee_mul",
-    sum,
-    number(((2 * transcendental::max_ulps()) + 16) * DBL_EPSILON));
-  const exprt square = ieee_op("ieee_mul", r, r);
-  return or_exprt(
-    not_exprt(normal),
-    between(
-      square,
-      ieee_op("ieee_sub", sum, radius),
-      ieee_op("ieee_add", sum, radius)));
+  const expr2tc result = unknown();
+  assume(or2tc(
+    not2tc(both_regular(x, y)),
+    and2tc(between(result, larger, upper), squares_relation(x, y, result))));
+  return choose(
+    or2tc(isinf2tc(x), isinf2tc(y)),
+    number2(inf),
+    choose(
+      or2tc(isnan2tc(x), isnan2tc(y)),
+      number2(NAN),
+      choose(equal(x, 0.0), ay, choose(equal(y, 0.0), ax, result))));
 }
 
 // The special values of C99 F.9.1.4 are exact; otherwise the result lies in
 // the quadrant of (x, y), on the side of pi/4 or 3*pi/4 that |y| >= |x| picks,
 // and is the magnitude of what symex gives arguments that are constant by
 // then: the C library's value within the ulps bound.
-exprt bounded_math::arctan2(const exprt &y, const exprt &x)
+expr2tc bounded_math::arctan2(const expr2tc &y, const expr2tc &x)
 {
   static const double pi = std::numbers::pi;
   static const double half_pi = pi / 2;
   static const double quarter_pi = pi / 4;
   static const double three_quarter_pi = 3 * pi / 4;
-  const exprt zero = number(0.0);
-  const exprt x_positive = binary_relation_exprt(x, ">", zero);
-  const exprt regular = and_exprt(
-    and_exprt(
-      not_exprt(or_exprt(is_infinite(x), is_infinite(y))),
-      not_exprt(or_exprt(is_nan(x), is_nan(y)))),
-    and_exprt(
-      not_exprt(equality_exprt(x, zero)), not_exprt(equality_exprt(y, zero))));
-  const exprt steep = binary_relation_exprt(abs_value(y), ">=", abs_value(x));
-  const exprt magnitude = fresh("$math$", nil_exprt());
-  const exprt in_quadrant = if_exprt(
+  const expr2tc x_positive = greater(x, 0.0);
+  const expr2tc steep =
+    greaterthanequal2tc(abs2tc(y->type, y), abs2tc(x->type, x));
+  const expr2tc magnitude = unknown();
+  const expr2tc in_quadrant = if2tc(
+    get_bool_type(),
     x_positive,
-    if_exprt(
+    if2tc(
+      get_bool_type(),
       steep,
-      between(magnitude, number(below(quarter_pi)), number(above(half_pi))),
-      between(magnitude, zero, number(above(quarter_pi)))),
-    if_exprt(
+      between(magnitude, below(quarter_pi), above(half_pi)),
+      between(magnitude, 0.0, above(quarter_pi))),
+    if2tc(
+      get_bool_type(),
       steep,
-      between(
-        magnitude, number(below(half_pi)), number(above(three_quarter_pi))),
-      between(magnitude, number(below(three_quarter_pi)), number(above(pi)))));
-  const exprt library = bounded_binary_call("arctan2", y, x);
-  assume(or_exprt(
-    not_exprt(regular),
-    and_exprt(in_quadrant, equality_exprt(magnitude, abs_value(library)))));
-  exprt negated("unary-", double_type());
-  negated.copy_to_operands(magnitude);
-  const exprt general = if_exprt(sign_bit(y), negated, magnitude);
-  const exprt at_infinite_y = if_exprt(
-    is_infinite(x),
-    if_exprt(
+      between(magnitude, below(half_pi), above(three_quarter_pi)),
+      between(magnitude, below(three_quarter_pi), above(pi))));
+  const expr2tc library = bounded_call("arctan2", y, x);
+  assume(or2tc(
+    not2tc(both_regular(x, y)),
+    and2tc(
+      in_quadrant, equality2tc(magnitude, abs2tc(library->type, library)))));
+  const expr2tc general = choose(has_sign(y), negated(magnitude), magnitude);
+  const expr2tc at_infinite_y = choose(
+    isinf2tc(x),
+    choose(
       x_positive,
       with_sign_of(quarter_pi, y),
       with_sign_of(three_quarter_pi, y)),
     with_sign_of(half_pi, y));
-  const exprt at_infinite_x =
-    if_exprt(x_positive, with_sign_of(0.0, y), with_sign_of(pi, y));
-  const exprt at_zero_y = if_exprt(
-    and_exprt(equality_exprt(x, zero), not_exprt(sign_bit(x))),
+  const expr2tc at_infinite_x =
+    choose(x_positive, with_sign_of(0.0, y), with_sign_of(pi, y));
+  const expr2tc at_zero_y = choose(
+    and2tc(equal(x, 0.0), not2tc(has_sign(x))),
     y,
-    if_exprt(x_positive, y, with_sign_of(pi, y)));
-  return if_exprt(
-    or_exprt(is_nan(x), is_nan(y)),
-    number(NAN),
-    if_exprt(
-      equality_exprt(y, zero),
+    choose(x_positive, y, with_sign_of(pi, y)));
+  return choose(
+    or2tc(isnan2tc(x), isnan2tc(y)),
+    number2(NAN),
+    choose(
+      equal(y, 0.0),
       at_zero_y,
-      if_exprt(
-        is_infinite(y),
+      choose(
+        isinf2tc(y),
         at_infinite_y,
-        if_exprt(
-          is_infinite(x),
+        choose(
+          isinf2tc(x),
           at_infinite_x,
-          if_exprt(
-            equality_exprt(x, zero), with_sign_of(half_pi, y), general)))));
+          choose(equal(x, 0.0), with_sign_of(half_pi, y), general)))));
 }
 
-// Symex gives a constant argument the module's literal result (the C
-// library's exact value for math.*) and otherwise the bounds of its piece.
-exprt bounded_math::bounded_call(
+// Symex gives arguments that are constant by then the C library's value within
+// the ulps bound, or exactly at C99's special values and when `b` is the flag
+// that asks for math.* (gamma and lgamma stay bounded). Anything else gets the
+// bounds of its piece, or no constraint from a function of two numbers.
+expr2tc bounded_math::bounded_call(
   const std::string &function,
-  const exprt &x,
-  math_module module)
+  const expr2tc &a,
+  const expr2tc &b)
 {
   const std::string name = "__builtin_bounded_" + function;
   const std::string id = "c:@F@" + name;
+  code_function_callt call;
+  call.arguments() = {migrate_expr_back(a), migrate_expr_back(b)};
   code_typet type;
   type.return_type() = double_type();
-  type.arguments().emplace_back(double_type());
-  type.arguments().emplace_back(bool_type());
+  for (const exprt &argument : call.arguments())
+    type.arguments().emplace_back(argument.type());
   if (!converter_.symbol_table_.find_symbol(id))
     converter_.add_symbol(converter_.create_symbol(
       converter_.python_file(),
@@ -784,41 +733,7 @@ exprt bounded_math::bounded_call(
       id,
       converter_.get_location_from_decl(call_),
       type));
-  code_function_callt call;
   call.function() = symbol_exprt(id, type);
-  call.arguments().push_back(x);
-  call.arguments().push_back(
-    module == math_module::math ? exprt(true_exprt()) : false_exprt());
-  call.type() = double_type();
-  call.location() = converter_.get_location_from_decl(call_);
-  return fresh("$math$", call);
-}
-
-// Symex gives arguments that are constant by then the C library's value
-// within the ulps bound (exact at C99's special values), and anything else
-// no constraint.
-exprt bounded_math::bounded_binary_call(
-  const std::string &function,
-  const exprt &a,
-  const exprt &b)
-{
-  const std::string name = "__builtin_bounded_" + function;
-  const std::string id = "c:@F@" + name;
-  code_typet type;
-  type.return_type() = double_type();
-  type.arguments().emplace_back(double_type());
-  type.arguments().emplace_back(double_type());
-  if (!converter_.symbol_table_.find_symbol(id))
-    converter_.add_symbol(converter_.create_symbol(
-      converter_.python_file(),
-      name,
-      id,
-      converter_.get_location_from_decl(call_),
-      type));
-  code_function_callt call;
-  call.function() = symbol_exprt(id, type);
-  call.arguments().push_back(a);
-  call.arguments().push_back(b);
   call.type() = double_type();
   call.location() = converter_.get_location_from_decl(call_);
   return fresh("$math$", call);
@@ -868,19 +783,20 @@ exprt bounded_math::hypot_of(const std::vector<exprt> &args)
   if (args.size() <= 2 || value == 0.0 || !std::isfinite(value))
     return from_double(value, double_type());
   const transcendental::interval bound = transcendental::within_ulps(value);
-  return within(bound.low, bound.high);
+  return migrate_expr_back(within(bound.low, bound.high));
 }
 
 exprt bounded_math::hypot_of_runtime(const std::vector<exprt> &args)
 {
   std::vector<exprt> operands;
-  exprt::operandst infinite;
-  exprt::operandst nan;
+  std::vector<expr2tc> infinite;
+  std::vector<expr2tc> nan;
   for (const exprt &x : args)
   {
-    operands.push_back(read_once(x));
-    infinite.push_back(is_infinite(operands.back()));
-    nan.push_back(is_nan(operands.back()));
+    const expr2tc operand = read_once(x);
+    operands.push_back(migrate_expr_back(operand));
+    infinite.push_back(isinf2tc(operand));
+    nan.push_back(isnan2tc(operand));
   }
   operands.resize(std::max<std::size_t>(operands.size(), 2), number(0.0));
   exprt result = binary("hypot", operands[0], operands[1], math_module::math);
@@ -888,10 +804,10 @@ exprt bounded_math::hypot_of_runtime(const std::vector<exprt> &args)
     result = binary("hypot", result, operands[i], math_module::math);
   if (args.size() <= 2)
     return result;
-  return if_exprt(
-    or_exprt(infinite),
-    number(inf),
-    if_exprt(or_exprt(nan), number(NAN), result));
+  return migrate_expr_back(choose(
+    disjunction(infinite),
+    number2(inf),
+    choose(disjunction(nan), number2(NAN), migrate_expr(result))));
 }
 
 bool bounded_math::is_float_predicate(const std::string &function)
@@ -901,108 +817,102 @@ bool bounded_math::is_float_predicate(const std::string &function)
 
 exprt bounded_math::float_predicate(const std::string &function, const exprt &x)
 {
-  const exprt value = read_once(x);
-  if (function == "isnan")
-    return is_nan(value);
-  if (function == "isinf")
-    return is_infinite(value);
-  return not_exprt(or_exprt(is_nan(value), is_infinite(value)));
+  const expr2tc value = read_once(x);
+  return migrate_expr_back(
+    function == "isnan"   ? isnan2tc(value)
+    : function == "isinf" ? isinf2tc(value)
+                          : finite(value));
 }
 
 // NaN propagates, an argument outside the domain gives NaN, and a signed
 // zero, a pole or an infinity has an exact result.
-exprt bounded_math::special_cases(
+expr2tc bounded_math::special_cases(
   const std::string &function,
-  const exprt &x,
-  exprt result)
+  const expr2tc &x,
+  expr2tc result)
 {
   const transcendental::domain domain = transcendental::domain_of(function);
-  const exprt zero = at_zero(function, x);
-  if (!zero.is_nil())
-    result = if_exprt(
-      equality_exprt(x, from_double(0.0, double_type())), zero, result);
+  const expr2tc zero = at_zero(function, x);
+  if (!is_nil_expr(zero))
+    result = choose(equal(x, 0.0), zero, result);
   for (double pole : domain.poles)
-    result = if_exprt(
-      equality_exprt(x, from_double(pole, double_type())),
-      from_double(host_value(function, pole), double_type()),
-      result);
-  const exprt positive =
-    binary_relation_exprt(x, ">", from_double(0.0, double_type()));
-  result = if_exprt(
-    is_infinite(x),
-    if_exprt(positive, literal(function, inf), literal(function, -inf)),
+    result =
+      choose(equal(x, pole), number2(host_value(function, pole)), result);
+  const expr2tc at_minus_infinity =
+    result_in(transcendental::at(function, -inf));
+  const expr2tc at_infinity = result_in(transcendental::at(function, inf));
+  result = choose(
+    isinf2tc(x),
+    choose(greater(x, 0.0), at_infinity, at_minus_infinity),
     result);
-  result = if_exprt(
-    not_exprt(between(x, domain.low, domain.high)),
-    from_double(NAN, double_type()),
-    result);
-  return if_exprt(is_nan(x), x, result);
+  result =
+    choose(not2tc(between(x, domain.low, domain.high)), number2(NAN), result);
+  return choose(isnan2tc(x), x, result);
 }
 
 // math.gamma or math.lgamma: the pieces bound a positive argument; a zero, a
 // negative integer and gamma's -inf are poles ("math domain error"), lgamma's
 // -inf is +inf, and between the negative poles gamma has the sign of
 // (-1)^ceil(-x) and lgamma is finite. Only math.* has them; NumPy does not.
-exprt bounded_math::gamma_family(const std::string &function, const exprt &x)
+expr2tc
+bounded_math::gamma_family(const std::string &function, const expr2tc &x)
 {
   const bool gamma = function == "gamma";
-  const exprt zero = number(0.0);
+  const expr2tc negative = less(x, 0.0);
   // The pieces cover x > 0 only, so a constant x <= 0 must not reach them.
-  const exprt positive_part = bounded_call(
-    function,
-    if_exprt(binary_relation_exprt(x, ">", zero), x, number(1.0)),
-    math_module::math);
+  const expr2tc positive_part = bounded_call(
+    function, choose(greater(x, 0.0), x, number2(1.0)), gen_true_expr());
   // CPython's gamma of a tiny x is 1/x, which overflows below this magnitude.
-  const exprt tiny_negative = and_exprt(
-    binary_relation_exprt(x, "<", zero),
-    binary_relation_exprt(x, ">", number(-5.5626846462680084e-309)));
-  const expr2tc x2 = migrate_expr(x);
-  const exprt pole = migrate_expr_back(
-    and2tc(lessthanequal2tc(x2, number2(0.0)), is_integral(x2)));
-  const exprt negative_infinity =
-    and_exprt(is_infinite(x), binary_relation_exprt(x, "<", zero));
-  const exprt between_poles = fresh("$math$", nil_exprt());
-  const expr2tc value = migrate_expr(between_poles);
+  const expr2tc tiny_negative =
+    and2tc(negative, greater(x, -5.5626846462680084e-309));
+  const expr2tc pole =
+    and2tc(lessthanequal2tc(x, number2(0.0)), is_integral(x));
+  const expr2tc negative_infinity = and2tc(isinf2tc(x), negative);
+  const expr2tc between_poles = unknown();
   // gamma only underflows to zero well below x = -170.
-  const expr2tc underflow = and2tc(less(x2, -170.0), equal(value, 0.0));
+  const expr2tc underflow = and2tc(less(x, -170.0), equal(between_poles, 0.0));
   assume(
     gamma ? and2tc(
-              finite(value),
+              finite(between_poles),
               or2tc(
                 underflow,
                 if2tc(
                   get_bool_type(),
-                  even_floor(x2),
-                  greater(value, 0.0),
-                  less(value, 0.0))))
-          : finite(value));
-  const exprt result = if_exprt(
-    is_nan(x),
+                  even_floor(x),
+                  greater(between_poles, 0.0),
+                  less(between_poles, 0.0))))
+          : finite(between_poles));
+  const expr2tc at_pole = number2(gamma ? NAN : inf);
+  const expr2tc result = choose(
+    isnan2tc(x),
     x,
-    if_exprt(
+    choose(
       negative_infinity,
-      number(gamma ? NAN : inf),
-      if_exprt(
+      at_pole,
+      choose(
         pole,
-        number(gamma ? NAN : inf),
-        if_exprt(
-          binary_relation_exprt(x, "<", zero),
-          gamma ? if_exprt(tiny_negative, number(-inf), between_poles)
+        at_pole,
+        choose(
+          negative,
+          gamma ? choose(tiny_negative, number2(-inf), between_poles)
                 : between_poles,
           positive_part))));
   raise_if(
-    or_exprt(pole, gamma ? negative_infinity : false_exprt()),
+    or2tc(pole, gamma ? negative_infinity : gen_false_expr()),
     "ValueError",
     "math domain error");
   raise_if(
-    and_exprt(
-      not_exprt(or_exprt(is_nan(x), is_infinite(x))), is_infinite(result)),
-    "OverflowError",
-    "math range error");
+    and2tc(finite(x), isinf2tc(result)), "OverflowError", "math range error");
   return result;
 }
 
-exprt bounded_math::fresh(const std::string &name, const exprt &value)
+// An unconstrained number.
+expr2tc bounded_math::unknown()
+{
+  return fresh("$math$", nil_exprt());
+}
+
+expr2tc bounded_math::fresh(const std::string &name, const exprt &value)
 {
   const typet type = value.is_nil() ? double_type() : value.type();
   symbolt &tmp = converter_.create_tmp_symbol(call_, name, type, exprt());
@@ -1016,62 +926,59 @@ exprt bounded_math::fresh(const std::string &name, const exprt &value)
     code_function_callt call = to_code_function_call(to_code(value));
     call.lhs() = symbol;
     converter_.add_instruction(call);
-    return symbol;
+    return symbol_expr2tc(tmp);
   }
   code_assignt assign(
     symbol, value.is_nil() ? side_effect_expr_nondett(type) : value);
   assign.location() = location;
   converter_.add_instruction(assign);
-  return symbol;
+  return symbol_expr2tc(tmp);
 }
 
 // A number literal, such as -52.0, reads nothing, so it stays a literal.
 exprt bounded_math::capture(const exprt &x)
 {
-  return x.is_constant() || literal_double(x) ? x : fresh("$math_arg$", x);
+  return x.is_constant() || literal_double(x)
+           ? x
+           : migrate_expr_back(fresh("$math_arg$", x));
 }
 
-exprt bounded_math::read_once(const exprt &x)
+expr2tc bounded_math::read_once(const exprt &x)
 {
   if (const std::optional<double> literal = literal_double(x))
-    return number(*literal);
-  const exprt value =
-    x.is_symbol() || x.is_constant() ? x : fresh("$math_arg$", x);
-  if (type_utils::scalar_kind(value.type()) == double_type2())
-    return value;
-  return typecast_exprt(value, double_type());
+    return number2(*literal);
+  const expr2tc value =
+    x.is_symbol() || x.is_constant() ? migrate_expr(x) : fresh("$math_arg$", x);
+  return value->type == double_type2() ? value
+                                       : typecast2tc(double_type2(), value);
 }
 
-exprt bounded_math::within(double low, double high)
+expr2tc bounded_math::result_in(const transcendental::interval &bounds)
 {
-  const exprt result = fresh("$math$", nil_exprt());
+  return bounds.low == bounds.high || std::isnan(bounds.low)
+           ? number2(bounds.low)
+           : within(bounds.low, bounds.high);
+}
+
+expr2tc bounded_math::within(double low, double high)
+{
+  const expr2tc result = unknown();
   assume(between(result, low, high));
   return result;
 }
 
 void bounded_math::raise_math_errors(
   const std::string &function,
-  const exprt &x,
-  const exprt &value)
+  const expr2tc &x,
+  const expr2tc &value)
 {
   raise_if(domain_error(function, x), "ValueError", "math domain error");
   raise_if(
-    and_exprt(
-      not_exprt(or_exprt(is_nan(x), is_infinite(x))), is_infinite(value)),
-    "OverflowError",
-    "math range error");
+    and2tc(finite(x), isinf2tc(value)), "OverflowError", "math range error");
 }
 
 void bounded_math::raise_if(
   const expr2tc &condition,
-  const std::string &exception,
-  const std::string &message)
-{
-  raise_if(migrate_expr_back(condition), exception, message);
-}
-
-void bounded_math::raise_if(
-  const exprt &condition,
   const std::string &exception,
   const std::string &message)
 {
@@ -1083,21 +990,16 @@ void bounded_math::raise_if(
   code_expressiont raise_code(raise);
   raise_code.location() = location;
   code_ifthenelset guard;
-  guard.cond() = condition;
+  guard.cond() = migrate_expr_back(condition);
   guard.then_case() = std::move(raise_code);
   guard.location() = location;
   guard.location().property("skipped");
   converter_.add_instruction(guard);
 }
 
-void bounded_math::assume(const exprt &condition)
-{
-  code_assumet assumption(condition);
-  assumption.location() = converter_.get_location_from_decl(call_);
-  converter_.add_instruction(assumption);
-}
-
 void bounded_math::assume(const expr2tc &condition)
 {
-  assume(migrate_expr_back(condition));
+  code_assumet assumption(migrate_expr_back(condition));
+  assumption.location() = converter_.get_location_from_decl(call_);
+  converter_.add_instruction(assumption);
 }
