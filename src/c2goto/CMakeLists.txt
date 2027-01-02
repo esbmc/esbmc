@@ -9,7 +9,7 @@ target_include_directories(c2goto
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
     )
 target_link_libraries(c2goto PRIVATE
-  esbmc_common clangcfrontend clangcppfrontend langapi c2gotoheaders
+  esbmc_common esbmc_frontends clangcfrontend clangcppfrontend langapi c2gotoheaders
   filesystem ESBMC::boost ${OS_INCLUDE_LIBS})
 
 
@@ -464,7 +464,7 @@ add_library(clibs ${mangled_files} cprover_library.cpp cprover_libc_sources.cpp)
 target_include_directories(clibs
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
 )
-target_link_libraries(clibs PUBLIC esbmc_common c2gotoheaders fmt::fmt filesystem)
+target_link_libraries(clibs PUBLIC esbmc_common c2gotoheaders fmt::fmt filesystem PRIVATE esbmc_frontends)
 if(ENABLE_PYTHON_FRONTEND)
   add_dependencies(clibs gen_python_c_models)
 endif()

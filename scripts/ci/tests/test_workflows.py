@@ -64,6 +64,14 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(jobs["linux-regression"]["if"],
                          "${{ !cancelled() && needs.linux-build.result == 'success' }}")
 
+    def test_seeded_ccache_matches_the_pr_build(self):
+        seed = workflow("ci-ccache.yml")["jobs"]["seed-ccache"]
+        build = workflow("ci-pull-request.yml")["jobs"]["linux-build"]
+        self.assertEqual(seed["uses"], build["uses"])
+        for key in ("operating-system", "build-flags"):
+            self.assertEqual(seed["with"][key], build["with"][key])
+        self.assertIs(seed["with"]["save-cache"], True)
+
     def test_plan_and_gate_get_the_same_scope(self):
         jobs = workflow("ci-pull-request.yml")["jobs"]
         scope = "${{ needs.changes.outputs.scope || 'all' }}"
