@@ -1,0 +1,4 @@
+CORE
+main.c
+--z3 --k-induction --multi-property --max-k-step 4 --smt-during-symex --smt-symex-assert --memory-leak-check --force-malloc-success --z3-opt timeout=1
+^VERIFICATION (FAILED|UNKNOWN)$

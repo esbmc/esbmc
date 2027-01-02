@@ -1,0 +1,3 @@
+regression/z3/interrupted_check_fail
+regression/z3/interrupted_probe
+regression/z3/interrupted_probe_fail

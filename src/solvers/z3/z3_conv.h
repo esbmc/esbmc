@@ -4,6 +4,7 @@
 #include <solvers/smt/smt_solver.h>
 #include <limits>
 #include <unordered_set>
+#include <vector>
 #include <z3++.h>
 #include <fstream>
 
@@ -235,6 +236,11 @@ public:
     smt_astt rhs) override;
 
 private:
+  z3::solver make_solver();
+  /** Move the assertions, level by level, to a new solver. A solver made from
+   *  a tactic can answer unsat for a satisfiable formula when a limit stops
+   *  one of its checks after an earlier one was stopped (seen in Z3 4.13.3). */
+  void replace_solver();
   void print_smt_formulae(std::ostream &dest);
   void dump_debug_smt();
   bool
@@ -243,7 +249,13 @@ private:
 public:
   //  Must be first member; that way it's the last to be destroyed.
   z3::context z3_ctx;
+  z3::params solver_params{z3_ctx};
   z3::solver solver;
+  /// How many assertions the solver holds, in total and below each level.
+  unsigned num_asserted = 0;
+  std::vector<unsigned> level_starts;
+  /// Whether a limit may have stopped the solver's last check.
+  bool interrupted = false;
   std::unordered_set<unsigned> unsat_core_ids;
   /// The solver's own time limit: none, or the one --z3-opt timeout gives.
   unsigned timeout_ms = std::numeric_limits<unsigned>::max();
