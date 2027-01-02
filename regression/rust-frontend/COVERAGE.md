@@ -3783,7 +3783,7 @@ whose body or types are not lowered is rejected by the normal diagnostics
   `closure_fn_pointer_arg_order_fail` fail their expectations.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout of 2026-12-20, 799
   harnesses, 317 dropped, conversion only: `--goto-functions-only`, Z3, 30 s),
-  master `2aa499d40` against this PR: identical outcomes for all 799 (frontend
+  master `2aa499d40` against this PR: before that merge each harness had the same outcome as with master's driver: 358 (44.3%) lowers for all 799 (frontend
   77 (9.6%), rustc 433 (54.2%), resource-limited 26 (3.3%), other 263 (32.9%)).
   No harness stops at this construct alone: `ThreadLocalRef/main` builds
   `LocalKey` statics whose function pointer is a closure, so after this PR it
@@ -9219,7 +9219,9 @@ not a new type. No irep2 extension, no FFI change, no C++ change and no shared c
 - GOTO (`char_to_lowercase_pass`, `unicode_data::conversions::to_lower`, `c` an `unsigned int`), for each range: `ASSIGN _9=65 <= c`, `ASSIGN _10=c <= 90`,
   `ASSIGN _8=_9 && _10`, `ASSIGN _7=_8 ? 32 : _11`, `ASSIGN offset=_7`; in `char::from_u32`:
   `ASSERT (unsigned int)i <= 1114111 && ((unsigned int)i < 55296 || (unsigned int)i > 57343) // transmute to an invalid char`.
-- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4766/4766, Z3 SOLVERZ3 4735/4735; 31 are pinned to Bitwuzla. Unit tests: @UNIT@. Built with LLVM 18.1.3.
+- Rust fixtures, `testing_tool.py --timeout 120` (300 for `THOROUGH`): Bitwuzla 0.9.0 4766/4766, Z3 4.13.3 4735/4735; 31 are pinned to Bitwuzla. Unit tests: 1047/1047. Built with LLVM 18.1.3.
+  That was before a merge of master with the union increment; after it the driver writes the same output as master's for the other 4794 fixtures, and the 235 on `char`, `str` classes and unions pass again
+  under both solvers.
 - Native oracle: 12 of 12 agree, and the 6 `_fail` ones also with the counterexamples of Z3. `oracle/char_classes.rs`: both mappings equal std's for all 1112064 characters. The
   assertions of the four `_pass` fixtures with a symbolic `char` also hold natively for each of them.
 - Kani 0.69.0 (120 s): 3 of 12 agree, `char_case_iterator_{pass,fail}` and `char_case_string_fail`. The other 9 ran out of time and give no verdict: 8 search core's tables for a symbolic `char`, and `char_case_string_pass` builds four strings.
@@ -9227,7 +9229,7 @@ not a new type. No irep2 extension, no FFI change, no C++ change and no shared c
   second character, no third one, no mapping of U+0130, `to_upper` in place of `to_lower`, `next` in place of `next_back`. A mapping of U+10428 to U+1044F left out fails no fixture,
   but `oracle/char_classes.rs`.
 - Kani suite (`oracle/adapt_kani.py`, Kani checkout `5dce05b`, 809 harnesses, 319 dropped): each harness has the same outcome as with master's driver: 358 (44.3%) lower, the frontend
-  rejects 18 (2.2%) and rustc 433 (53.5%). Conversion only; none calls a case mapping. The 18 stop at a call (6, 2 of them `unsafe`), a `transmute` in the crate (3), a comparison of
+  rejected 18 (2.2%) and rustc 433 (53.5%). Conversion only; none calls a case mapping. The 18 stop at a call (6, 2 of them `unsafe`), a `transmute` in the crate (3), a comparison of
   `fn` pointers (2), an argument of an `extern` function (2), a constant (2), a local's type (1), an unsize coercion (1) and another expression (1).
 - Coverage: no C++ line is added; the driver's is unmeasured.
 - Limitations: those in the matrix row.
